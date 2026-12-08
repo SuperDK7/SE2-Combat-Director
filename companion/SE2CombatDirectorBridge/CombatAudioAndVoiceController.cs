@@ -1,0 +1,812 @@
+namespace SE2CombatDirectorBridge;
+
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using Keen.Game2.Client.GameSystems.AI;
+using Keen.Game2.Simulation.GameSystems.AI.NPC.Dialog;
+using Keen.Game2.Simulation.GameSystems.Identities;
+using Keen.Game2.Simulation.WorldObjects.Characters;
+using Keen.Game2.Simulation.WorldObjects.Characters.Stats;
+using Keen.VRage.AI;
+using Keen.VRage.Audio;
+using Keen.VRage.Audio.Definitions;
+using Keen.VRage.Audio.EngineComponents;
+using Keen.VRage.Core;
+using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.DCS;
+using Keen.VRage.DCS.Components;
+using Keen.VRage.Game.Client.Effects.Components;
+using Keen.VRage.Library.Definitions;
+using Keen.VRage.Library.Mathematics;
+using Keen.VRage.Library.Utils;
+using SE2CombatDirector.Contracts.Audio;
+using SE2CombatDirector.Contracts.Profiles;
+using SE2CombatDirector.Contracts.Protocol;
+
+/// <summary>
+/// Implements Phase 7 &amp; Phase 8 in-game audio, HUD computer vocals, wind-only pre-ambush silence,
+/// 3D night-stalker directional foley, female-weighted 3D NPC squad chatter, and lossless priority cue telemetry
+/// (Decisions D7-12, D8-1 through D8-6).
+/// </summary>
+internal sealed class CombatAudioAndVoiceController
+{
+    private const int MaxCueBufferSize = 12;
+    private const float WindOnlySilenceAltitudeValue = 0.72f;
+
+    private static readonly FieldInfo? MusicControllerField =
+        typeof(CombatMusicSessionComponent).GetField("_music", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? LocalAudioEventInstanceField =
+        typeof(LocalAudioEffectsSessionComponent).GetField("_audioEventInstance", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? LocalAudioManagerField =
+        typeof(LocalAudioEffectsSessionComponent).GetField("_audio", BindingFlags.NonPublic | BindingFlags.Instance);
+
+    private static readonly string[] NightStalkerFoleyEvents =
+    [
+        "event:/SFX/Character/FootstepsCrouch",
+        "event:/SFX/Character/FootstepsCrouch",
+        "event:/SFX/Impacts/ImpactCharacterGrass",
+        "event:/SFX/Impacts/ImpactCharacterTree",
+        "event:/SFX/Impacts/ImpactCharacterGravelPebbles",
+        "event:/SFX/Character/CrouchDown"
+    ];
+
+    private static readonly string[] NightStalkerFemaleWhisperEvents =
+    [
+        "event:/Dialog/NPCBarks/SusBarks/Thatdefinitelywasntthewind_Female01",
+        "event:/Dialog/NPCBarks/SusBarks/iheardsomething_Female01",
+        "event:/Dialog/NPCBarks/SusBarks/waitwhatwasthat_Female01",
+        "event:/Dialog/NPCBarks/CautiousBarks/iknowyoureoutthere_Female01",
+        "event:/Dialog/NPCBarks/CautiousBarks/staysharp_Female01"
+    ];
+
+    private static readonly string[] EnemyFemaleCombatBarkEvents =
+    [
+        "event:/Dialog/NPCBarks/AlertBarks/Enemycontact_Female01",
+        "event:/Dialog/NPCBarks/AlertBarks/nowthefunbegins_Female01",
+        "event:/Dialog/NPCBarks/AlertBarks/targetinsight_Female01",
+        "event:/Dialog/NPCBarks/AlertBarks/thereiseethem_Female01",
+        "event:/Dialog/NPCBarks/AlertBarks/wevegotcompany_Female01",
+        "event:/Dialog/NPCBarks/TakingFireBarks/imtakinghits_Female01",
+        "event:/Dialog/NPCBarks/TakingFireBarks/imunderfire_Female01",
+        "event:/Dialog/NPCBarks/CautiousBarks/theyrestillheresomewhere_Female01"
+    ];
+
+    private static readonly string[] EnemyFemaleFragThrowBarkEvents =
+    [
+        "event:/Dialog/NPCBarks/GrenadeBarks/FragOut_Female01",
+        "event:/Dialog/NPCBarks/GrenadeBarks/Throwingfrag_Female01",
+        "event:/Dialog/NPCBarks/GrenadeBarks/ThrowingGrenade_Female01"
+    ];
+
+    private static readonly string[] EnemyFemaleFlashBlindedBarkEvents =
+    [
+        "event:/Dialog/NPCBarks/GrenadeBarks/Icantsee_Female01",
+        "event:/Dialog/NPCBarks/GrenadeBarks/Ahmyeyes_Female01",
+        "event:/Dialog/NPCBarks/GrenadeBarks/ImBlind_Female01"
+    ];
+
+    private static readonly string[] JetpackSfxEvents =
+    [
+        "event:/SFX/Character/JetpackNPC/JetpackNPCLaunch",
+        "event:/SFX/Character/JetpackNPC/JetpackNPCSputter",
+        "event:/SFX/Character/JetpackNPC/JetpackNPCBoom"
+    ];
+
+    private readonly VanillaDefinitionSnapshotStore _snapshots;
+    private readonly List<TacticalAudioCueDto> _recentCues = new();
+    private readonly Dictionary<string, DateTime> _lastCuePublishedByKeyUtc = new(StringComparer.OrdinalIgnoreCase);
+
+    private TacticalAudioSettings _settings = new();
+    private Session? _lastClientSession;
+    private long _nextCueSeq = 1;
+    private bool _combatThemeActive;
+    private DateTime _nextBarkAllowedAtUtc = DateTime.MinValue;
+    private DateTime _nextStalkerFoleyAtUtc = DateTime.MinValue;
+    private string? _latestCue;
+    private DateTime _latestCueExpiresUtc = DateTime.MinValue;
+
+    // Pre-ambush wind-only silence state (D8-4)
+    private DateTime _calmSinceUtc = DateTime.UtcNow;
+    private bool _preAmbushSilenceActive;
+    private DateTime _preAmbushSilenceEndsUtc = DateTime.MinValue;
+    private DateTime _lastSilenceEndedUtc = DateTime.MinValue;
+
+    // Suit / world transition tracking
+    private bool _wasInCombat;
+    private DateTime _combatEndedUtc = DateTime.MinValue;
+    private bool _allClearPending;
+    private bool _wasNighttime;
+    private DateTime _nextSuitHealthWarnUtc = DateTime.MinValue;
+    private DateTime _nextSuitHydroWarnUtc = DateTime.MinValue;
+    private bool _loggedAmbianceParams;
+
+    public CombatAudioAndVoiceController(VanillaDefinitionSnapshotStore snapshots)
+    {
+        _snapshots = snapshots ?? throw new ArgumentNullException(nameof(snapshots));
+    }
+
+    public string InCombatMusicState { get; private set; } = "Ambient";
+
+    public string? LatestTacticalEventCue => DateTime.UtcNow <= _latestCueExpiresUtc ? _latestCue : null;
+
+    public IReadOnlyList<TacticalAudioCueDto> RecentTacticalCues => _recentCues.ToArray();
+
+    public void Apply(TacticalAudioSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        _settings = settings;
+    }
+
+    public void PublishCue(
+        string cueKey,
+        TacticalVoicePersona? preferredPersona = null,
+        string? customSpokenText = null,
+        double stereoPan = 0.0,
+        bool isPilotingGrid = false)
+    {
+        if (string.IsNullOrWhiteSpace(cueKey)) return;
+
+        var normalizedKey = NormalizeLegacyCueKey(cueKey);
+        if (TacticalVocalCatalog.IsOrdnanceCue(normalizedKey) && !_settings.EnableOrdnanceInboundWarnings)
+        {
+            return;
+        }
+
+        if (TacticalVocalCatalog.IsSwatBuddyCue(normalizedKey) && !_settings.EnableSwatWingmanComms)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        var resolved = TacticalVocalCatalog.Resolve(
+            normalizedKey,
+            _settings.RadioVoiceStyle,
+            isPilotingGrid,
+            preferredPersona,
+            customSpokenText);
+
+        var minCooldownSec = resolved.Priority switch
+        {
+            TacticalCuePriority.CriticalOrdnance => Math.Max(2.0, Math.Min(3.5, _settings.RadioCalloutCooldownSeconds * 0.6)),
+            TacticalCuePriority.HighAlert => Math.Max(3.5, _settings.RadioCalloutCooldownSeconds),
+            _ => Math.Max(4.0, _settings.RadioCalloutCooldownSeconds * 1.2)
+        };
+
+        if (_lastCuePublishedByKeyUtc.TryGetValue(resolved.CueKey, out var lastUtc) &&
+            (now - lastUtc).TotalSeconds < minCooldownSec)
+        {
+            return;
+        }
+
+        _lastCuePublishedByKeyUtc[resolved.CueKey] = now;
+        _latestCue = resolved.CueKey;
+        _latestCueExpiresUtc = now.AddSeconds(10.0);
+
+        _recentCues.Add(new TacticalAudioCueDto
+        {
+            SequenceId = _nextCueSeq++,
+            CueKey = resolved.CueKey,
+            Priority = resolved.Priority,
+            Persona = resolved.Persona,
+            SpokenText = resolved.SpokenText,
+            StereoPan = Math.Clamp(stereoPan, -1.0, 1.0),
+            IsPilotingGrid = isPilotingGrid
+        });
+
+        if (_recentCues.Count > MaxCueBufferSize)
+        {
+            _recentCues.RemoveAt(0);
+        }
+
+        if (_settings.EnableInGameComputerSuitVocals)
+        {
+            PlayPairedInGameHudEvent(resolved.CueKey);
+        }
+    }
+
+    public void ProcessRuntimeTick(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        bool isHighIntensityCombat,
+        bool isBossOrNemesisActive,
+        bool isEvacuationActive,
+        bool isNighttime,
+        bool isNightStealthActive,
+        Func<Entity, bool>? isFriendlyWingman,
+        Random rng)
+    {
+        var now = DateTime.UtcNow;
+        _lastClientSession = clientSession is { IsUnloading: false } ? clientSession : null;
+        var combatActive = isHighIntensityCombat || isBossOrNemesisActive || isEvacuationActive;
+
+        InCombatMusicState = isEvacuationActive
+            ? "Evacuation"
+            : isBossOrNemesisActive
+                ? "Boss"
+                : isHighIntensityCombat
+                    ? "Combat"
+                    : _preAmbushSilenceActive
+                        ? "Silence"
+                        : "Ambient";
+
+        // Detect combat <-> calm transitions for Sector All Clear
+        if (combatActive)
+        {
+            _wasInCombat = true;
+            _allClearPending = false;
+            _calmSinceUtc = now;
+            if (_preAmbushSilenceActive)
+            {
+                EndPreAmbushWindSilence(clientSession);
+            }
+        }
+        else if (_wasInCombat)
+        {
+            _wasInCombat = false;
+            _combatEndedUtc = now;
+            _allClearPending = true;
+        }
+        else if (_allClearPending && (now - _combatEndedUtc).TotalSeconds >= 12.0)
+        {
+            _allClearPending = false;
+            PublishCue(TacticalVocalCatalog.CueKeys.SectorAllClear, isPilotingGrid: player.PilotedGrid is not null);
+        }
+
+        // Detect nightfall transition
+        if (!_wasNighttime && isNighttime && player.PlayerPosition.HasValue)
+        {
+            PublishCue(TacticalVocalCatalog.CueKeys.NightOpsTransition, isPilotingGrid: player.PilotedGrid is not null);
+        }
+
+        _wasNighttime = isNighttime;
+
+        // Gather nearby hostile entities once per tick for silence & foley checks
+        var identities = serverSession is { IsUnloading: false }
+            ? Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession)
+            : null;
+        var hostiles = identities is not null && serverSession is not null
+            ? Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities)
+            : [];
+
+        TickPreAmbushWindSilence(clientSession, player, hostiles, combatActive, now);
+        UpdateInGameCombatMusic(clientSession, combatActive);
+        TickNightStalkerSpatialFoley(player, hostiles, isNighttime || isNightStealthActive, isHighIntensityCombat, now, rng);
+        TickPeriodicCombatBarks(serverSession, hostiles, isHighIntensityCombat, isFriendlyWingman, rng);
+        TickSuitCriticalTelemetry(serverSession, player, combatActive, now);
+    }
+
+    public void TriggerBarkOnEntity(Session? serverSession, Entity entity, string barkType = "Alert")
+    {
+        if (!_settings.EnableEnhancedNpcVoiceBarks || serverSession is null || !Se2DefinitionHelper.IsEntityActive(entity))
+        {
+            return;
+        }
+
+        try
+        {
+            var ai = Se2WorldContextScanner.TryFindComponent<IAI>(serverSession);
+            var dialog = Se2DefinitionHelper.FindComponentOnEntity<NPCDialogComponent>(entity);
+            if (ai is null || dialog is null || dialog.IsBarking) return;
+
+            dialog.TryBarkType(ai, StringId.Get(barkType), TimeSpan.FromSeconds(3.5), ignoreOtherSpeakers: false, interruptOnDamage: true);
+        }
+        catch
+        {
+        }
+    }
+
+    public void PlaySpatialGrenadeOrFlashBark(WorldTransform worldTransform, bool isFlashBlinded, Random rng)
+    {
+        if (!_settings.EnableEnhancedNpcVoiceBarks) return;
+        var list = isFlashBlinded ? EnemyFemaleFlashBlindedBarkEvents : EnemyFemaleFragThrowBarkEvents;
+        PlayInGameSpatialEvent(list[rng.Next(list.Length)], worldTransform, 0.85f);
+    }
+
+    public void PlaySpatialJetpackAudio(WorldTransform worldTransform, int sfxIndex)
+    {
+        if (!_settings.EnableEnhancedNpcVoiceBarks) return;
+        var idx = Math.Clamp(sfxIndex, 0, JetpackSfxEvents.Length - 1);
+        PlayInGameSpatialEvent(JetpackSfxEvents[idx], worldTransform, 0.80f);
+    }
+
+    public void Reset(Session? clientSession)
+    {
+        EndPreAmbushWindSilence(clientSession);
+        StopInGameCombatMusic(clientSession);
+        InCombatMusicState = "Ambient";
+        _latestCue = null;
+        _recentCues.Clear();
+        _lastCuePublishedByKeyUtc.Clear();
+        _wasInCombat = false;
+        _allClearPending = false;
+        _wasNighttime = false;
+        _lastClientSession = null;
+        _calmSinceUtc = DateTime.UtcNow;
+    }
+
+    private void TickPreAmbushWindSilence(
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        IReadOnlyList<CharacterLifeComponent> hostiles,
+        bool combatActive,
+        DateTime now)
+    {
+        if (_preAmbushSilenceActive)
+        {
+            if (now >= _preAmbushSilenceEndsUtc || combatActive || !_settings.EnablePreAmbushEerieSilence)
+            {
+                EndPreAmbushWindSilence(clientSession);
+            }
+
+            return;
+        }
+
+        if (!_settings.EnablePreAmbushEerieSilence || combatActive || !player.PlayerPosition.HasValue)
+        {
+            return;
+        }
+
+        if ((now - _calmSinceUtc).TotalSeconds < 30.0 || (now - _lastSilenceEndedUtc).TotalSeconds < 90.0)
+        {
+            return;
+        }
+
+        var playerPos = player.PlayerPosition.Value;
+        var hasApproachingThreat = false;
+        for (var i = 0; i < hostiles.Count; i++)
+        {
+            var e = hostiles[i].Entity;
+            if (e is null || !Se2WorldContextScanner.TryReadWorldTransform(e, out var wt)) continue;
+            var dist = Se2DefinitionHelper.DistanceBetween(playerPos, wt.Position);
+            if (dist is >= 40.0 and <= 85.0)
+            {
+                hasApproachingThreat = true;
+                break;
+            }
+        }
+
+        if (!hasApproachingThreat) return;
+
+        StartPreAmbushWindSilence(clientSession, now);
+    }
+
+    private void StartPreAmbushWindSilence(Session? clientSession, DateTime now)
+    {
+        var durationSec = Math.Clamp(_settings.PreAmbushSilenceSeconds, 2.0, 15.0);
+        _preAmbushSilenceActive = true;
+        _preAmbushSilenceEndsUtc = now.AddSeconds(durationSec);
+
+        // Shift SE2 planetary ambiance "Altitude" parameter to 0.72 so birds/crickets/insects fade out while wind stays audible.
+        ApplyPlanetaryAmbianceAltitudeShift(clientSession, WindOnlySilenceAltitudeValue);
+        PauseInGameMusic(clientSession, pause: true);
+
+        BridgeDiagnosticsLogger.Info(
+            "Audio",
+            $"Pre-ambush wind-only silence activated for {durationSec:0.0} s (birds/crickets muted, wind preserved).");
+        PublishCue(TacticalVocalCatalog.CueKeys.PreAmbushWindSilence);
+    }
+
+    private void EndPreAmbushWindSilence(Session? clientSession)
+    {
+        if (!_preAmbushSilenceActive) return;
+        _preAmbushSilenceActive = false;
+        _lastSilenceEndedUtc = DateTime.UtcNow;
+
+        ApplyPlanetaryAmbianceAltitudeShift(clientSession, 0f);
+        PauseInGameMusic(clientSession, pause: false);
+    }
+
+    private void ApplyPlanetaryAmbianceAltitudeShift(Session? clientSession, float targetAltitudeValue)
+    {
+        try
+        {
+            var dm = Singleton<DefinitionManager>.Instance;
+            if (dm is not null)
+            {
+                Guid[] ambianceGuids =
+                [
+                    Se2DefinitionHelper.VanillaGuids.VerdureAmbianceAudio,
+                    Se2DefinitionHelper.VanillaGuids.KemikAmbianceAudio
+                ];
+
+                foreach (var guid in ambianceGuids)
+                {
+                    var def = Se2DefinitionHelper.TryGetDef<Definition>(dm, guid);
+                    if (def is not null)
+                    {
+                        _snapshots.SnapshotAndSet(def, "LowAltitudeValue", targetAltitudeValue);
+                    }
+                }
+            }
+
+            if (clientSession is { IsUnloading: false })
+            {
+                var localAudio = Se2WorldContextScanner.TryFindComponent<LocalAudioEffectsSessionComponent>(clientSession);
+                if (localAudio is not null &&
+                    LocalAudioEventInstanceField?.GetValue(localAudio) is IAudioEventInstance audioInst)
+                {
+                    if (!_loggedAmbianceParams)
+                    {
+                        _loggedAmbianceParams = true;
+                        var names = new List<string>();
+                        foreach (var p in audioInst.Parameters)
+                        {
+                            names.Add(p.ToString() ?? string.Empty);
+                        }
+
+                        BridgeDiagnosticsLogger.Info(
+                            "Audio",
+                            $"LocalAudioEffects active ambiance parameters: [{string.Join(", ", names)}].");
+                    }
+
+                    audioInst.TrySetParameterFromString("Altitude", targetAltitudeValue);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("Audio", "Could not shift planetary ambiance Altitude parameter.", ex);
+        }
+    }
+
+    private void TickNightStalkerSpatialFoley(
+        Se2WorldContextScanner.PlayerContextInfo player,
+        IReadOnlyList<CharacterLifeComponent> hostiles,
+        bool isDarkOrStealth,
+        bool inLoudFirefight,
+        DateTime now,
+        Random rng)
+    {
+        if (!_settings.EnableNightStalkerSpatialAudio || !isDarkOrStealth || !player.PlayerPosition.HasValue || now < _nextStalkerFoleyAtUtc)
+        {
+            return;
+        }
+
+        if (inLoudFirefight && !_preAmbushSilenceActive)
+        {
+            return;
+        }
+
+        var playerPos = player.PlayerPosition.Value;
+        WorldTransform? stalkerTransform = null;
+        var stalkerDist = double.PositiveInfinity;
+
+        for (var i = 0; i < hostiles.Count; i++)
+        {
+            var e = hostiles[i].Entity;
+            if (e is null || !Se2WorldContextScanner.TryReadWorldTransform(e, out var wt)) continue;
+            var dist = Se2DefinitionHelper.DistanceBetween(playerPos, wt.Position);
+            if (dist is >= 14.0 and <= 48.0 && dist < stalkerDist)
+            {
+                stalkerDist = dist;
+                stalkerTransform = wt;
+            }
+        }
+
+        if (!stalkerTransform.HasValue) return;
+
+        var useWhisper = stalkerDist <= 24.0 && rng.NextDouble() < 0.30;
+        var eventPath = useWhisper
+            ? NightStalkerFemaleWhisperEvents[rng.Next(NightStalkerFemaleWhisperEvents.Length)]
+            : NightStalkerFoleyEvents[rng.Next(NightStalkerFoleyEvents.Length)];
+
+        var volume = useWhisper ? 0.55f : (float)(0.40 + rng.NextDouble() * 0.18);
+        PlayInGameSpatialEvent(eventPath, stalkerTransform.Value, volume);
+
+        if (stalkerDist <= 34.0 && rng.NextDouble() < 0.35)
+        {
+            PublishCue(TacticalVocalCatalog.CueKeys.NightStalkerAnomaly, isPilotingGrid: player.PilotedGrid is not null);
+        }
+
+        _nextStalkerFoleyAtUtc = now.AddSeconds(9.0 + rng.NextDouble() * 8.0);
+    }
+
+    private void TickPeriodicCombatBarks(
+        Session? serverSession,
+        IReadOnlyList<CharacterLifeComponent> hostiles,
+        bool inCombat,
+        Func<Entity, bool>? isFriendlyWingman,
+        Random rng)
+    {
+        if (!_settings.EnableEnhancedNpcVoiceBarks || !inCombat || serverSession is null || serverSession.IsUnloading)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        if (now < _nextBarkAllowedAtUtc || hostiles.Count == 0) return;
+
+        Entity? speaker = null;
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var candidate = hostiles[rng.Next(hostiles.Count)].Entity;
+            if (candidate is not null && (isFriendlyWingman is null || !isFriendlyWingman(candidate)))
+            {
+                speaker = candidate;
+                break;
+            }
+        }
+
+        if (speaker is not null)
+        {
+            // Weight >= 50% of ambient enemy combat vocalizations toward female 3D FMOD combat barks so combat isn't male-only.
+            if (rng.NextDouble() < 0.50 && Se2WorldContextScanner.TryReadWorldTransform(speaker, out var speakerWt))
+            {
+                var femaleEvent = EnemyFemaleCombatBarkEvents[rng.Next(EnemyFemaleCombatBarkEvents.Length)];
+                PlayInGameSpatialEvent(femaleEvent, speakerWt, 0.78f);
+            }
+            else
+            {
+                string[] barks = ["Alert", "Cautious", "TakingFire"];
+                TriggerBarkOnEntity(serverSession, speaker, barks[rng.Next(barks.Length)]);
+            }
+        }
+
+        _nextBarkAllowedAtUtc = now.AddSeconds(13.0 + rng.NextDouble() * 9.0);
+    }
+
+    private void TickSuitCriticalTelemetry(
+        Session? serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        bool combatActive,
+        DateTime now)
+    {
+        if (!combatActive || serverSession is null || !player.PlayerPosition.HasValue) return;
+
+        var playerEntity = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, player.PlayerPosition);
+        if (playerEntity is null) return;
+
+        if (now >= _nextSuitHealthWarnUtc)
+        {
+            var life = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(playerEntity);
+            if (life is not null && life.IsAlive && life.MaxHealth > 1f && (life.Health / life.MaxHealth) <= 0.28f)
+            {
+                _nextSuitHealthWarnUtc = now.AddSeconds(45.0);
+                PublishCue(TacticalVocalCatalog.CueKeys.SuitCriticalHealth, isPilotingGrid: player.PilotedGrid is not null);
+            }
+        }
+
+        if (now >= _nextSuitHydroWarnUtc)
+        {
+            var dm = Singleton<DefinitionManager>.Instance;
+            var stats = Se2DefinitionHelper.FindComponentOnEntity<StatCollectionComponent>(playerEntity);
+            var hydroDef = dm is not null ? Se2DefinitionHelper.TryGetDef<StatDefinition>(dm, Se2DefinitionHelper.VanillaGuids.HydrogenStat) : null;
+            if (stats is not null && hydroDef is not null && stats.TryGetStat(hydroDef) is { } stat && hydroDef.MaxValue > 1f)
+            {
+                if ((stat.Value / hydroDef.MaxValue) <= 0.15f)
+                {
+                    _nextSuitHydroWarnUtc = now.AddSeconds(50.0);
+                    PublishCue(TacticalVocalCatalog.CueKeys.SuitLowHydrogen, isPilotingGrid: player.PilotedGrid is not null);
+                }
+            }
+        }
+    }
+
+    private void PlayPairedInGameHudEvent(string cueKey)
+    {
+        switch (cueKey)
+        {
+            case TacticalVocalCatalog.CueKeys.ArtilleryInbound:
+            case TacticalVocalCatalog.CueKeys.RequisitionArtillerySplash:
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlockAlert_0505_6", 0.65f);
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_WarningWarheadActivated", 0.72f);
+                break;
+            case TacticalVocalCatalog.CueKeys.EvacuationFailed:
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlockAlert_0505_8", 0.75f);
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_WarningWarheadActivated", 0.78f);
+                break;
+            case TacticalVocalCatalog.CueKeys.RocketsInbound:
+            case TacticalVocalCatalog.CueKeys.ShipCombatEvasive:
+                PlayInGameHudEvent("event:/UI/SoundBlock/Warning", 0.68f);
+                break;
+            case TacticalVocalCatalog.CueKeys.GrenadeInbound:
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlockAlert_0505_3", 0.65f);
+                break;
+            case TacticalVocalCatalog.CueKeys.JetpackHostileInbound:
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlockAlert_0505_5", 0.65f);
+                break;
+            case TacticalVocalCatalog.CueKeys.BackpackMalfunction:
+                PlayInGameHudEvent("event:/UI/gps_create", 0.58f);
+                break;
+            case TacticalVocalCatalog.CueKeys.RedAlertBattleStations:
+            case TacticalVocalCatalog.CueKeys.EvacuationStarted:
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlockAlert_0505_7", 0.65f);
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_HostileTargetDetected", 0.75f);
+                break;
+            case TacticalVocalCatalog.CueKeys.BogiesApproaching:
+            case TacticalVocalCatalog.CueKeys.ReconScoutSpotted:
+            case TacticalVocalCatalog.CueKeys.NemesisArrived:
+                PlayInGameHudEvent("event:/UI/gps_create", 0.60f);
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_HostileTargetDetected", 0.72f);
+                break;
+            case TacticalVocalCatalog.CueKeys.DropPodsAndAirborne:
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlockAlert_0505_4", 0.65f);
+                break;
+            case TacticalVocalCatalog.CueKeys.SabotageAndAntennaHack:
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_UnauthorizedAccessDetected", 0.75f);
+                break;
+            case TacticalVocalCatalog.CueKeys.TurretsEngaging:
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_TurretsOnline", 0.65f);
+                break;
+            case TacticalVocalCatalog.CueKeys.TurretsOffline:
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_TurretsOffline", 0.70f);
+                break;
+            case TacticalVocalCatalog.CueKeys.SuitLowHydrogen:
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_HydrogenLow", 0.70f);
+                break;
+            case TacticalVocalCatalog.CueKeys.WingmanDeployed:
+            case TacticalVocalCatalog.CueKeys.RequisitionWingman:
+            case TacticalVocalCatalog.CueKeys.VipBoarded:
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_FriendlyTargetDetected", 0.65f);
+                break;
+            case TacticalVocalCatalog.CueKeys.VipRescued:
+            case TacticalVocalCatalog.CueKeys.EvacuationSucceeded:
+            case TacticalVocalCatalog.CueKeys.RequisitionSupplyDrop:
+            case TacticalVocalCatalog.CueKeys.RequisitionOrbitalSmoke:
+                PlayInGameHudEvent("event:/UI/gps_create", 0.58f);
+                break;
+            case TacticalVocalCatalog.CueKeys.SectorAllClear:
+                // Intentionally omit SoundBlock_voc_ConnectionEstablished here so SectorAllClear never sounds like a delayed companion link message.
+                break;
+        }
+    }
+
+    private IAudioManager? TryResolveAudioManager()
+    {
+        var client = _lastClientSession;
+        if (client is null || client.IsUnloading)
+        {
+            client = Se2WorldContextScanner.TryGetActiveClientSession(Se2WorldContextScanner.TryResolveGameCoreScene());
+        }
+
+        if (client is null || client.IsUnloading) return null;
+
+        var direct = Se2WorldContextScanner.TryFindComponent<IAudioManager>(client);
+        if (direct is not null) return direct;
+
+        var localAudio = Se2WorldContextScanner.TryFindComponent<LocalAudioEffectsSessionComponent>(client);
+        return localAudio is not null ? LocalAudioManagerField?.GetValue(localAudio) as IAudioManager : null;
+    }
+
+    private void PlayInGameHudEvent(string eventPath, float volume)
+    {
+        try
+        {
+            var audio = TryResolveAudioManager();
+            if (audio is null || !audio.IsLoaded) return;
+            var evt = audio.GetEventFromPath(eventPath);
+            if (audio is IAudioPlayer player)
+            {
+                player.PlayOneShot(evt, Math.Clamp(volume, 0.05f, 1.0f), force: true);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void PlayInGameSpatialEvent(string eventPath, WorldTransform worldTransform, float volume)
+    {
+        try
+        {
+            var audio = TryResolveAudioManager();
+            if (audio is null || !audio.IsLoaded) return;
+            var evt = audio.GetEventFromPath(eventPath);
+            if (audio is ISpatialAudioPlayer spatial)
+            {
+                spatial.Play(evt, worldTransform, Math.Clamp(volume, 0.05f, 1.0f));
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static string NormalizeLegacyCueKey(string cueKey) => cueKey.Trim() switch
+    {
+        "PowerSaboteurs" => TacticalVocalCatalog.CueKeys.SabotageAndAntennaHack,
+        "AntennaHack" => TacticalVocalCatalog.CueKeys.SabotageAndAntennaHack,
+        "frag-throw" => TacticalVocalCatalog.CueKeys.GrenadeInbound,
+        "DropPod" or "DropPodInbound" => TacticalVocalCatalog.CueKeys.DropPodsAndAirborne,
+        "NightAmbush" => TacticalVocalCatalog.CueKeys.NightStalkerAnomaly,
+        "NemesisRetreated" => TacticalVocalCatalog.CueKeys.NemesisRetreating,
+        "Requisition_OrbitalSmokeScreen" => TacticalVocalCatalog.CueKeys.RequisitionOrbitalSmoke,
+        "Requisition_AlliedSupplyDrop" => TacticalVocalCatalog.CueKeys.RequisitionSupplyDrop,
+        "Requisition_WingmanReinforcement" => TacticalVocalCatalog.CueKeys.RequisitionWingman,
+        "Requisition_DangerCloseArtillery" => TacticalVocalCatalog.CueKeys.RequisitionArtillerySplash,
+        _ => cueKey.Trim()
+    };
+
+    private void UpdateInGameCombatMusic(Session? clientSession, bool wantCombatTheme)
+    {
+        var shouldForceInGame = _settings.MusicMode is CombatMusicMode.ForceInGameCombatTheme or CombatMusicMode.HybridBoth;
+        if (!shouldForceInGame)
+        {
+            if (_combatThemeActive)
+            {
+                StopInGameCombatMusic(clientSession);
+            }
+
+            return;
+        }
+
+        if (clientSession is null || clientSession.IsUnloading) return;
+
+        try
+        {
+            var dm = Singleton<DefinitionManager>.Instance;
+            var playlist = Se2DefinitionHelper.TryGetDef<MusicPlaylistDefinition>(dm, Se2DefinitionHelper.VanillaGuids.CombatMusicPlaylist);
+            var combatMusicComp = Se2WorldContextScanner.TryFindComponent<CombatMusicSessionComponent>(clientSession);
+            var musicController = combatMusicComp is not null
+                ? MusicControllerField?.GetValue(combatMusicComp) as IMusicController
+                : null;
+
+            if (playlist is null || musicController is null) return;
+
+            if (wantCombatTheme && !_combatThemeActive)
+            {
+                musicController.PlayMusic(playlist, amount: 1.0f, fastTransition: true);
+                _combatThemeActive = true;
+            }
+            else if (!wantCombatTheme && _combatThemeActive)
+            {
+                musicController.FinishMusic(playlist, "Intensity", "None");
+                _combatThemeActive = false;
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static void PauseInGameMusic(Session? clientSession, bool pause)
+    {
+        if (clientSession is null || clientSession.IsUnloading) return;
+        try
+        {
+            var combatMusicComp = Se2WorldContextScanner.TryFindComponent<CombatMusicSessionComponent>(clientSession);
+            var musicController = combatMusicComp is not null
+                ? MusicControllerField?.GetValue(combatMusicComp) as IMusicController
+                : null;
+            if (musicController is null) return;
+
+            if (pause)
+            {
+                musicController.PauseMusic();
+            }
+            else
+            {
+                musicController.ResumeMusic();
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void StopInGameCombatMusic(Session? clientSession)
+    {
+        if (!_combatThemeActive) return;
+        _combatThemeActive = false;
+
+        if (clientSession is null) return;
+        try
+        {
+            var dm = Singleton<DefinitionManager>.Instance;
+            var playlist = Se2DefinitionHelper.TryGetDef<MusicPlaylistDefinition>(dm, Se2DefinitionHelper.VanillaGuids.CombatMusicPlaylist);
+            var combatMusicComp = Se2WorldContextScanner.TryFindComponent<CombatMusicSessionComponent>(clientSession);
+            var musicController = combatMusicComp is not null
+                ? MusicControllerField?.GetValue(combatMusicComp) as IMusicController
+                : null;
+            if (playlist is not null && musicController is not null)
+            {
+                musicController.FinishMusic(playlist, "Intensity", "None");
+            }
+        }
+        catch
+        {
+        }
+    }
+}

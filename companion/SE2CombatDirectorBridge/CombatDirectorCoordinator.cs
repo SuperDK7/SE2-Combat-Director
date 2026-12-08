@@ -1,0 +1,929 @@
+namespace SE2CombatDirectorBridge;
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using Keen.Game2.Client.WorldObjects.Weather;
+using Keen.Game2.Simulation.GameSystems.AI;
+using Keen.Game2.Simulation.GameSystems.AI.NPC;
+using Keen.Game2.Simulation.GameSystems.Explosions;
+using Keen.Game2.Simulation.GameSystems.FloatingObjects;
+using Keen.Game2.Simulation.GameSystems.Identities;
+using Keen.Game2.Simulation.GameSystems.Ownership;
+using Keen.Game2.Simulation.GameSystems.ProjectileSystems;
+using Keen.Game2.Simulation.GameSystems.Weather;
+using Keen.Game2.Simulation.WorldObjects.Characters;
+using Keen.Game2.Simulation.WorldObjects.Tools;
+using Keen.VRage.AI.Perception;
+using Keen.VRage.Core;
+using Keen.VRage.Core.Game.Components;
+using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.DCS;
+using Keen.VRage.Game.Client.Effects.Components;
+using Keen.VRage.Library.Definitions;
+using Keen.VRage.Library.Utils;
+using SE2CombatDirector.Contracts;
+using SE2CombatDirector.Contracts.Presets;
+using SE2CombatDirector.Contracts.Profiles;
+using SE2CombatDirector.Contracts.Protocol;
+using SE2CombatDirector.Contracts.Serialization;
+using SE2CombatDirector.Contracts.Threat;
+using SE2CombatDirector.Contracts.Validation;
+
+/// <summary>
+/// Central Phase 2/3 game-thread orchestrator coordinating standalone profile persistence
+/// (<c>%LocalAppData%\SE2 Combat Director\active-profile.json</c>), strict <c>P0-12</c> patch ordering
+/// (<see cref="PlayerDefinitionPatcher"/> -&gt; <see cref="NpcDefinitionPatcher"/> -&gt; <see cref="LootDropPatcher"/>),
+/// Phase 3 combat directors (<see cref="WaveDirector"/>, <see cref="AmbushDirector"/>,
+/// <see cref="ParatrooperController"/>, <see cref="BossController"/>, <see cref="SmokeAndWeatherDirector"/>,
+/// <see cref="GrenadeSupport"/>), definition-set reload survival, session unload cleanup, telemetry, and full vanilla reset.
+/// </summary>
+internal sealed class CombatDirectorCoordinator
+{
+    private static readonly TimeSpan RuntimeTickInterval = TimeSpan.FromMilliseconds(500);
+    private static readonly UTF8Encoding Utf8NoBom = new(false);
+
+    private readonly VanillaDefinitionSnapshotStore _snapshots;
+    private readonly VirtualEffectiveHpController _virtualHp;
+    private readonly PlayerDefinitionPatcher _playerPatcher;
+    private readonly NpcDefinitionPatcher _npcPatcher;
+    private readonly LootDropPatcher _lootPatcher;
+    private readonly SmokeAndWeatherDirector _smokeAndWeatherDirector;
+    private readonly GrenadeSupport _grenadeSupport;
+    private readonly WaveDirector _waveDirector;
+    private readonly AmbushDirector _ambushDirector;
+    private readonly ParatrooperController _paratrooperController;
+    private readonly BossController _bossController;
+    private readonly SupplyDropController _supplyDropController;
+    private readonly ProceduralEncounterGridFactory _gridFactory;
+    private readonly GridCaptureController _gridCaptureController;
+    private readonly WorldOperationsDirector _worldOperationsDirector;
+    private readonly BaseEscalationAndSabotageDirector _baseEscalationDirector;
+    private readonly NightStealthAndCoverController _nightStealthController;
+    private readonly NemesisAndRequisitionController _nemesisController;
+    private readonly WingmanCompanionController _wingmanController;
+    private readonly CombatAudioAndVoiceController _audioController;
+    private readonly Func<Action, TimeSpan, bool> _tryEnqueueDelayed;
+    private readonly Random _rng = new();
+
+    private CombatDirectorProfile _activeProfile = BuiltInCombatPresets.VanillaStandard;
+    private bool _hasPendingApply;
+    private bool _runtimeTickScheduled;
+    private Session? _lastServerSession;
+    private bool _lastPlayerPilotingGrid;
+    private bool _disposed;
+
+    public CombatDirectorCoordinator(Func<Action, TimeSpan, bool> tryEnqueueDelayed)
+    {
+        _tryEnqueueDelayed = tryEnqueueDelayed ?? throw new ArgumentNullException(nameof(tryEnqueueDelayed));
+        _snapshots = new VanillaDefinitionSnapshotStore();
+        _virtualHp = new VirtualEffectiveHpController(tryEnqueueDelayed);
+        _playerPatcher = new PlayerDefinitionPatcher(_snapshots, _virtualHp);
+        _npcPatcher = new NpcDefinitionPatcher(_snapshots, _virtualHp);
+        _lootPatcher = new LootDropPatcher(_snapshots);
+        _smokeAndWeatherDirector = new SmokeAndWeatherDirector(_snapshots, _npcPatcher);
+        _grenadeSupport = new GrenadeSupport(_snapshots, _npcPatcher, _smokeAndWeatherDirector, tryEnqueueDelayed);
+        _waveDirector = new WaveDirector(_npcPatcher, _smokeAndWeatherDirector);
+        _ambushDirector = new AmbushDirector(_npcPatcher);
+        _paratrooperController = new ParatrooperController(_npcPatcher, _smokeAndWeatherDirector, tryEnqueueDelayed);
+        _bossController = new BossController(_snapshots, _virtualHp, _npcPatcher);
+        _supplyDropController = new SupplyDropController(_npcPatcher, _smokeAndWeatherDirector, _virtualHp);
+        _gridFactory = new ProceduralEncounterGridFactory();
+        _gridCaptureController = new GridCaptureController(_gridFactory);
+        _worldOperationsDirector = new WorldOperationsDirector(_gridFactory, _gridCaptureController, _npcPatcher, _smokeAndWeatherDirector, _virtualHp, tryEnqueueDelayed);
+        _baseEscalationDirector = new BaseEscalationAndSabotageDirector(_npcPatcher, _smokeAndWeatherDirector, _worldOperationsDirector, tryEnqueueDelayed);
+        _nightStealthController = new NightStealthAndCoverController(_npcPatcher);
+        _nemesisController = new NemesisAndRequisitionController(_virtualHp, _npcPatcher, _smokeAndWeatherDirector, tryEnqueueDelayed);
+        _wingmanController = new WingmanCompanionController(_virtualHp, _npcPatcher, _smokeAndWeatherDirector, tryEnqueueDelayed);
+        _audioController = new CombatAudioAndVoiceController(_snapshots);
+
+        _gridCaptureController.GridCapturedByPlayer += (name, _) =>
+        {
+            _nemesisController.AwardRequisition(40, $"Captured {name}");
+            _audioController.PublishCue("GridCaptured");
+        };
+        _worldOperationsDirector.RequisitionEarned += (pts, reason) => _nemesisController.AwardRequisition(pts, reason);
+        _worldOperationsDirector.TacticalCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+        _worldOperationsDirector.VipPromotedToWingman += vip => _wingmanController.PromoteRescuedVip(vip);
+        _baseEscalationDirector.EscalationCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+        _nightStealthController.AmbushCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+        _nemesisController.NemesisCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+        _wingmanController.WingmanTacticalCueRaised += (cue, persona, pan) => _audioController.PublishCue(cue, preferredPersona: persona, stereoPan: pan, isPilotingGrid: _lastPlayerPilotingGrid);
+        _grenadeSupport.GrenadeCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+        _grenadeSupport.SpatialGrenadeBarkRequested += (wt, isFlash) => _audioController.PlaySpatialGrenadeOrFlashBark(wt, isFlash, _rng);
+        _bossController.BossCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+        _waveDirector.WaveCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+        _ambushDirector.AmbushCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+        _paratrooperController.ParatrooperCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+        _npcPatcher.TacticalCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+        _npcPatcher.SpatialJetpackSfxRequested += (wt, idx) => _audioController.PlaySpatialJetpackAudio(wt, idx);
+
+        _npcPatcher.PluginNpcsCleared += OnPluginNpcsCleared;
+    }
+
+    public static string GetActiveProfilePath()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(
+            localAppData,
+            BridgeProtocolConstants.AppDataFolderName,
+            BridgeProtocolConstants.ActiveProfileFileName);
+    }
+
+    /// <summary>
+    /// Loads the active standalone profile from disk (defaulting to Vanilla Standard when absent/corrupt)
+    /// and starts the periodic 500 ms game-thread director loop.
+    /// </summary>
+    public void Initialize()
+    {
+        _activeProfile = LoadStartupProfile();
+        _hasPendingApply = true;
+        var threat = ThreatRatingCalculator.Evaluate(_activeProfile);
+        BridgeDiagnosticsLogger.Info(
+            "Coordinator",
+            $"Loaded standalone profile '{_activeProfile.ProfileName}' (preset='{_activeProfile.PresetId}', Threat {threat.Score}/100 {threat.Codename}).");
+        EnsureRuntimeLoopScheduled();
+    }
+
+    public BridgeHealthResponse BuildHealthResponse(int port, string? appDataPath, bool gameReady)
+    {
+        var dm = gameReady ? Singleton<DefinitionManager>.Instance : null;
+        return new BridgeHealthResponse
+        {
+            Status = "ok",
+            Plugin = "SE2CombatDirectorBridge",
+            Phase = "Phase3Directors",
+            Version = "0.3.0-phase3",
+            GameReady = gameReady,
+            Port = port,
+            AppDataPath = appDataPath,
+            LogPath = BridgeDiagnosticsLogger.CurrentLogPath,
+            Capabilities = new BridgeCapabilitiesDto
+            {
+                ProfileSync = true,
+                Telemetry = true,
+                Actions = true,
+                NativeKeenGrenadesDetected = _grenadeSupport.RefreshDetection(dm),
+                NpcFragSubstituteSupported = BridgeProtocolConstants.IsNpcFragSubstituteSupported
+            }
+        };
+    }
+
+    public BridgeProfileStateResponse GetProfileState()
+    {
+        var current = _activeProfile;
+        var threat = ThreatRatingCalculator.Evaluate(current);
+        return new BridgeProfileStateResponse
+        {
+            Ok = true,
+            Profile = current,
+            ThreatScore = threat.Score,
+            ThreatCodename = threat.Codename
+        };
+    }
+
+    public BridgeOperationResponse ApplyProfileOnGameThread(CombatDirectorProfile requestedProfile, bool persistToDisk)
+    {
+        ArgumentNullException.ThrowIfNull(requestedProfile);
+        var sanitized = CombatProfileSanitizer.Sanitize(requestedProfile);
+        var warnings = new List<string>();
+
+        if (persistToDisk)
+        {
+            try
+            {
+                SaveActiveProfileToDisk(sanitized);
+            }
+            catch (Exception ex)
+            {
+                warnings.Add($"Could not persist active-profile.json: {ex.Message}");
+                BridgeDiagnosticsLogger.Warn("Coordinator", "Failed persisting active-profile.json.", ex);
+            }
+        }
+
+        _activeProfile = sanitized;
+        var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+        var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
+        var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
+        var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
+
+        var prevRestore = RestorePreviousMutationsInternal(serverSession, clientSession, fullResetDirectors: false);
+        if (prevRestore.FailedRestores.Count > 0)
+        {
+            foreach (var fail in prevRestore.FailedRestores)
+            {
+                warnings.Add($"Pre-apply restore warning: {fail}");
+            }
+        }
+
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (dm is null)
+        {
+            _hasPendingApply = true;
+            EnsureRuntimeLoopScheduled();
+            return new BridgeOperationResponse
+            {
+                Ok = true,
+                Message = $"Stored profile '{sanitized.ProfileName}'; awaiting DefinitionManager initialization.",
+                RestoredFields = prevRestore.RestoredFields,
+                MutatedFieldsSnapshotted = _snapshots.Count,
+                Warnings = warnings
+            };
+        }
+
+        // Strict P0-12 ordering invariant: PlayerDefinitionPatcher (Sniper Rifle) MUST run before NpcDefinitionPatcher.
+        _playerPatcher.Apply(sanitized, serverSession, player, _rng, warnings);
+        _npcPatcher.Apply(sanitized, serverSession, player, _playerPatcher.AppliedSharedMoveSpeedScale, _rng, warnings);
+        _lootPatcher.Apply(sanitized, serverSession, _rng, warnings);
+        _smokeAndWeatherDirector.Apply(sanitized.SmokeAndWeather, serverSession, clientSession, player, _rng);
+        _grenadeSupport.Apply(sanitized.Grenades, dm);
+        _waveDirector.Apply(sanitized.Modes.Waves, _rng);
+        _ambushDirector.Apply(sanitized.Modes.Ambush, _rng);
+        _paratrooperController.Apply(sanitized.Modes.Paratroopers);
+        _bossController.Apply(sanitized.Modes.Boss, _rng);
+        _supplyDropController.Apply(sanitized.Modes.SupplyDrops, _rng);
+        _gridCaptureController.Apply(sanitized.Operations.GridCapture);
+        _worldOperationsDirector.Apply(sanitized.Operations, _rng, sanitized.Loot);
+        _baseEscalationDirector.Apply(sanitized.Operations.BaseEscalation);
+        _nightStealthController.Apply(sanitized.Operations.NightStealth);
+        _nemesisController.Apply(sanitized.Campaign.Nemesis);
+        _wingmanController.Apply(sanitized.Campaign.Wingman, serverSession, clientSession, player, _rng);
+        _audioController.Apply(sanitized.Audio);
+
+        _lastServerSession = serverSession is { IsUnloading: false } ? serverSession : null;
+        _hasPendingApply = false;
+        EnsureRuntimeLoopScheduled();
+
+        var threat = ThreatRatingCalculator.Evaluate(sanitized);
+        BridgeDiagnosticsLogger.Info(
+            "Coordinator",
+            $"Applied profile '{sanitized.ProfileName}' (Threat {threat.Score}/100 {threat.Codename}, snapshotted={_snapshots.Count}, inWorld={_lastServerSession is not null}).");
+
+        return new BridgeOperationResponse
+        {
+            Ok = true,
+            Message = $"Applied '{sanitized.ProfileName}' (Threat {threat.Score}/100 - {threat.Codename}).",
+            RestoredFields = prevRestore.RestoredFields,
+            MutatedFieldsSnapshotted = _snapshots.Count,
+            Warnings = warnings
+        };
+    }
+
+    public BridgeOperationResponse ResetAllOnGameThread(bool clearActiveProfileToVanilla)
+    {
+        var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene());
+        var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(Se2WorldContextScanner.TryResolveGameCoreScene());
+        var despawnedNpcs = _npcPatcher.DespawnPluginNpcs(serverSession);
+        var removedSmoke = _smokeAndWeatherDirector.Reset(serverSession);
+        var restore = RestorePreviousMutationsInternal(serverSession, clientSession, fullResetDirectors: true);
+
+        if (clearActiveProfileToVanilla)
+        {
+            _activeProfile = BuiltInCombatPresets.VanillaStandard;
+            _npcPatcher.ResetProfileToVanilla();
+            _hasPendingApply = false;
+            try
+            {
+                SaveActiveProfileToDisk(_activeProfile);
+            }
+            catch (Exception ex)
+            {
+                BridgeDiagnosticsLogger.Warn("Coordinator", "Could not overwrite active-profile.json with Vanilla Standard on reset.", ex);
+            }
+        }
+
+        return new BridgeOperationResponse
+        {
+            Ok = restore.FailedRestores.Count == 0,
+            Message = clearActiveProfileToVanilla
+                ? "Reset active profile and restored all vanilla SE2 definitions."
+                : "Restored all vanilla SE2 definitions.",
+            RestoredFields = restore.RestoredFields,
+            DespawnedNpcs = despawnedNpcs,
+            RemovedSmoke = removedSmoke,
+            MutatedFieldsSnapshotted = _snapshots.Count,
+            FailedRestores = restore.FailedRestores
+        };
+    }
+
+    public BridgeActionResponse? TryHandleActionOnGameThread(string actionName, JsonElement? parameters)
+    {
+        var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+        var client = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
+        var server = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
+        var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, client, server);
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ClearPluginNpcs, StringComparison.OrdinalIgnoreCase))
+        {
+            var count = _npcPatcher.DespawnPluginNpcs(server);
+            return new BridgeActionResponse
+            {
+                Ok = true,
+                Action = actionName,
+                Message = $"Cleared {count} plugin-spawned NPC(s)."
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnWave, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message, _) = _waveDirector.TriggerWaveNow(server, client, player, _activeProfile, parameters, _rng);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnParatroopers, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message, _) = _paratrooperController.SpawnParatroopersNow(server, client, player, _activeProfile, parameters, _rng);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.UnleashRambo, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message, _) = _bossController.UnleashRamboNow(server, player, _activeProfile, parameters, _rng);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ClearWeather, StringComparison.OrdinalIgnoreCase))
+        {
+            var cleared = _smokeAndWeatherDirector.ClearWeather(server);
+            var removedSmoke = Se2DefinitionHelper.TryReadBool(parameters, "clearSmoke") == true
+                ? _smokeAndWeatherDirector.RemoveAllSmokeAndEffects(server)
+                : 0;
+            return new BridgeActionResponse
+            {
+                Ok = true,
+                Action = actionName,
+                Message = removedSmoke > 0
+                    ? $"Cleared weather ({cleared} planet(s)) and {removedSmoke} smoke/effect(s)."
+                    : $"Cleared weather directives across {cleared} planet component(s)."
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ChaosRoll, StringComparison.OrdinalIgnoreCase))
+        {
+            var persist = Se2DefinitionHelper.TryReadBool(parameters, "persist") == true;
+            var rolled = BuiltInCombatPresets.RollChaosEncounter(_rng);
+            var applied = ApplyProfileOnGameThread(rolled, persistToDisk: persist);
+
+            var bonusNote = string.Empty;
+            if (server is { IsUnloading: false } && player.PlayerPosition.HasValue)
+            {
+                if (rolled.ProfileName.Contains("Drop Ambush", StringComparison.OrdinalIgnoreCase))
+                {
+                    var (_, msg, _) = _paratrooperController.SpawnParatroopersNow(server, client, player, _activeProfile, null, _rng);
+                    bonusNote = $" {msg}";
+                }
+                else if (rolled.ProfileName.Contains("Surprise Rambo", StringComparison.OrdinalIgnoreCase))
+                {
+                    var (_, msg, _) = _bossController.UnleashRamboNow(server, player, _activeProfile, null, _rng);
+                    bonusNote = $" {msg}";
+                }
+                else if (rolled.Modes.Waves.Enabled)
+                {
+                    var (_, msg, _) = _waveDirector.TriggerWaveNow(server, client, player, _activeProfile, null, _rng);
+                    bonusNote = $" {msg}";
+                }
+            }
+
+            return new BridgeActionResponse
+            {
+                Ok = applied.Ok,
+                Action = actionName,
+                Message = $"Chaos Roll -> '{rolled.ProfileName}'. {applied.Message}{bonusNote}",
+                Error = applied.Error
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnSupplyDrop, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _supplyDropController.SpawnSupplyDropNow(server, client, player, _activeProfile, parameters, _rng);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.TriggerGrenadeExplosion, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _grenadeSupport.TriggerGrenadeExplosionAction(server, client, player, _activeProfile, _rng);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.Flashbang, StringComparison.OrdinalIgnoreCase))
+        {
+            var blinded = _grenadeSupport.TriggerFlashbangAction(server, client, player, _rng);
+            return new BridgeActionResponse
+            {
+                Ok = true,
+                Action = actionName,
+                Message = $"Detonated flashbang substitute; disoriented {blinded} hostile NPC(s)."
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnExpeditionDrop, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _worldOperationsDirector.SpawnExpeditionDropNow(server, client, player, _activeProfile, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnConvoy, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _worldOperationsDirector.SpawnConvoyNow(server, player, _activeProfile, parameters, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnEnemyBunker, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _worldOperationsDirector.SpawnEnemyBunkerNow(server, player, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.StartEvacuation, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _worldOperationsDirector.StartEvacuationNow(server, client, player, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.CancelEvacuation, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _worldOperationsDirector.CancelEvacuationNow();
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnVipRescue, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _worldOperationsDirector.SpawnVipRescueNow(server, client, player, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnLandingPod, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _worldOperationsDirector.SpawnLandingPodNow(server, client, player, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnWingman, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _wingmanController.SpawnWingmanNow(server, client, player, _activeProfile.Campaign.Wingman, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.DespawnWingman, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _wingmanController.DespawnWingmenNow(server);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.IssueWingmanOrder, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _wingmanController.IssueOrder(parameters);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnNemesis, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _nemesisController.SpawnNemesisNow(server, client, player, parameters, _rng, preferSurvivingBoss: false);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ReloadSurvivingBoss, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _nemesisController.SpawnNemesisNow(server, client, player, parameters, _rng, preferSurvivingBoss: true);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.CallRequisitionSupport, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _nemesisController.CallRequisitionSupport(server, client, player, _activeProfile, _wingmanController, parameters, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ToggleNightVision, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message, _) = _nightStealthController.ToggleNightVision(client);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ClearEncounters, StringComparison.OrdinalIgnoreCase))
+        {
+            _gridCaptureController.Reset(server);
+            _worldOperationsDirector.Reset(server);
+            _baseEscalationDirector.Reset(server);
+            return new BridgeActionResponse
+            {
+                Ok = true,
+                Action = actionName,
+                Message = "Cleared all unclaimed plugin encounter grids and active world objectives."
+            };
+        }
+
+        return null;
+    }
+
+    public BridgeCampaignStateResponse BuildCampaignStateOnGameThread() =>
+        new()
+        {
+            Ok = true,
+            Roster = _nemesisController.CurrentRoster,
+            ActiveObjectives = _worldOperationsDirector.BuildActiveObjectivesList()
+        };
+
+    public void OnBeforeDefinitionSetPoppedOnGameThread()
+    {
+        var server = Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene());
+        _npcPatcher.DespawnPluginNpcs(server);
+        RestorePreviousMutationsInternal(server, null, fullResetDirectors: true);
+        _hasPendingApply = true;
+    }
+
+    public bool OnDefinitionSetPushedOnGameThread()
+    {
+        var firstInBatch = !_hasPendingApply;
+        _hasPendingApply = true;
+        EnsureRuntimeLoopScheduled();
+        return firstInBatch;
+    }
+
+    public CombatTelemetrySnapshot BuildTelemetryOnGameThread(int? additionalSpikeNpcs = null, int additionalSpikeSmoke = 0)
+    {
+        var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+        var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
+        var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
+        var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
+        var dm = Singleton<DefinitionManager>.Instance;
+
+        var spawner = Se2WorldContextScanner.TryFindComponent<NPCSpawnerSessionComponent>(serverSession);
+        var perception = Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession);
+        var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
+        var floatingSpawner = Se2WorldContextScanner.TryFindComponent<FloatingObjectSpawnerSessionComponent>(serverSession);
+        var explosions = Se2WorldContextScanner.TryFindComponent<ExplosionsServerSessionComponent>(serverSession);
+        var particles = Se2WorldContextScanner.TryFindComponent<ParticleEffectsSessionComponent>(clientSession);
+        var planetWeathers = Se2WorldContextScanner.FindAllComponents<PlanetWeatherComponent>(serverSession);
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+
+        var percDef = Se2DefinitionHelper.TryGetDef<PerceptionProfileDefinition>(dm, Se2DefinitionHelper.VanillaGuids.PerceptionProfile);
+        var rifleProj = Se2DefinitionHelper.TryGetDef<ProjectileDefinition>(dm, Se2DefinitionHelper.VanillaGuids.ProjectileRifle);
+        var rifleGun = Se2DefinitionHelper.TryGetDef<GunToolDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RifleGunTool);
+        var renegadeTarget = Se2DefinitionHelper.TryGetDef<AITargetingDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RenegadeTargeting);
+
+        var npcDtos = new List<ActiveNpcTelemetryDto>();
+        if (serverSession is not null)
+        {
+            foreach (var aiCtrl in Se2WorldContextScanner.FindAllComponents<AIControllerComponent>(serverSession))
+            {
+                if (aiCtrl.ControlledEntity is not { } body || !Se2DefinitionHelper.IsEntityActive(body)) continue;
+                var life = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(body);
+                var percState = perception?.GetPerceptionState(body);
+                var hasVirtual = _virtualHp.TryGetState(body, out var vh, out var vMax);
+                double? distance = null;
+                if (player.PlayerPosition.HasValue && Se2WorldContextScanner.TryReadWorldTransform(body, out var wt))
+                {
+                    distance = Math.Round(Se2DefinitionHelper.DistanceBetween(player.PlayerPosition.Value, wt.Position), 2);
+                }
+
+                npcDtos.Add(new ActiveNpcTelemetryDto
+                {
+                    ControllerEntityId = aiCtrl.Entity is not null
+                        ? Se2WorldContextScanner.TryReadEntityPackedId(aiCtrl.Entity, aiCtrl)
+                        : null,
+                    BodyEntityId = Se2WorldContextScanner.TryReadEntityPackedId(body, body),
+                    OwnerId = ownership?.TryGetOwnerOf(body).ToString(),
+                    IsHostileNpc = identities?.IsHostileNPC(body),
+                    IsAlive = life?.IsAlive,
+                    Health = life is not null ? Math.Round(life.Health, 2) : null,
+                    MaxHealth = life is not null ? Math.Round(life.MaxHealth, 2) : null,
+                    VirtualHealth = hasVirtual ? Math.Round(vh, 2) : null,
+                    VirtualMaxHealth = hasVirtual ? Math.Round(vMax, 2) : null,
+                    DistanceMeters = distance,
+                    Alertness = percState?.Alertness.ToString(),
+                    AlertnessLevel = percState is not null ? Math.Round(percState.AlertnessLevel, 3) : null,
+                    TakingFire = percState?.TakingFire,
+                    ProfileVisionMaxDistance = percState?.Profile?.VisionMaxDistance
+                });
+            }
+        }
+
+        var threat = ThreatRatingCalculator.Evaluate(_activeProfile);
+        var pluginNpcs = _npcPatcher.TrackedPluginNpcCount;
+
+        return new CombatTelemetrySnapshot
+        {
+            Ok = true,
+            InWorld = serverSession is not null || clientSession is not null,
+            HasClientSession = clientSession is not null,
+            HasServerSession = serverSession is not null,
+            HasDefinitionManager = dm is not null,
+            Services = new BridgeServicesStatusDto
+            {
+                NpcSpawner = spawner is not null,
+                Perception = perception is not null,
+                Ownership = ownership is not null,
+                FloatingObjectSpawner = floatingSpawner is not null,
+                Explosions = explosions is not null,
+                ParticleEffects = particles is not null,
+                PlanetWeatherCount = planetWeathers.Count,
+                NativeGrenadesDetected = _grenadeSupport.RefreshDetection(dm)
+            },
+            Player = new PlayerTelemetryDto
+            {
+                HasPosition = player.PlayerPosition.HasValue,
+                X = player.PlayerPosition?.X,
+                Y = player.PlayerPosition?.Y,
+                Z = player.PlayerPosition?.Z,
+                LocalOwnerId = player.LocalOwnerId
+            },
+            TrackedPluginNpcs = pluginNpcs,
+            TrackedSpikeNpcs = additionalSpikeNpcs,
+            HostilesAlive = _npcPatcher.HostilesAliveCount,
+            BoatmenAlive = _npcPatcher.BoatmenAliveCount,
+            JetpackHostilesAlive = _npcPatcher.JetpackHostilesAliveCount,
+            CurrentWaveNumber = _waveDirector.CurrentWaveNumber,
+            NextWaveCountdownSeconds = _waveDirector.NextWaveCountdownSeconds.HasValue
+                ? Math.Round(_waveDirector.NextWaveCountdownSeconds.Value, 1)
+                : null,
+            ResolvedBaseName = _npcPatcher.ResolvedBaseName,
+            NearestGridBlockCount = _npcPatcher.NearestGridBlockCount,
+            NearestGridMultiplier = _npcPatcher.NearestGridMultiplier,
+            ActiveSmokeEffects = _smokeAndWeatherDirector.ActiveSmokeCount + additionalSpikeSmoke,
+            ActiveParatroopers = _paratrooperController.ActiveParatroopersCount,
+            ActiveSupplyDrops = _supplyDropController.ActiveSupplyDropsCount,
+            DetectedPlayerAntennas = _npcPatcher.DetectedPlayerAntennasCount,
+            IsNighttime = _nightStealthController.IsNighttime,
+            SolarElevationDot = _nightStealthController.SolarElevationDot,
+            IsNightVisionActive = _nightStealthController.IsNightVisionActive,
+            BaseThreatTierMultiplier = _baseEscalationDirector.BaseThreatTierMultiplier,
+            BasePowerBlocksCount = _baseEscalationDirector.BasePowerBlocksCount,
+            BaseActiveTurretsCount = _baseEscalationDirector.BaseActiveTurretsCount,
+            ActiveObjectivesCount = _worldOperationsDirector.ActiveObjectivesCount,
+            ActiveObjectiveSummary = _worldOperationsDirector.BuildActiveObjectiveSummary(),
+            ActiveWingmenCount = _wingmanController.ActiveWingmenCount,
+            WingmanStatusText = _wingmanController.WingmanStatusText,
+            ActiveNemesisName = _nemesisController.ActiveNemesisDisplayName,
+            RequisitionPoints = _nemesisController.RequisitionPoints,
+            EvacuationCountdownSeconds = _worldOperationsDirector.EvacuationCountdownSeconds.HasValue
+                ? Math.Round(_worldOperationsDirector.EvacuationCountdownSeconds.Value, 1)
+                : null,
+            InCombatMusicState = _audioController.InCombatMusicState,
+            LatestTacticalEventCue = _audioController.LatestTacticalEventCue,
+            RecentTacticalCues = _audioController.RecentTacticalCues,
+            MutatedFieldsSnapshotted = _snapshots.Count,
+            ActivePresetId = _activeProfile.PresetId,
+            ActiveProfileName = _activeProfile.ProfileName,
+            ThreatScore = threat.Score,
+            ThreatCodename = threat.Codename,
+            CurrentDefs = new CurrentDefinitionsTelemetryDto
+            {
+                VisionMaxDistance = percDef?.VisionMaxDistance,
+                HearingMaxDistance = percDef?.HearingMaxDistance,
+                RifleProjectileRange = rifleProj?.Range,
+                RifleMaxAdsDeviation = rifleGun?.MaxADSAngleDeviation,
+                RifleMinDeviation = rifleGun?.MinAngleDeviation,
+                RenegadeMinOpenFireHitChance = renegadeTarget?.MinOpenFireHitChance,
+                RenegadePreferredHitChance = renegadeTarget?.PreferredHitChance,
+                RenegadeShootingAccuracy = renegadeTarget?.ShootingAccuracy
+            },
+            ActiveNpcs = npcDtos
+        };
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _npcPatcher.PluginNpcsCleared -= OnPluginNpcsCleared;
+    }
+
+    private void OnPluginNpcsCleared()
+    {
+        _paratrooperController.ClearTrackedState();
+        _bossController.ClearTrackedState();
+        _grenadeSupport.ClearTrackedState(null);
+        _nemesisController.ClearTrackedState(null);
+    }
+
+    private SnapshotRestoreResult RestorePreviousMutationsInternal(Session? serverSession, Session? clientSession, bool fullResetDirectors)
+    {
+        _lootPatcher.DetachHooks();
+        _virtualHp.RestoreAllAndClear();
+        _npcPatcher.RestoreLiveEntitiesAndCaches(serverSession);
+        var result = _snapshots.RestoreAll();
+        _playerPatcher.ResetRuntimeState();
+
+        if (fullResetDirectors)
+        {
+            _smokeAndWeatherDirector.Reset(serverSession);
+            _grenadeSupport.Reset(serverSession);
+            _waveDirector.Reset();
+            _ambushDirector.Reset();
+            _paratrooperController.Reset();
+            _bossController.Reset();
+            _supplyDropController.Reset(serverSession);
+            _gridCaptureController.Reset(serverSession);
+            _worldOperationsDirector.Reset(serverSession);
+            _baseEscalationDirector.Reset(serverSession);
+            _nightStealthController.Reset(serverSession, clientSession);
+            _nemesisController.Reset(serverSession);
+            _wingmanController.Reset(serverSession);
+            _audioController.Reset(clientSession);
+        }
+
+        return result;
+    }
+
+    private void EnsureRuntimeLoopScheduled()
+    {
+        if (_disposed || _runtimeTickScheduled) return;
+        _runtimeTickScheduled = true;
+        if (!_tryEnqueueDelayed(TickRuntimeLoopOnGameThread, RuntimeTickInterval))
+        {
+            _runtimeTickScheduled = false;
+        }
+    }
+
+    private void TickRuntimeLoopOnGameThread()
+    {
+        _runtimeTickScheduled = false;
+        if (_disposed) return;
+
+        try
+        {
+            var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+            var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
+            var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
+
+            if (_lastServerSession is not null &&
+                (serverSession is null || !ReferenceEquals(_lastServerSession, serverSession) || _lastServerSession.IsUnloading))
+            {
+                if (_activeProfile.Safety.DespawnPluginNpcsOnSaveOrUnload)
+                {
+                    _npcPatcher.DespawnPluginNpcs(_lastServerSession);
+                }
+
+                _virtualHp.ClearWithoutRestore();
+                _lootPatcher.DetachHooks();
+                _smokeAndWeatherDirector.Reset(null);
+                _grenadeSupport.Reset(null);
+                _waveDirector.Reset();
+                _ambushDirector.Reset();
+                _paratrooperController.Reset();
+                _bossController.Reset();
+                _supplyDropController.Reset(_lastServerSession);
+                _gridCaptureController.Reset(_lastServerSession);
+                _worldOperationsDirector.Reset(_lastServerSession);
+                _baseEscalationDirector.Reset(_lastServerSession);
+                _nightStealthController.Reset(_lastServerSession, clientSession);
+                _nemesisController.Reset(_lastServerSession);
+                _wingmanController.Reset(_lastServerSession);
+                _audioController.Reset(clientSession);
+                _lastServerSession = null;
+                _hasPendingApply = true;
+            }
+
+            if (serverSession is { IsUnloading: false })
+            {
+                if (!ReferenceEquals(_lastServerSession, serverSession))
+                {
+                    _lastServerSession = serverSession;
+                    _hasPendingApply = true;
+                }
+
+                if (_hasPendingApply)
+                {
+                    TryApplyPendingOnGameThread();
+                }
+
+                var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
+                _lastPlayerPilotingGrid = player.PilotedGrid is not null;
+                _playerPatcher.TickHealthRegen(serverSession, player, _activeProfile.Player);
+                _npcPatcher.ProcessRuntimeTick(serverSession, player, _rng);
+                _lootPatcher.ProcessRuntimeTick(serverSession, _rng);
+                _smokeAndWeatherDirector.ProcessRuntimeTick(serverSession, clientSession, player, _rng);
+                _grenadeSupport.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
+                _baseEscalationDirector.ProcessRuntimeTick(serverSession, clientSession, player, _waveDirector, _activeProfile, _rng);
+                _waveDirector.ExternalBaseEscalationMultiplier = _baseEscalationDirector.BaseThreatTierMultiplier;
+                _waveDirector.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
+                _ambushDirector.ProcessRuntimeTick(serverSession, player, _activeProfile, _rng);
+                _paratrooperController.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
+                _bossController.ProcessRuntimeTick(serverSession, player, _activeProfile, _rng);
+                _supplyDropController.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
+                _nightStealthController.ProcessRuntimeTick(serverSession, clientSession, player, _rng);
+                _gridCaptureController.ProcessRuntimeTick(serverSession, clientSession, player, _smokeAndWeatherDirector, _paratrooperController, _activeProfile, _rng);
+                _worldOperationsDirector.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _nightStealthController.IsNighttime, _baseEscalationDirector.ActiveBroadcastingAntennasCount, _rng);
+                _nemesisController.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
+                _wingmanController.ProcessRuntimeTick(serverSession, clientSession, player, _rng);
+                _npcPatcher.ProcessDeadNpcCleanup(serverSession, player);
+
+                var isHighIntensity = _npcPatcher.HostilesAliveCount > 0 || _worldOperationsDirector.IsHighIntensityOperationActive;
+                var isBossOrNemesis = _bossController.IsBossAlive || _nemesisController.IsNemesisAlive;
+                var isEvac = _worldOperationsDirector.EvacuationCountdownSeconds.HasValue;
+                var isNightStealth = _activeProfile.Operations.NightStealth.EnableNightDarknessAmbush ||
+                                     _activeProfile.Operations.NightStealth.EnableFlashlightConeOutposts;
+                _audioController.ProcessRuntimeTick(
+                    serverSession,
+                    clientSession,
+                    player,
+                    isHighIntensity,
+                    isBossOrNemesis,
+                    isEvac,
+                    _nightStealthController.IsNighttime,
+                    isNightStealth,
+                    _wingmanController.IsFriendlyWingman,
+                    _rng);
+            }
+            else if (_hasPendingApply && Singleton<DefinitionManager>.Instance is not null)
+            {
+                TryApplyPendingOnGameThread();
+            }
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("Coordinator", "Error in runtime director loop.", ex);
+        }
+        finally
+        {
+            EnsureRuntimeLoopScheduled();
+        }
+    }
+
+    private void TryApplyPendingOnGameThread()
+    {
+        if (Singleton<DefinitionManager>.Instance is null) return;
+        ApplyProfileOnGameThread(_activeProfile, persistToDisk: false);
+    }
+
+    private static CombatDirectorProfile LoadStartupProfile()
+    {
+        var path = GetActiveProfilePath();
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return BuiltInCombatPresets.VanillaStandard;
+            }
+
+            var json = File.ReadAllText(path, Utf8NoBom);
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return BuiltInCombatPresets.VanillaStandard;
+            }
+
+            var loaded = JsonSerializer.Deserialize<CombatDirectorProfile>(json, CombatJsonOptions.Default);
+            return loaded is null
+                ? BuiltInCombatPresets.VanillaStandard
+                : CombatProfileSanitizer.Sanitize(loaded);
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("Coordinator", $"Failed loading active profile from '{path}', falling back to Vanilla Standard.", ex);
+            return BuiltInCombatPresets.VanillaStandard;
+        }
+    }
+
+    private static void SaveActiveProfileToDisk(CombatDirectorProfile profile)
+    {
+        var path = GetActiveProfilePath();
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+        var json = JsonSerializer.Serialize(profile, CombatJsonOptions.Default);
+        File.WriteAllText(tempPath, json, Utf8NoBom);
+        File.Move(tempPath, path, overwrite: true);
+    }
+}

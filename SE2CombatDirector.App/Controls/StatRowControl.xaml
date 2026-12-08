@@ -1,0 +1,194 @@
+<UserControl x:Class="SE2CombatDirector.App.Controls.StatRowControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             SnapsToDevicePixels="True"
+             UseLayoutRounding="True">
+    <Border BorderBrush="{StaticResource RowDividerBrush}"
+            BorderThickness="0,0,0,1"
+            Padding="2,6"
+            ToolTip="{Binding ToolTipText}">
+        <Border.Style>
+            <Style TargetType="Border">
+                <Setter Property="Background" Value="Transparent" />
+                <Style.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter Property="Background" Value="{StaticResource RowHoverBgBrush}" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
+        </Border.Style>
+
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Row 0: Label | Fixed Slider + Numeric Input (or Range Pill) | Compact Dice Randomize Toggle -->
+            <Grid Grid.Row="0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="168" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Column="0"
+                           Text="{Binding Label}"
+                           FontSize="12"
+                           Foreground="{StaticResource TextBodyBrush}"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis"
+                           Margin="2,0,10,0"
+                           ToolTip="{Binding ToolTipText}" />
+
+                <!-- Fixed Mode Controls -->
+                <Grid Grid.Column="1"
+                      Visibility="{Binding IsRandomized, Converter={StaticResource InverseBoolToVis}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="68" />
+                        <ColumnDefinition Width="36" />
+                    </Grid.ColumnDefinitions>
+
+                    <Slider Grid.Column="0"
+                            MaxWidth="210"
+                            HorizontalAlignment="Stretch"
+                            Minimum="{Binding EffectiveSliderMin}"
+                            Maximum="{Binding EffectiveSliderMax}"
+                            TickFrequency="{Binding TickStep}"
+                            IsSnapToTickEnabled="{Binding IsInteger}"
+                            Value="{Binding Value, Mode=TwoWay}"
+                            Margin="0,0,8,0" />
+
+                    <TextBox x:Name="FixedValueTextBox"
+                             Grid.Column="1"
+                             Style="{StaticResource NumericTextBoxStyle}"
+                             Text="{Binding ValueText, Mode=TwoWay, UpdateSourceTrigger=LostFocus, ValidatesOnNotifyDataErrors=True}" />
+
+                    <TextBlock Grid.Column="2"
+                               Text="{Binding Unit}"
+                               Style="{StaticResource MutedLabelStyle}"
+                               Margin="6,0,0,0"
+                               TextTrimming="CharacterEllipsis" />
+                </Grid>
+
+                <!-- Randomize Mode Summary Pill -->
+                <Border Grid.Column="1"
+                        Visibility="{Binding IsRandomized, Converter={StaticResource BoolToVis}}"
+                        Style="{StaticResource InlineBadgeBorderStyle}"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        Margin="0,0,8,0">
+                    <TextBlock Text="{Binding RangeSummaryText}"
+                               Style="{StaticResource TabularTextStyle}"
+                               Foreground="{StaticResource AccentLightBlueBrush}"
+                               FontSize="11.5"
+                               FontWeight="SemiBold" />
+                </Border>
+
+                <!-- Compact Icon Randomize Toggle (hidden when AllowRandomize == false) -->
+                <ToggleButton x:Name="RandomizeToggleButton"
+                              Grid.Column="2"
+                              Style="{StaticResource CompactIconToggleButtonStyle}"
+                              Width="28"
+                              Height="26"
+                              Margin="4,0,0,0"
+                              IsChecked="{Binding IsRandomized, Mode=TwoWay}"
+                              Visibility="{Binding AllowRandomize, Converter={StaticResource BoolToVis}}"
+                              ToolTip="Randomize: toggle between a fixed value and a per-NPC / per-spawn Min–Max roll.">
+                    <Viewbox Width="14" Height="14">
+                        <Path Width="24"
+                              Height="24"
+                              Stretch="Uniform"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}"
+                              Data="{StaticResource IconDiceRandom}" />
+                    </Viewbox>
+                </ToggleButton>
+            </Grid>
+
+            <!-- Row 1: Compact Indented Min / Max Inset Strip -->
+            <Border Grid.Row="1"
+                    Background="{StaticResource InsetStripBgBrush}"
+                    BorderBrush="{StaticResource BorderCardInnerBrush}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="8,6"
+                    Margin="0,6,0,2"
+                    Visibility="{Binding IsRandomized, Converter={StaticResource BoolToVis}}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Min -->
+                    <Grid Grid.Column="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="28" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="60" />
+                            <ColumnDefinition Width="28" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock Grid.Column="0" Text="Min" Style="{StaticResource MutedLabelStyle}" />
+
+                        <Slider Grid.Column="1"
+                                MaxWidth="130"
+                                HorizontalAlignment="Stretch"
+                                Minimum="{Binding EffectiveSliderMin}"
+                                Maximum="{Binding EffectiveSliderMax}"
+                                TickFrequency="{Binding TickStep}"
+                                IsSnapToTickEnabled="{Binding IsInteger}"
+                                Value="{Binding Min, Mode=TwoWay}"
+                                Margin="2,0,6,0" />
+
+                        <TextBox x:Name="MinValueTextBox"
+                                 Grid.Column="2"
+                                 Style="{StaticResource NumericTextBoxStyle}"
+                                 Text="{Binding MinText, Mode=TwoWay, UpdateSourceTrigger=LostFocus, ValidatesOnNotifyDataErrors=True}" />
+
+                        <TextBlock Grid.Column="3"
+                                   Text="{Binding Unit}"
+                                   Style="{StaticResource MutedLabelStyle}"
+                                   Margin="5,0,0,0"
+                                   TextTrimming="CharacterEllipsis" />
+                    </Grid>
+
+                    <!-- Max -->
+                    <Grid Grid.Column="2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="28" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="60" />
+                            <ColumnDefinition Width="28" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock Grid.Column="0" Text="Max" Style="{StaticResource MutedLabelStyle}" />
+
+                        <Slider Grid.Column="1"
+                                MaxWidth="130"
+                                HorizontalAlignment="Stretch"
+                                Minimum="{Binding EffectiveSliderMin}"
+                                Maximum="{Binding EffectiveSliderMax}"
+                                TickFrequency="{Binding TickStep}"
+                                IsSnapToTickEnabled="{Binding IsInteger}"
+                                Value="{Binding Max, Mode=TwoWay}"
+                                Margin="2,0,6,0" />
+
+                        <TextBox x:Name="MaxValueTextBox"
+                                 Grid.Column="2"
+                                 Style="{StaticResource NumericTextBoxStyle}"
+                                 Text="{Binding MaxText, Mode=TwoWay, UpdateSourceTrigger=LostFocus, ValidatesOnNotifyDataErrors=True}" />
+
+                        <TextBlock Grid.Column="3"
+                                   Text="{Binding Unit}"
+                                   Style="{StaticResource MutedLabelStyle}"
+                                   Margin="5,0,0,0"
+                                   TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+    </Border>
+</UserControl>

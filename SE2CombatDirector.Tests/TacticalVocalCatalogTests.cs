@@ -1,0 +1,102 @@
+using SE2CombatDirector.Contracts.Audio;
+using SE2CombatDirector.Contracts.Presets;
+using SE2CombatDirector.Contracts.Profiles;
+using Xunit;
+
+namespace SE2CombatDirector.Tests;
+
+public sealed class TacticalVocalCatalogTests
+{
+    [Fact]
+    public void Catalog_ProvidesOver110UniqueLines_WithFemaleForwardDefaultPersonas()
+    {
+        Assert.True(
+            TacticalVocalCatalog.TotalUniqueLineCount >= 110,
+            $"Expected >= 110 tactical vocal lines, got {TacticalVocalCatalog.TotalUniqueLineCount}.");
+
+        var rng = new Random(42);
+        foreach (var cueKey in TacticalVocalCatalog.AllCueKeys)
+        {
+            var resolved = TacticalVocalCatalog.Resolve(cueKey, TacticalRadioVoiceStyle.MixedFemaleForwardCrew, rng: rng);
+            Assert.False(string.IsNullOrWhiteSpace(resolved.SpokenText));
+            Assert.NotEqual(cueKey, resolved.SpokenText);
+            Assert.NotEqual(TacticalVoicePersona.ReaperMaleSwat, resolved.Persona);
+        }
+    }
+
+    [Theory]
+    [InlineData(TacticalVocalCatalog.CueKeys.VipBoarded, TacticalVoicePersona.ValkyrieFemaleSwat)]
+    [InlineData(TacticalVocalCatalog.CueKeys.VipRescued, TacticalVoicePersona.ArtemisOverwatch)]
+    [InlineData(TacticalVocalCatalog.CueKeys.EvacuationFailed, TacticalVoicePersona.AthenaShipAi)]
+    [InlineData(TacticalVocalCatalog.CueKeys.RequisitionOrbitalSmoke, TacticalVoicePersona.ArtemisOverwatch)]
+    [InlineData(TacticalVocalCatalog.CueKeys.RequisitionSupplyDrop, TacticalVoicePersona.ArtemisOverwatch)]
+    [InlineData(TacticalVocalCatalog.CueKeys.RequisitionWingman, TacticalVoicePersona.ArtemisOverwatch)]
+    public void Phase10OperationsAndRequisitionCues_ResolveToAuthoredLinesAndExpectedPersonas(
+        string cueKey,
+        TacticalVoicePersona expectedPersona)
+    {
+        var resolved = TacticalVocalCatalog.Resolve(cueKey, TacticalRadioVoiceStyle.MixedFemaleForwardCrew, rng: new Random(11));
+
+        Assert.Equal(cueKey, resolved.CueKey);
+        Assert.Equal(expectedPersona, resolved.Persona);
+        Assert.NotEqual(cueKey, resolved.SpokenText);
+        Assert.Contains(" ", resolved.SpokenText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DefaultTacticalAudioSettings_AreVanillaInert_MatchingVanillaStandardPreset()
+    {
+        var defaults = new TacticalAudioSettings();
+        var vanilla = BuiltInCombatPresets.VanillaStandard.Audio;
+
+        Assert.Equal(CombatMusicMode.VanillaDefault, defaults.MusicMode);
+        Assert.False(defaults.EnableEnhancedNpcVoiceBarks);
+        Assert.False(defaults.EnableCompanionRadioComms);
+        Assert.False(defaults.EnableWindowsTtsRadioAnnouncer);
+        Assert.False(defaults.EnableInGameComputerSuitVocals);
+        Assert.False(defaults.EnableOrdnanceInboundWarnings);
+        Assert.False(defaults.EnableSwatWingmanComms);
+        Assert.False(defaults.EnablePreAmbushEerieSilence);
+        Assert.False(defaults.EnableNightStalkerSpatialAudio);
+        Assert.False(defaults.EnablePeacefulAmbientSoundscape);
+        Assert.Equal(vanilla, defaults);
+    }
+
+    [Fact]
+    public void Resolve_SwitchesRocketsInboundToShipCombatEvasive_WhenPilotingGrid()
+    {
+        var rng = new Random(7);
+        var onFoot = TacticalVocalCatalog.Resolve(TacticalVocalCatalog.CueKeys.RocketsInbound, isPilotingGrid: false, rng: rng);
+        var inShip = TacticalVocalCatalog.Resolve(TacticalVocalCatalog.CueKeys.RocketsInbound, isPilotingGrid: true, rng: rng);
+
+        Assert.Equal(TacticalVocalCatalog.CueKeys.RocketsInbound, onFoot.CueKey);
+        Assert.Equal(TacticalVocalCatalog.CueKeys.ShipCombatEvasive, inShip.CueKey);
+        Assert.Equal(TacticalCuePriority.CriticalOrdnance, inShip.Priority);
+        Assert.Equal(TacticalVoicePersona.AthenaShipAi, inShip.Persona);
+    }
+
+    [Fact]
+    public void SwatBuddyCues_RouteToValkyrieFemaleSwat_AndRespectOrdnanceAndStyleClassification()
+    {
+        var rng = new Random(99);
+        var incoming = TacticalVocalCatalog.Resolve(TacticalVocalCatalog.CueKeys.WingmanContactIncoming, rng: rng);
+        var tangoDown = TacticalVocalCatalog.Resolve(TacticalVocalCatalog.CueKeys.WingmanTangoDown, rng: rng);
+        var sixCheck = TacticalVocalCatalog.Resolve(TacticalVocalCatalog.CueKeys.WingmanSixCheck, rng: rng);
+
+        Assert.True(TacticalVocalCatalog.IsSwatBuddyCue(incoming.CueKey));
+        Assert.Equal(TacticalVoicePersona.ValkyrieFemaleSwat, incoming.Persona);
+        Assert.Equal(TacticalVoicePersona.ValkyrieFemaleSwat, tangoDown.Persona);
+        Assert.Equal(TacticalVoicePersona.ValkyrieFemaleSwat, sixCheck.Persona);
+        Assert.True(incoming.UseRadioSquelch);
+
+        Assert.True(TacticalVocalCatalog.IsOrdnanceCue(TacticalVocalCatalog.CueKeys.ArtilleryInbound));
+        Assert.True(TacticalVocalCatalog.IsOrdnanceCue(TacticalVocalCatalog.CueKeys.RocketsInbound));
+        Assert.False(TacticalVocalCatalog.IsOrdnanceCue(TacticalVocalCatalog.CueKeys.WingmanTangoDown));
+
+        var athenaOnly = TacticalVocalCatalog.Resolve(
+            TacticalVocalCatalog.CueKeys.BogiesApproaching,
+            TacticalRadioVoiceStyle.ShipAiAthenaOnly,
+            rng: rng);
+        Assert.Equal(TacticalVoicePersona.AthenaShipAi, athenaOnly.Persona);
+    }
+}

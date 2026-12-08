@@ -1,0 +1,150 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:controls="clr-namespace:SE2CombatDirector.App.Controls">
+
+  <ResourceDictionary.MergedDictionaries>
+    <ResourceDictionary Source="Palette.xaml" />
+  </ResourceDictionary.MergedDictionaries>
+
+  <Style x:Key="SectionCardBorderStyle" TargetType="Border">
+    <Setter Property="Background" Value="{StaticResource BgCardBrush}" />
+    <Setter Property="BorderBrush" Value="{StaticResource BorderSubtleBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="7" />
+    <Setter Property="SnapsToDevicePixels" Value="True" />
+    <Setter Property="UseLayoutRounding" Value="True" />
+  </Style>
+
+  <Style x:Key="SectionGroupBorderStyle" TargetType="Border" BasedOn="{StaticResource SectionCardBorderStyle}">
+    <Setter Property="Padding" Value="14" />
+    <Setter Property="Margin" Value="0,0,0,12" />
+  </Style>
+
+  <Style x:Key="WarningBannerBorderStyle" TargetType="Border">
+    <Setter Property="Background" Value="{StaticResource WarningSurfaceBrush}" />
+    <Setter Property="BorderBrush" Value="{StaticResource AccentAmberBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="5" />
+    <Setter Property="Padding" Value="10,7" />
+    <Setter Property="SnapsToDevicePixels" Value="True" />
+  </Style>
+
+  <Style x:Key="DangerBannerBorderStyle" TargetType="Border">
+    <Setter Property="Background" Value="{StaticResource DangerSurfaceBrush}" />
+    <Setter Property="BorderBrush" Value="{StaticResource DangerBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="5" />
+    <Setter Property="Padding" Value="10,7" />
+    <Setter Property="SnapsToDevicePixels" Value="True" />
+  </Style>
+
+  <Style x:Key="InfoBannerBorderStyle" TargetType="Border">
+    <Setter Property="Background" Value="{StaticResource SurfaceSlateBrush}" />
+    <Setter Property="BorderBrush" Value="{StaticResource BorderSlateBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="5" />
+    <Setter Property="Padding" Value="10,7" />
+    <Setter Property="SnapsToDevicePixels" Value="True" />
+  </Style>
+
+  <Style x:Key="InlineBadgeBorderStyle" TargetType="Border">
+    <Setter Property="Background" Value="{StaticResource SelectionBgBrush}" />
+    <Setter Property="BorderBrush" Value="{StaticResource AccentBlueBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="Padding" Value="8,3" />
+    <Setter Property="SnapsToDevicePixels" Value="True" />
+  </Style>
+
+  <Style x:Key="KpiTileBorderStyle" TargetType="Border">
+    <Setter Property="Background" Value="{StaticResource SurfaceAltBrush}" />
+    <Setter Property="BorderBrush" Value="{StaticResource BorderCardInnerBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="5" />
+    <Setter Property="Padding" Value="9,7" />
+    <Setter Property="SnapsToDevicePixels" Value="True" />
+  </Style>
+
+  <Style x:Key="FlyoutCardBorderStyle" TargetType="Border">
+    <Setter Property="Background" Value="{StaticResource BgSurfaceBrush}" />
+    <Setter Property="BorderBrush" Value="{StaticResource BorderMutedBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="7" />
+    <Setter Property="Padding" Value="12" />
+    <Setter Property="SnapsToDevicePixels" Value="True" />
+    <Setter Property="UseLayoutRounding" Value="True" />
+    <Setter Property="TextOptions.TextFormattingMode" Value="Ideal" />
+  </Style>
+
+  <!-- SectionCardControl Implicit Template -->
+  <Style TargetType="{x:Type controls:SectionCardControl}">
+    <Setter Property="Focusable" Value="False" />
+    <Setter Property="SnapsToDevicePixels" Value="True" />
+    <Setter Property="UseLayoutRounding" Value="True" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="{x:Type controls:SectionCardControl}">
+          <Border Style="{StaticResource SectionCardBorderStyle}">
+            <Grid>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+              </Grid.RowDefinitions>
+
+              <!-- Card Header -->
+              <Border Grid.Row="0"
+                      BorderBrush="{StaticResource RowDividerBrush}"
+                      BorderThickness="0,0,0,1"
+                      Padding="14,10">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                  </Grid.ColumnDefinitions>
+
+                  <!-- Optional Vector Icon -->
+                  <Viewbox Grid.Column="0"
+                           Width="15"
+                           Height="15"
+                           Margin="0,0,9,0"
+                           VerticalAlignment="Center"
+                           Visibility="{TemplateBinding IconKey, Converter={StaticResource StringNotEmptyToVis}}">
+                    <Path Width="24"
+                          Height="24"
+                          Stretch="Uniform"
+                          Fill="{StaticResource AccentSkyBlueBrush}"
+                          Data="{TemplateBinding IconKey, Converter={StaticResource ResourceKeyToGeometry}}" />
+                  </Viewbox>
+
+                  <!-- Title & Optional Subtitle -->
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                    <TextBlock Text="{TemplateBinding Title}"
+                               Style="{StaticResource SectionHeaderStyle}"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{TemplateBinding Subtitle}"
+                               Style="{StaticResource MutedLabelStyle}"
+                               Margin="0,2,0,0"
+                               TextWrapping="Wrap"
+                               Visibility="{TemplateBinding Subtitle, Converter={StaticResource StringNotEmptyToVis}}" />
+                  </StackPanel>
+
+                  <!-- Optional Header Right Slot -->
+                  <ContentPresenter Grid.Column="2"
+                                    VerticalAlignment="Center"
+                                    Content="{TemplateBinding HeaderRightContent}" />
+                </Grid>
+              </Border>
+
+              <!-- Card Body -->
+              <Border Grid.Row="1" Padding="14,8,14,12">
+                <ContentPresenter />
+              </Border>
+            </Grid>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+</ResourceDictionary>

@@ -1,0 +1,83 @@
+<UserControl x:Class="SE2CombatDirector.App.Views.PlayerAndLoadoutTabView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SE2CombatDirector.App.Controls">
+    <StackPanel>
+        <!-- Co-op Scope Note -->
+        <Border Style="{StaticResource InfoBannerBorderStyle}" Margin="0,0,0,14">
+            <TextBlock Text="Co-op note: Player survivability, consumable, and rifle edits modify shared in-memory definitions and apply equally to all connected players during a co-op session."
+                       TextWrapping="Wrap"
+                       Foreground="{StaticResource TextSubtleBrush}"
+                       FontSize="11.5" />
+        </Border>
+
+        <controls:ResponsiveTwoColumnPanel>
+            <!-- Card 1: Player Survivability & Damage -->
+            <controls:SectionCardControl Title="Player Survivability &amp; Damage"
+                                         Subtitle="Health pool, incoming/outgoing damage scaling, and regeneration."
+                                         IconKey="IconShieldUser">
+                <StackPanel>
+                    <controls:StatRowControl DataContext="{Binding MaxHealth}" />
+                    <controls:StatRowControl DataContext="{Binding DamageTakenMultiplier}" />
+                    <controls:StatRowControl DataContext="{Binding BulletDamageVsNpcMultiplier}" />
+                    <controls:StatRowControl DataContext="{Binding HealthRegenPerSecond}" />
+                    <controls:StatRowControl DataContext="{Binding MoveSpeedMultiplier}" />
+                </StackPanel>
+            </controls:SectionCardControl>
+
+            <!-- Card 2: Medkits, Jetpack & Suit Reserves -->
+            <controls:SectionCardControl Title="Medkits, Jetpack &amp; Suit Reserves"
+                                         Subtitle="Consumable restore amounts, cooldowns, and suit tank capacities."
+                                         IconKey="IconCheck">
+                <StackPanel>
+                    <controls:StatRowControl DataContext="{Binding MedkitHealAmount}" />
+                    <controls:StatRowControl DataContext="{Binding MedkitCooldownSeconds}" />
+                    <controls:StatRowControl DataContext="{Binding MedkitDurationSeconds}" />
+                    <controls:StatRowControl DataContext="{Binding JetpackFuelCapacity}" />
+                    <controls:StatRowControl DataContext="{Binding JetpackFuelRestoreAmount}" />
+                    <controls:StatRowControl DataContext="{Binding OxygenCapacityMultiplier}" />
+                    <controls:StatRowControl DataContext="{Binding SuitEnergyCapacityMultiplier}" />
+                </StackPanel>
+            </controls:SectionCardControl>
+
+            <!-- Card 3: Long-Range Sniper Rifle -->
+            <controls:SectionCardControl Title="Long-Range Sniper Rifle"
+                                         Subtitle="Extend rifle hitscan range, tighten spread, and boost ADS scope zoom."
+                                         IconKey="IconCrosshair">
+                <controls:SectionCardControl.HeaderRightContent>
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                              Content="Enabled"
+                              IsChecked="{Binding SniperRifleEnabled, Mode=TwoWay}" />
+                </controls:SectionCardControl.HeaderRightContent>
+
+                <StackPanel>
+                    <Border Style="{StaticResource WarningBannerBorderStyle}"
+                            Margin="0,2,0,10"
+                            ToolTip="Technical note (P0-12): Sniper rifle spread is applied before solving NPC open-fire hit chance so regular enemies still respect Engagement Range.">
+                        <TextBlock Text="Tighter rifle spread also applies to enemy rifles; regular hostiles still hold fire outside their configured Engagement Range."
+                                   TextWrapping="Wrap"
+                                   Foreground="{StaticResource WarningLightBrush}"
+                                   FontSize="11" />
+                    </Border>
+
+                    <StackPanel IsEnabled="{Binding SniperRifleEnabled}">
+                        <controls:StatRowControl DataContext="{Binding SniperRangeMeters}" />
+                        <controls:StatRowControl DataContext="{Binding ScopeZoomMultiplier}" />
+                        <controls:StatRowControl DataContext="{Binding AdsDeviationRadians}" />
+                        <controls:StatRowControl DataContext="{Binding MinDeviationRadians}" />
+                        <controls:StatRowControl DataContext="{Binding RoundsPerMinute}" />
+
+                        <StackPanel Margin="0,10,0,0">
+                            <CheckBox Content="Scale ADS Mouse Sensitivity Inversely With Zoom"
+                                      IsChecked="{Binding ScaleAdsSensitivityWithZoom, Mode=TwoWay}"
+                                      Margin="0,3" />
+                            <CheckBox Content="Match Enemy HUD Health Bar Distance to Rifle Range"
+                                      IsChecked="{Binding MatchHudHealthBarDistanceToRange, Mode=TwoWay}"
+                                      Margin="0,3" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+            </controls:SectionCardControl>
+        </controls:ResponsiveTwoColumnPanel>
+    </StackPanel>
+</UserControl>

@@ -1,0 +1,118 @@
+<UserControl x:Class="SE2CombatDirector.App.Views.EnemiesTabView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SE2CombatDirector.App.Controls">
+    <StackPanel>
+        <!-- Sight vs Engagement Guidance -->
+        <Border Style="{StaticResource InfoBannerBorderStyle}" Margin="0,0,0,14">
+            <TextBlock Text="Sight Range controls how far Renegades and Boatmen spot you, alert squads, and advance. Engagement Range controls when regular hostiles open fire — keep Engagement lower than Sight so patrols stalk before shooting."
+                       TextWrapping="Wrap"
+                       Foreground="{StaticResource TextSubtleBrush}"
+                       FontSize="11.5" />
+        </Border>
+
+        <controls:ResponsiveTwoColumnPanel>
+            <!-- Card 1: Perception & Squad Alert -->
+            <controls:SectionCardControl Title="Perception &amp; Squad Alert"
+                                         Subtitle="Detection distance, hearing, visual cone, and threat sharing."
+                                         IconKey="IconCrosshair">
+                <StackPanel>
+                    <controls:StatRowControl DataContext="{Binding SightRangeMeters}" />
+                    <controls:StatRowControl DataContext="{Binding EngagementRangeMeters}" />
+                    <controls:StatRowControl DataContext="{Binding FieldOfViewDegrees}" />
+                    <controls:StatRowControl DataContext="{Binding HearingRangeMeters}" />
+                    <controls:StatRowControl DataContext="{Binding ReactionTimeSeconds}" />
+                    <controls:StatRowControl DataContext="{Binding SquadAlertRadiusMeters}" />
+
+                    <CheckBox Content="Cap Open-Fire Distance to Visible Draw Range"
+                              IsChecked="{Binding CapEngagementToVisibleRange, Mode=TwoWay}"
+                              Margin="0,10,0,4"
+                              ToolTip="Clamps NPC open-fire engagement distance so unrendered distant ground cannot shoot you while preserving full sight and pursuit range." />
+                    <StackPanel IsEnabled="{Binding CapEngagementToVisibleRange}">
+                        <controls:StatRowControl DataContext="{Binding MaxVisibleEngagementMetersStat}" />
+                    </StackPanel>
+                </StackPanel>
+            </controls:SectionCardControl>
+
+            <!-- Card 2: Combat Multipliers & Spawning -->
+            <controls:SectionCardControl Title="Combat Multipliers &amp; Spawning"
+                                         Subtitle="Effective health, aim precision, movement, and encounter sizing."
+                                         IconKey="IconSquads">
+                <StackPanel>
+                    <controls:StatRowControl DataContext="{Binding HealthMultiplier}" />
+                    <controls:StatRowControl DataContext="{Binding AccuracyMultiplier}" />
+                    <controls:StatRowControl DataContext="{Binding MoveSpeedMultiplier}" />
+                    <controls:StatRowControl DataContext="{Binding SquadSize}" />
+                    <controls:StatRowControl DataContext="{Binding BoatmanRatioPercent}" />
+                    <controls:StatRowControl DataContext="{Binding JetpackRatioPercent}" />
+                    <controls:StatRowControl DataContext="{Binding JetpackThrustMultiplier}" />
+                    <controls:StatRowControl DataContext="{Binding BackpackWeakSpotHealthMultiplier}" />
+                    <controls:StatRowControl DataContext="{Binding CoverWaitMultiplier}" />
+
+                    <StackPanel Margin="0,10,0,0">
+                        <CheckBox Content="Enable Extra Encounter Spawns"
+                                  IsChecked="{Binding EnableExtraSpawns, Mode=TwoWay}"
+                                  Margin="0,3"
+                                  ToolTip="Spawn additional Renegades and Boatmen up to Encounter Squad Size around active points." />
+                        <CheckBox Content="Scale Squads by Base Grid Size (1.0× – 2.25×)"
+                                  IsChecked="{Binding UseGridSizeScaling, Mode=TwoWay}"
+                                  Margin="0,3"
+                                  ToolTip="Scale squad sizes by nearest player/base grid block count (&lt;100: 1×, 100–500: 1.35×, 500–2000: 1.75×, &gt;2000: 2.25×)." />
+                        <CheckBox Content="Smarter Tactical AI"
+                                  IsChecked="{Binding SmarterTactics, Mode=TwoWay}"
+                                  Margin="0,3"
+                                  ToolTip="Upgrade behavior-tree roots (AlertState + PeekAndShoot) and shorten cover wait delays." />
+                        <CheckBox Content="Scale Jetpack Backpack Weak-Spot HP With NPC Health Multiplier"
+                                  IsChecked="{Binding ScaleBackpackWeakSpotWithNpcHealth, Mode=TwoWay}"
+                                  Margin="0,3" />
+                    </StackPanel>
+                </StackPanel>
+            </controls:SectionCardControl>
+
+            <!-- Card 3: Ghost Snipers Overwatch -->
+            <controls:SectionCardControl Title="Ghost Snipers Overwatch"
+                                         Subtitle="Promote a share of spawned hostiles into long-range marksmen."
+                                         IconKey="IconCrosshair">
+                <controls:SectionCardControl.HeaderRightContent>
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                              Content="Enabled"
+                              IsChecked="{Binding GhostSnipersEnabled, Mode=TwoWay}" />
+                </controls:SectionCardControl.HeaderRightContent>
+
+                <StackPanel IsEnabled="{Binding GhostSnipersEnabled}">
+                    <controls:StatRowControl DataContext="{Binding GhostSniperSharePercent}" />
+                    <controls:StatRowControl DataContext="{Binding GhostSniperSightRangeMeters}" />
+                    <controls:StatRowControl DataContext="{Binding GhostSniperEngagementRangeMeters}" />
+                    <controls:StatRowControl DataContext="{Binding GhostSniperAccuracyMultiplier}" />
+                    <CheckBox Content="Prioritize High-Cover Vantage Points"
+                              IsChecked="{Binding GhostSnipersPrioritizeCover, Mode=TwoWay}"
+                              Margin="0,10,0,0" />
+                </StackPanel>
+            </controls:SectionCardControl>
+
+            <!-- Card 4: Target Priorities (Antennas, Buildings, Vehicles & Saboteur) -->
+            <controls:SectionCardControl Title="Target Priorities"
+                                         Subtitle="Direct hostile squads toward player antennas, bases, and mobile ships."
+                                         IconKey="IconAlert">
+                <StackPanel Margin="0,2,0,0">
+                    <CheckBox Content="Target Player Antennas"
+                              IsChecked="{Binding TargetPlayerAntennas, Mode=TwoWay}"
+                              Margin="0,4"
+                              ToolTip="Guide non-engaged hostile patrols toward detected player-owned Antenna blocks." />
+                    <CheckBox Content="Attack Player Buildings (Static Grids)"
+                              IsChecked="{Binding AttackPlayerBuildings, Mode=TwoWay}"
+                              Margin="0,4"
+                              ToolTip="Guide hostile squads toward owned static base grids and allow structural assault behavior." />
+                    <CheckBox Content="Attack Player Vehicles (Mobile Grids &amp; Ships)"
+                              IsChecked="{Binding AttackPlayerVehicles, Mode=TwoWay}"
+                              Margin="0,4"
+                              ToolTip="Guide hostile squads toward owned non-static rovers and ships." />
+                    <CheckBox Content="Allow Anti-Grid Boatman Rocket Saboteur (Max 1 Active)"
+                              IsChecked="{Binding AllowAntiGridSaboteurRockets, Mode=TwoWay}"
+                              Margin="0,4"
+                              ToolTip="Permits at most one living Boatman within 90 m of a priority structure/vehicle to equip a slow-reloading single-shot Rocket Launcher (4.5 s cooldown)." />
+                </StackPanel>
+            </controls:SectionCardControl>
+        </controls:ResponsiveTwoColumnPanel>
+    </StackPanel>
+</UserControl>

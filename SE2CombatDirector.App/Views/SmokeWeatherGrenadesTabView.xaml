@@ -1,0 +1,340 @@
+<UserControl x:Class="SE2CombatDirector.App.Views.SmokeWeatherGrenadesTabView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SE2CombatDirector.App.Controls"
+             xmlns:validation="clr-namespace:SE2CombatDirector.App.Validation">
+    <controls:ResponsiveTwoColumnPanel>
+        <!-- Card 1: Tactical Smoke Clouds -->
+        <controls:SectionCardControl Title="Tactical Smoke Clouds"
+                                     Subtitle="Smoke screens deployed by squads that can break enemy line of sight."
+                                     IconKey="IconCloudStorm">
+            <StackPanel>
+                <StackPanel Margin="0,2,0,8">
+                    <CheckBox Content="Enable NPC Tactical Smoke"
+                              IsChecked="{Binding EnableNpcSmoke, Mode=TwoWay}"
+                              Margin="0,3" />
+                    <CheckBox Content="Deploy Smoke on Wave Arrival"
+                              IsChecked="{Binding SmokeOnWaveArrival, Mode=TwoWay}"
+                              Margin="0,3" />
+                    <CheckBox Content="Smoke Occludes NPC Sight (3D Line of Sight)"
+                              IsChecked="{Binding SmokeBlocksNpcSight, Mode=TwoWay}"
+                              Margin="0,3" />
+                </StackPanel>
+
+                <controls:StatRowControl DataContext="{Binding SmokeDurationSeconds}" />
+                <controls:StatRowControl DataContext="{Binding SmokeRadiusMeters}" />
+                <controls:StatRowControl DataContext="{Binding SmokeParticleScale}" />
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 2: Planet Weather & Fog -->
+        <controls:SectionCardControl Title="Planet Weather &amp; Fog"
+                                     Subtitle="Dynamic planetary storms, fog thickness, and low-visibility combat."
+                                     IconKey="IconCloudStorm">
+            <StackPanel>
+                <StackPanel Margin="0,2,0,8">
+                    <TextBlock Text="Weather Directive" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,4" />
+                    <ComboBox ItemsSource="{Binding WeatherModes}"
+                              SelectedValue="{Binding WeatherMode, Mode=TwoWay}"
+                              SelectedValuePath="Value"
+                              DisplayMemberPath="DisplayName"
+                              Margin="0,0,0,8" />
+
+                    <CheckBox Content="Storm Rolls In With Each Siege Wave"
+                              IsChecked="{Binding StormRollsInWithWave, Mode=TwoWay}"
+                              Margin="0,3" />
+                    <CheckBox Content="Severe Weather Scales Down NPC Sight"
+                              IsChecked="{Binding WeatherReducesNpcSight, Mode=TwoWay}"
+                              Margin="0,3" />
+                </StackPanel>
+
+                <controls:StatRowControl DataContext="{Binding WeatherDurationMinutes}" />
+                <controls:StatRowControl DataContext="{Binding FogDensityMultiplier}" />
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 3: Grenades & Flashbang Substitute -->
+        <controls:SectionCardControl Title="Grenades &amp; Flashbang Substitute"
+                                     Subtitle="Tactical perception-blinding flashbangs and automatic native grenade detection."
+                                     IconKey="IconAlert">
+            <StackPanel>
+                <Border Style="{StaticResource InfoBannerBorderStyle}" Margin="0,2,0,10">
+                    <TextBlock Text="{Binding NativeKeenGrenadesStatusText}"
+                               Foreground="{StaticResource TextSubtleBrush}"
+                               FontSize="11"
+                               TextWrapping="Wrap" />
+                </Border>
+
+                <!-- Disabled-with-tooltip Frag Substitute Control (clean player-facing badge) -->
+                <Border Style="{StaticResource WarningBannerBorderStyle}"
+                        Margin="0,0,0,10"
+                        ToolTipService.ShowOnDisabled="True"
+                        ToolTip="{Binding NpcFragSubstituteDisabledReason}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <CheckBox x:Name="FragSubstituteCheckBox"
+                                  Grid.Column="0"
+                                  Content="Enable NPC Frag-Grenade Explosion Substitute"
+                                  IsChecked="{Binding EnableNpcFragSubstitute, Mode=TwoWay}"
+                                  IsEnabled="{Binding IsNpcFragSubstituteSupported}"
+                                  ToolTipService.ShowOnDisabled="True"
+                                  ToolTip="{Binding NpcFragSubstituteDisabledReason}" />
+
+                        <Border Grid.Column="1"
+                                Background="{StaticResource DangerSurfaceBrush}"
+                                BorderBrush="{StaticResource DangerBrush}"
+                                BorderThickness="1"
+                                CornerRadius="3"
+                                Padding="6,2"
+                                VerticalAlignment="Center"
+                                Margin="8,0,0,0">
+                            <TextBlock Text="P0-15 Safety Lock"
+                                       Foreground="{StaticResource DangerLightBrush}"
+                                       FontSize="10"
+                                       FontWeight="SemiBold" />
+                        </Border>
+                    </Grid>
+                </Border>
+
+                <StackPanel Margin="0,0,0,8">
+                    <CheckBox Content="Auto-Enable Native SE2 4.1.1 Grenades When Detected"
+                              IsChecked="{Binding EnableNativeKeenGrenadesWhenDetected, Mode=TwoWay}"
+                              Margin="0,3" />
+                    <CheckBox Content="Enable NPC Grenade Doctrine"
+                              IsChecked="{Binding EnableNpcGrenades, Mode=TwoWay}"
+                              Margin="0,3" />
+                    <CheckBox Content="Mix Native Flashbangs Into NPC Grenade Throws"
+                              IsChecked="{Binding EnableNpcNativeFlashbangs, Mode=TwoWay}"
+                              IsEnabled="{Binding EnableNpcGrenades}"
+                              Margin="0,3" />
+                    <CheckBox Content="Strip Vanilla Grenades From Hostiles When Grenades Are Disabled"
+                              IsChecked="{Binding StripVanillaNpcGrenadesWhenDisabled, Mode=TwoWay}"
+                              Margin="0,3" />
+                    <CheckBox Content="Enable NPC Flashbang Substitute (Perception Blind)"
+                              IsChecked="{Binding EnableNpcFlashbangSubstitute, Mode=TwoWay}"
+                              Margin="0,3" />
+                    <CheckBox Content="Enable Simulated NPC Ground Grenade Explosions"
+                              IsChecked="{Binding EnableSimulatedGrenadeExplosions, Mode=TwoWay}"
+                              Margin="0,3"
+                              ToolTip="Alerted hostiles within 12–55 m trigger a fuse-telegraphed downward rocket impact near your position (auto-suppressed while native 4.1.1 grenades are active)." />
+                    <CheckBox Content="Protect Player Grids Within 15 m from Simulated Grenades"
+                              IsChecked="{Binding ProtectPlayerGridsFromSimulatedGrenades, Mode=TwoWay}"
+                              IsEnabled="{Binding EnableSimulatedGrenadeExplosions}"
+                              Margin="0,3"
+                              ToolTip="Suppresses simulated grenade explosions within 15 m of owned player grids unless building/vehicle attack is enabled." />
+                </StackPanel>
+
+                <StackPanel IsEnabled="{Binding EnableNpcGrenades}">
+                    <controls:StatRowControl DataContext="{Binding NpcNativeFlashbangSharePercentStat}" />
+                </StackPanel>
+                <controls:StatRowControl DataContext="{Binding GrenadeFrequencySeconds}" />
+                <controls:StatRowControl DataContext="{Binding SimulatedExplosionScatterMeters}" />
+                <controls:StatRowControl DataContext="{Binding FlashbangDurationSeconds}" />
+                <controls:StatRowControl DataContext="{Binding FlashbangRadiusMeters}" />
+                <controls:StatRowControl DataContext="{Binding GrenadeFuseSeconds}" />
+                <controls:StatRowControl DataContext="{Binding GrenadeDamageMultiplier}" />
+
+                <Border Background="{StaticResource InsetStripBgBrush}"
+                        BorderBrush="{StaticResource BorderCardInnerBrush}"
+                        BorderThickness="1"
+                        CornerRadius="5"
+                        Padding="10,8"
+                        Margin="0,10,0,0">
+                    <StackPanel>
+                        <TextBlock Text="Explosion Size &amp; Voxel Crater Controls"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   Margin="0,0,0,4" />
+                        <TextBlock Text="{Binding VoxelHardnessScaleHint}"
+                                   Style="{StaticResource MutedLabelStyle}"
+                                   FontSize="10.5"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,8" />
+
+                        <CheckBox x:Name="DisableGrenadeVoxelDamageCheckBox"
+                                  Content="Disable Grenade Planet Voxel Damage (Zero Ground Holes)"
+                                  IsChecked="{Binding DisableGrenadeVoxelDamage, Mode=TwoWay}"
+                                  Margin="0,2,0,4" />
+                        <CheckBox Content="Disable Jetpack Malfunction Explosion Voxel Damage"
+                                  IsChecked="{Binding DisableJetpackExplosionVoxelDamage, Mode=TwoWay}"
+                                  Margin="0,2,0,4" />
+                        <CheckBox x:Name="DisableVoxelCraterDamageCheckBox"
+                                  Content="Disable All Rocket &amp; Artillery Voxel Crater Damage"
+                                  IsChecked="{Binding DisableVoxelCraterDamage, Mode=TwoWay}"
+                                  Margin="0,2,0,8" />
+
+                        <!-- Grenade Blast Radius & Per-NPC Limit -->
+                        <Grid Margin="0,2,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="180" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="68" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0"
+                                       Text="Grenade Radius (m)"
+                                       Style="{StaticResource MutedLabelStyle}"
+                                       VerticalAlignment="Center" />
+                            <Slider Grid.Column="2"
+                                    Minimum="0.5"
+                                    Maximum="4.0"
+                                    TickFrequency="0.25"
+                                    IsSnapToTickEnabled="True"
+                                    MaxWidth="180"
+                                    VerticalAlignment="Center"
+                                    Value="{Binding SimulatedGrenadeExplosionRadiusMeters, Mode=TwoWay}" />
+                            <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}">
+                                <TextBox.Text>
+                                    <Binding Path="SimulatedGrenadeExplosionRadiusMeters" Mode="TwoWay" UpdateSourceTrigger="LostFocus" StringFormat="0.00">
+                                        <Binding.ValidationRules>
+                                            <validation:NumericRangeValidationRule Kind="Double" MinValue="0.5" MaxValue="4.0" FieldLabel="Grenade Radius" />
+                                        </Binding.ValidationRules>
+                                    </Binding>
+                                </TextBox.Text>
+                            </TextBox>
+                        </Grid>
+
+                        <Grid Margin="0,2,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="180" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="68" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0"
+                                       Text="Max Grenades Per NPC"
+                                       Style="{StaticResource MutedLabelStyle}"
+                                       VerticalAlignment="Center" />
+                            <Slider Grid.Column="2"
+                                    Minimum="1"
+                                    Maximum="20"
+                                    TickFrequency="1"
+                                    IsSnapToTickEnabled="True"
+                                    MaxWidth="180"
+                                    VerticalAlignment="Center"
+                                    Value="{Binding MaxGrenadesPerNpc, Mode=TwoWay}" />
+                            <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}">
+                                <TextBox.Text>
+                                    <Binding Path="MaxGrenadesPerNpc" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                        <Binding.ValidationRules>
+                                            <validation:NumericRangeValidationRule Kind="Int32" MinValue="1" MaxValue="20" FieldLabel="Max Grenades Per NPC" />
+                                        </Binding.ValidationRules>
+                                    </Binding>
+                                </TextBox.Text>
+                            </TextBox>
+                        </Grid>
+
+                        <Grid Margin="0,2,0,6" IsEnabled="{Binding CanEditGrenadeVoxelHardness}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="180" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="68" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0"
+                                       Text="Grenade Voxel Hardness"
+                                       Style="{StaticResource MutedLabelStyle}"
+                                       VerticalAlignment="Center" />
+                            <Slider Grid.Column="2"
+                                    Minimum="0"
+                                    Maximum="10"
+                                    TickFrequency="1"
+                                    IsSnapToTickEnabled="True"
+                                    MaxWidth="180"
+                                    VerticalAlignment="Center"
+                                    Value="{Binding GrenadeMaxVoxelHardness, Mode=TwoWay}" />
+                            <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}">
+                                <TextBox.Text>
+                                    <Binding Path="GrenadeMaxVoxelHardness" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                        <Binding.ValidationRules>
+                                            <validation:NumericRangeValidationRule Kind="Int32" MinValue="0" MaxValue="10" FieldLabel="Grenade Voxel Hardness" />
+                                        </Binding.ValidationRules>
+                                    </Binding>
+                                </TextBox.Text>
+                            </TextBox>
+                        </Grid>
+
+                        <!-- Global Rocket Explosion Scale & Voxel Hardness -->
+                        <Grid Margin="0,2,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="180" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="68" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0"
+                                       Text="Rocket Explosion Scale (×)"
+                                       Style="{StaticResource MutedLabelStyle}"
+                                       VerticalAlignment="Center" />
+                            <Slider Grid.Column="2"
+                                    Minimum="0.10"
+                                    Maximum="1.50"
+                                    TickFrequency="0.05"
+                                    IsSnapToTickEnabled="True"
+                                    MaxWidth="180"
+                                    VerticalAlignment="Center"
+                                    Value="{Binding ExplosionRadiusScale, Mode=TwoWay}" />
+                            <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}">
+                                <TextBox.Text>
+                                    <Binding Path="ExplosionRadiusScale" Mode="TwoWay" UpdateSourceTrigger="LostFocus" StringFormat="0.00">
+                                        <Binding.ValidationRules>
+                                            <validation:NumericRangeValidationRule Kind="Double" MinValue="0.10" MaxValue="1.50" FieldLabel="Rocket Explosion Scale" />
+                                        </Binding.ValidationRules>
+                                    </Binding>
+                                </TextBox.Text>
+                            </TextBox>
+                        </Grid>
+
+                        <Grid Margin="0,2,0,0" IsEnabled="{Binding CanEditRocketVoxelHardness}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="180" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="68" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0"
+                                       Text="Rocket Voxel Hardness"
+                                       Style="{StaticResource MutedLabelStyle}"
+                                       VerticalAlignment="Center" />
+                            <Slider Grid.Column="2"
+                                    Minimum="0"
+                                    Maximum="10"
+                                    TickFrequency="1"
+                                    IsSnapToTickEnabled="True"
+                                    MaxWidth="180"
+                                    VerticalAlignment="Center"
+                                    Value="{Binding MaxRocketVoxelHardness, Mode=TwoWay}" />
+                            <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}">
+                                <TextBox.Text>
+                                    <Binding Path="MaxRocketVoxelHardness" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                        <Binding.ValidationRules>
+                                            <validation:NumericRangeValidationRule Kind="Int32" MinValue="0" MaxValue="10" FieldLabel="Rocket Voxel Hardness" />
+                                        </Binding.ValidationRules>
+                                    </Binding>
+                                </TextBox.Text>
+                            </TextBox>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <Button x:Name="TestGroundExplosionButton"
+                        Content="Test Ground Explosion"
+                        Command="{Binding TriggerGrenadeExplosionCommand}"
+                        ToolTipService.ShowOnDisabled="True"
+                        ToolTip="{Binding TriggerGrenadeExplosionToolTip}"
+                        HorizontalAlignment="Left"
+                        Margin="0,12,0,0"
+                        Padding="12,5" />
+            </StackPanel>
+        </controls:SectionCardControl>
+    </controls:ResponsiveTwoColumnPanel>
+</UserControl>

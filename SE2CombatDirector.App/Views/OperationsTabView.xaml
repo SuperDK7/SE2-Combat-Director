@@ -1,0 +1,245 @@
+<UserControl x:Class="SE2CombatDirector.App.Views.OperationsTabView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SE2CombatDirector.App.Controls"
+             xmlns:validation="clr-namespace:SE2CombatDirector.App.Validation">
+    <controls:ResponsiveTwoColumnPanel>
+        <!-- Card 1: High-Value Expedition Drops & Derelict Satellites -->
+        <controls:SectionCardControl Title="High-Value Expedition Drops"
+                                     Subtitle="Crashed cargo pods &amp; derelict satellites guarded by a salvage timer."
+                                     IconKey="IconRadarOps">
+            <controls:SectionCardControl.HeaderRightContent>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Enabled"
+                          IsChecked="{Binding ExpeditionEnabled, Mode=TwoWay}" />
+            </controls:SectionCardControl.HeaderRightContent>
+
+            <StackPanel>
+                <StackPanel IsEnabled="{Binding ExpeditionEnabled}">
+                    <controls:StatRowControl DataContext="{Binding ExpeditionIntervalMinutes}" />
+                    <controls:StatRowControl DataContext="{Binding ExpeditionDistanceKm}" />
+                    <controls:StatRowControl DataContext="{Binding ExpeditionCountdownMinutes}" />
+                    <controls:StatRowControl DataContext="{Binding ExpeditionSalvageSquadSize}" />
+                    <CheckBox Content="Include Derelict Recon Satellites alongside Cargo Pods"
+                              IsChecked="{Binding IncludeDerelictSatellites, Mode=TwoWay}"
+                              Margin="0,6,0,0" />
+                </StackPanel>
+
+                <WrapPanel Margin="0,10,0,0">
+                    <Button Content="Deploy Expedition Drop Now"
+                            Command="{Binding Bridge.SpawnExpeditionDropCommand}"
+                            Padding="10,5"
+                            Margin="0,0,8,4" />
+                    <Button Content="Clear Encounters"
+                            Style="{StaticResource SubtleIconButtonStyle}"
+                            Command="{Binding Bridge.ClearEncountersCommand}"
+                            Padding="10,5"
+                            Margin="0,0,0,4" />
+                </WrapPanel>
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 2: Grid Capture & Base Antenna Flag Defense -->
+        <controls:SectionCardControl Title="Grid Capture &amp; Antenna Defense"
+                                     Subtitle="Claim disabled enemy structures/rovers or defend your base antenna."
+                                     IconKey="IconBoltApply">
+            <controls:SectionCardControl.HeaderRightContent>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Capture"
+                          IsChecked="{Binding EnableOffensiveGridCapture, Mode=TwoWay}" />
+            </controls:SectionCardControl.HeaderRightContent>
+
+            <StackPanel>
+                <StackPanel IsEnabled="{Binding EnableOffensiveGridCapture}">
+                    <controls:StatRowControl DataContext="{Binding CaptureHoldSeconds}" />
+
+                    <Grid Margin="0,6,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="96" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="Antenna Capture Radius (m)"
+                                   Style="{StaticResource MutedLabelStyle}"
+                                   VerticalAlignment="Center" />
+                        <TextBox Grid.Column="2" Style="{StaticResource NumericTextBoxStyle}">
+                            <TextBox.Text>
+                                <Binding Path="CaptureRadiusMeters" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                    <Binding.ValidationRules>
+                                        <validation:NumericRangeValidationRule Kind="Double" MinValue="3" MaxValue="30" FieldLabel="Capture Radius" />
+                                    </Binding.ValidationRules>
+                                </Binding>
+                            </TextBox.Text>
+                        </TextBox>
+                    </Grid>
+                </StackPanel>
+
+                <CheckBox Content="Enable Defensive Base Antenna Flag (hostile hack triggers 45 s brownout + paratroopers)"
+                          IsChecked="{Binding EnableDefendBaseAntennaFlag, Mode=TwoWay}"
+                          Margin="0,4,0,6" />
+                <StackPanel IsEnabled="{Binding EnableDefendBaseAntennaFlag}">
+                    <controls:StatRowControl DataContext="{Binding EnemyAntennaHackSeconds}" />
+                </StackPanel>
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 3: Surface Transport Convoys -->
+        <controls:SectionCardControl Title="Planetary Convoys (Escort &amp; Ambush)"
+                                     Subtitle="Terrain-snapped armored supply rovers traveling multi-kilometer routes."
+                                     IconKey="IconSquads">
+            <controls:SectionCardControl.HeaderRightContent>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Enabled"
+                          IsChecked="{Binding ConvoysEnabled, Mode=TwoWay}" />
+            </controls:SectionCardControl.HeaderRightContent>
+
+            <StackPanel>
+                <StackPanel IsEnabled="{Binding ConvoysEnabled}">
+                    <TextBlock Text="Convoy Mission Assignment" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,4" />
+                    <ComboBox ItemsSource="{Binding ConvoyMissionTypes}"
+                              SelectedValue="{Binding ConvoyMission, Mode=TwoWay}"
+                              SelectedValuePath="Value"
+                              DisplayMemberPath="DisplayName"
+                              MaxWidth="320"
+                              HorizontalAlignment="Left"
+                              Margin="0,0,0,8" />
+
+                    <controls:StatRowControl DataContext="{Binding ConvoyIntervalMinutes}" />
+                    <controls:StatRowControl DataContext="{Binding ConvoyRouteKm}" />
+                    <controls:StatRowControl DataContext="{Binding ConvoySpeedMps}" />
+                    <controls:StatRowControl DataContext="{Binding ConvoyGuardCount}" />
+                </StackPanel>
+
+                <Button Content="Dispatch Convoy Now"
+                        Command="{Binding Bridge.SpawnConvoyNowCommand}"
+                        HorizontalAlignment="Left"
+                        Padding="10,5"
+                        Margin="0,10,0,0" />
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 4: Forward Enemy Command Bunkers -->
+        <controls:SectionCardControl Title="Enemy Command Bunkers"
+                                     Subtitle="Fortified Renegade outposts dispatching patrols until antenna destroyed or captured."
+                                     IconKey="IconShieldUser">
+            <controls:SectionCardControl.HeaderRightContent>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Enabled"
+                          IsChecked="{Binding BunkersEnabled, Mode=TwoWay}" />
+            </controls:SectionCardControl.HeaderRightContent>
+
+            <StackPanel>
+                <StackPanel IsEnabled="{Binding BunkersEnabled}">
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="86" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="Max Concurrent Enemy Bunkers (1–5)"
+                                   Style="{StaticResource MutedLabelStyle}"
+                                   VerticalAlignment="Center" />
+                        <TextBox Grid.Column="2" Style="{StaticResource NumericTextBoxStyle}">
+                            <TextBox.Text>
+                                <Binding Path="MaxActiveBunkers" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                    <Binding.ValidationRules>
+                                        <validation:NumericRangeValidationRule Kind="Int32" MinValue="1" MaxValue="5" FieldLabel="Max Bunkers" />
+                                    </Binding.ValidationRules>
+                                </Binding>
+                            </TextBox.Text>
+                        </TextBox>
+                    </Grid>
+
+                    <controls:StatRowControl DataContext="{Binding BunkerDistanceMeters}" />
+                    <controls:StatRowControl DataContext="{Binding BunkerScoutIntervalMinutes}" />
+                    <CheckBox Content="EMCON Radio Silence: keeping base antennas OFF halves night scout frequency"
+                              IsChecked="{Binding EnableEmconRadioSilenceBonus, Mode=TwoWay}"
+                              Margin="0,6,0,0" />
+                </StackPanel>
+
+                <Button Content="Construct Enemy Bunker Now"
+                        Command="{Binding Bridge.SpawnEnemyBunkerCommand}"
+                        HorizontalAlignment="Left"
+                        Padding="10,5"
+                        Margin="0,10,0,0" />
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 5: Emergency Evacuation / Meltdown -->
+        <controls:SectionCardControl Title="Emergency Evacuation / Meltdown"
+                                     Subtitle="10-minute reactor meltdown extraction race to a distant safe zone."
+                                     IconKey="IconAlert">
+            <controls:SectionCardControl.HeaderRightContent>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Armed"
+                          IsChecked="{Binding EvacuationEnabled, Mode=TwoWay}" />
+            </controls:SectionCardControl.HeaderRightContent>
+
+            <StackPanel>
+                <StackPanel IsEnabled="{Binding EvacuationEnabled}">
+                    <controls:StatRowControl DataContext="{Binding EvacuationCountdownMinutes}" />
+                    <controls:StatRowControl DataContext="{Binding EvacuationDistanceKm}" />
+                    <CheckBox Content="Hardcore: Meltdown bombardment triggers direct rocket strikes on base if timer expires"
+                              IsChecked="{Binding HardcoreDestroyGridOnMeltdown, Mode=TwoWay}"
+                              Margin="0,6,0,0" />
+                </StackPanel>
+
+                <WrapPanel Margin="0,10,0,0">
+                    <Button Content="Start Evacuation"
+                            Command="{Binding Bridge.StartEvacuationCommand}"
+                            Padding="10,5"
+                            Margin="0,0,8,4" />
+                    <Button Content="Abort Evacuation"
+                            Style="{StaticResource SubtleIconButtonStyle}"
+                            Command="{Binding Bridge.CancelEvacuationCommand}"
+                            Padding="10,5"
+                            Margin="0,0,0,4" />
+                </WrapPanel>
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 6: VIP Pilot Rescue & Orbital Drop-Pods -->
+        <controls:SectionCardControl Title="VIP Rescue &amp; Orbital Drop-Pods"
+                                     Subtitle="Downed SPERA pilot extraction missions &amp; explosive raider landing pods."
+                                     IconKey="IconRocketLaunch">
+            <StackPanel>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Enable Downed SPERA Pilot Rescues"
+                          IsChecked="{Binding VipRescueEnabled, Mode=TwoWay}"
+                          Margin="0,0,0,6" />
+                <StackPanel IsEnabled="{Binding VipRescueEnabled}" Margin="0,0,0,10">
+                    <controls:StatRowControl DataContext="{Binding VipIntervalMinutes}" />
+                    <controls:StatRowControl DataContext="{Binding VipCrashDistanceKm}" />
+                    <CheckBox Content="Promote rescued VIP Pilot into an active Wingman &amp; grant +30 RP"
+                              IsChecked="{Binding PromoteRescuedVipToWingman, Mode=TwoWay}"
+                              Margin="0,4,0,6" />
+                </StackPanel>
+
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Enable Orbital Drop-Pod Landing Encounters"
+                          IsChecked="{Binding LandingEnabled, Mode=TwoWay}"
+                          Margin="0,4,0,6" />
+                <StackPanel IsEnabled="{Binding LandingEnabled}">
+                    <controls:StatRowControl DataContext="{Binding LandingIntervalMinutes}" />
+                    <controls:StatRowControl DataContext="{Binding LandingSquadSize}" />
+                    <CheckBox Content="Explosive kinetic shockwave flash/smoke on drop-pod touchdown"
+                              IsChecked="{Binding EnableExplosiveDropPodTouchdown, Mode=TwoWay}"
+                              Margin="0,4,0,0" />
+                </StackPanel>
+
+                <WrapPanel Margin="0,10,0,0">
+                    <Button Content="Spawn VIP Rescue"
+                            Command="{Binding Bridge.SpawnVipRescueCommand}"
+                            Padding="10,5"
+                            Margin="0,0,8,4" />
+                    <Button Content="Launch Drop-Pod"
+                            Command="{Binding Bridge.SpawnLandingPodCommand}"
+                            Padding="10,5"
+                            Margin="0,0,0,4" />
+                </WrapPanel>
+            </StackPanel>
+        </controls:SectionCardControl>
+    </controls:ResponsiveTwoColumnPanel>
+</UserControl>

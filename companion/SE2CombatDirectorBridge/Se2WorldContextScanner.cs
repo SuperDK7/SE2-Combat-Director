@@ -1,0 +1,510 @@
+namespace SE2CombatDirectorBridge;
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using Keen.Game2.Client.GameSystems.PlayerControl;
+using Keen.Game2.Client.GameSystems.Render;
+using Keen.Game2.Simulation.GameSystems.Antennas;
+using Keen.Game2.Simulation.GameSystems.Ownership;
+using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Production.ItemConverters;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.ResourceDistribution.Resources;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Weapons;
+using Keen.Game2.Simulation.WorldObjects.CubeGrids;
+using Keen.VRage.Core;
+using Keen.VRage.Core.Game.Components;
+using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.DCS.Components;
+using Keen.VRage.Library.Mathematics;
+using Keen.VRage.Library.Utils;
+using Keen.VRage.Physics.Components;
+
+/// <summary>
+/// Game-thread world context scanner ported from the read-only helpers in
+/// <c>SE1-SE2 Grid Design Studio</c> (<c>LivePreviewAndBlueprintService.cs</c>),
+/// extended with <see cref="GameCoreScene.GameServer"/> session lookup for server-side
+/// NPC, ownership, weather, loot, and explosion APIs.
+/// </summary>
+internal static class Se2WorldContextScanner
+{
+    public sealed record WorldGridInfo(
+        Entity Entity,
+        CubeGridComponent Grid,
+        string EntityId,
+        string DisplayName,
+        int BlockCount,
+        bool IsStatic,
+        string MotionType,
+        string OwnerId,
+        bool IsOwnedByLocalPlayer,
+        double? DistanceMeters,
+        Vector3D WorldPosition,
+        Vector3D LocalAabbMin,
+        Vector3D LocalAabbMax,
+        Quaternion Orientation);
+
+    public sealed record PlayerContextInfo(
+        Entity? CharacterEntity,
+        CubeGridComponent? PilotedGrid,
+        Vector3D? PlayerPosition,
+        Vector3D? CameraOrigin,
+        Vector3D? CameraForward,
+        string? LocalOwnerId);
+
+    public sealed record PlayerAntennaInfo(
+        Entity AntennaEntity,
+        CubeGridComponent? OwningGrid,
+        string DisplayName,
+        Vector3D WorldPosition,
+        double BroadcastRange,
+        double DistanceMeters);
+
+    public sealed record BaseInfrastructureSnapshot(
+        int TotalBlocks,
+        int ActivePowerBlocks,
+        int ActiveTurrets,
+        int ActiveBroadcastingAntennas,
+        IReadOnlyList<Vector3D> PowerTargets,
+        IReadOnlyList<Vector3D> TurretTargets,
+        IReadOnlyList<Vector3D> DecoyTargets);
+
+    // ------------------------------------------------------------------------------------------------
+    // Generic scene/session/entity discovery lives in SE2-ProtoBridge-Core (Se2SceneDiscoveryHelpers) and is shared
+    // with every other SE2 plugin. The members below are thin forwards that keep this class's existing call sites
+    // unchanged; only Combat-specific player/grid context logic remains implemented here.
+    // ------------------------------------------------------------------------------------------------
+
+    public static GameCoreScene? TryResolveGameCoreScene() =>
+        Se2SceneDiscoveryHelpers.TryResolveGameCoreScene();
+
+    public static Session? TryGetActiveClientSession(GameCoreScene? coreScene) =>
+        Se2SceneDiscoveryHelpers.TryGetActiveClientSession(coreScene);
+
+    public static Session? TryGetActiveServerSession(GameCoreScene? coreScene) =>
+        Se2SceneDiscoveryHelpers.TryGetActiveServerSession(coreScene);
+
+    public static Session? TryExtractSessionFromEntity(Entity? entity) =>
+        Se2SceneDiscoveryHelpers.TryExtractSessionFromEntity(entity);
+
+    public static T? TryFindComponent<T>(Session? session) where T : class =>
+        Se2SceneDiscoveryHelpers.TryFindSessionComponent<T>(session);
+
+    public static List<T> FindAllComponents<T>(Session? session) where T : class =>
+        Se2SceneDiscoveryHelpers.FindAllSessionComponents<T>(session);
+
+    public static IEnumerable<Entity> EnumerateCandidateCoreAndSessionEntities(GameCoreScene coreScene) =>
+        Se2SceneDiscoveryHelpers.EnumerateCandidateCoreAndSessionEntities(coreScene);
+
+    public static IEnumerable<Entity> SafeEnumerateEntities(IEnumerable? entities) =>
+        Se2SceneDiscoveryHelpers.SafeEnumerateEntities(entities);
+
+    public static IEnumerable<object> EnumerateEntityComponents(Entity entity) =>
+        Se2SceneDiscoveryHelpers.EnumerateEntityComponents(entity);
+
+    public static CubeGridComponent? TryResolveOwningCubeGrid(Entity startEntity) =>
+        Se2SceneDiscoveryHelpers.TryResolveOwningCubeGrid(startEntity);
+
+    public static bool TryReadWorldTransform(Entity entity, out WorldTransform worldTransform) =>
+        Se2SceneDiscoveryHelpers.TryReadWorldTransform(entity, out worldTransform);
+
+    public static string TryReadEntityPackedId(Entity entity, object fallbackKey) =>
+        Se2SceneDiscoveryHelpers.TryReadEntityPackedId(entity, fallbackKey);
+
+    public static string ResolveLocalizableDisplayName(object? displayName) =>
+        Se2SceneDiscoveryHelpers.ResolveLocalizableDisplayName(displayName, "Unnamed Grid");
+
+    public static Vector3D RotateVectorByQuaternion(Vector3D v, Quaternion q) =>
+        Se2SceneDiscoveryHelpers.RotateVectorByQuaternion(v, q);
+
+    public static double ComputePointToAabbDistance(Vector3D p, Vector3D min, Vector3D max) =>
+        Se2SceneDiscoveryHelpers.ComputePointToAabbDistance(p, min, max);
+
+    public static PlayerContextInfo ResolvePlayerContext(GameCoreScene? coreScene, Session? clientSession, Session? serverSession)
+    {
+        CubeGridComponent? pilotedGrid = null;
+        Vector3D? playerRefPos = null;
+        Vector3D? camOrigin = null;
+        Vector3D? camForward = null;
+        Entity? characterEntity = null;
+        string? localOwnerId = null;
+
+        try
+        {
+            PlayerControllerComponent? controller = null;
+            var candidateEntities = new HashSet<Entity>();
+            if (clientSession is not null)
+            {
+                foreach (var e in SafeEnumerateEntities(clientSession.Entities)) candidateEntities.Add(e);
+            }
+
+            if (coreScene is not null)
+            {
+                foreach (var e in EnumerateCandidateCoreAndSessionEntities(coreScene)) candidateEntities.Add(e);
+            }
+
+            foreach (var entity in candidateEntities)
+            {
+                foreach (var comp in EnumerateEntityComponents(entity))
+                {
+                    if (comp is PlayerControllerComponent pc)
+                    {
+                        controller = pc;
+                        break;
+                    }
+                }
+
+                if (controller is not null) break;
+            }
+
+            if (controller is not null)
+            {
+                var topControllableEntity = controller.GetTopControllable()?.Entity;
+                if (topControllableEntity is not null)
+                {
+                    pilotedGrid = TryResolveOwningCubeGrid(topControllableEntity);
+                }
+
+                var camSys = controller.CameraSystem;
+                Entity? cameraEntity = camSys?.RenderCameraEntity ?? camSys?.ActiveCameraController ?? camSys?.ObservedEntity;
+                if (cameraEntity is not null && TryReadWorldTransform(cameraEntity, out var camWt))
+                {
+                    camOrigin = camWt.Position;
+                    var fwd3 = Vector3.Transform(Vector3.Forward, camWt.Orientation);
+                    var fwd = new Vector3D(fwd3.X, fwd3.Y, fwd3.Z);
+                    if (fwd.Normalize() > 1e-6)
+                    {
+                        camForward = fwd;
+                    }
+                }
+
+                Entity? bodyEntity = controller.GetTopObservableEntity() ?? camSys?.ObservedEntity ?? topControllableEntity;
+                characterEntity = bodyEntity;
+                if (bodyEntity is not null && TryReadWorldTransform(bodyEntity, out var bodyWt))
+                {
+                    playerRefPos = bodyWt.Position;
+                }
+                else if (camOrigin.HasValue)
+                {
+                    playerRefPos = camOrigin.Value;
+                }
+            }
+
+            if (serverSession is not null)
+            {
+                var ownership = TryFindComponent<OwnershipSessionComponent>(serverSession);
+                if (ownership is not null)
+                {
+                    // Prefer the server's default/local player owner identity
+                    var defOwner = ownership.GetDefaultOwner();
+                    localOwnerId = defOwner.ToString();
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return new PlayerContextInfo(characterEntity, pilotedGrid, playerRefPos, camOrigin, camForward, localOwnerId);
+    }
+
+    public static List<WorldGridInfo> CollectWorldGridCandidates(
+        GameCoreScene? coreScene,
+        Session? session,
+        Vector3D? playerRefPos,
+        OwnershipSessionComponent? ownership,
+        string? localOwnerId)
+    {
+        var results = new List<WorldGridInfo>();
+        if (session is null) return results;
+
+        var seenGrids = new HashSet<CubeGridComponent>(ReferenceEqualityComparer.Instance);
+        foreach (var entity in SafeEnumerateEntities(session.Entities))
+        {
+            CubeGridComponent? grid = null;
+            WorldTransformComponent? worldTransformComp = null;
+            RigidBodyComponent? rigidBody = null;
+            var isPreviewEntity = false;
+
+            try
+            {
+                foreach (var comp in EnumerateEntityComponents(entity))
+                {
+                    if (comp is CubeGridComponent cg)
+                    {
+                        grid = cg;
+                    }
+                    else if (comp is WorldTransformComponent wt)
+                    {
+                        worldTransformComp = wt;
+                    }
+                    else if (comp is RigidBodyComponent rb)
+                    {
+                        rigidBody = rb;
+                    }
+                    else if (comp is PreviewHostComponent ||
+                             comp.GetType().Name.Contains("Preview", StringComparison.OrdinalIgnoreCase))
+                    {
+                        isPreviewEntity = true;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            if (grid is null || isPreviewEntity || !seenGrids.Add(grid))
+            {
+                continue;
+            }
+
+            var storage = grid.CubeBlockStorage;
+            var count = storage?.CubeBlockCount ?? 0;
+            if (storage is null || count <= 0)
+            {
+                continue;
+            }
+
+            var motionName = rigidBody?.CurrentMotionType.ToString() ?? "Unknown";
+            var isStatic = motionName.Equals("Static", StringComparison.OrdinalIgnoreCase) ||
+                           motionName.Equals("Fixed", StringComparison.OrdinalIgnoreCase);
+
+            var ownerStr = "None";
+            var ownedByPlayer = false;
+            if (ownership is not null)
+            {
+                try
+                {
+                    var owner = ownership.TryGetOwnerOf(entity);
+                    ownerStr = owner.ToString();
+                    if (!string.IsNullOrWhiteSpace(localOwnerId) &&
+                        !ownerStr.Equals("0", StringComparison.Ordinal) &&
+                        ownerStr.Equals(localOwnerId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        ownedByPlayer = true;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            double? distanceMeters = null;
+            var worldPos = Vector3D.Zero;
+            var orient = Quaternion.Identity;
+            var boundary = storage.Boundary;
+            var minLocal = new Vector3D(boundary.Min.X * 0.25, boundary.Min.Y * 0.25, boundary.Min.Z * 0.25);
+            var maxLocal = new Vector3D((boundary.Max.X + 1) * 0.25, (boundary.Max.Y + 1) * 0.25, (boundary.Max.Z + 1) * 0.25);
+
+            if (worldTransformComp is not null)
+            {
+                var wt = worldTransformComp.WorldTransform;
+                worldPos = wt.Position;
+                orient = wt.Orientation;
+
+                if (playerRefPos.HasValue)
+                {
+                    var invQ = Quaternion.Conjugate(wt.Orientation);
+                    var localPlayer = RotateVectorByQuaternion(playerRefPos.Value - wt.Position, invQ);
+                    distanceMeters = ComputePointToAabbDistance(localPlayer, minLocal, maxLocal);
+                }
+            }
+
+            results.Add(new WorldGridInfo(
+                Entity: entity,
+                Grid: grid,
+                EntityId: TryReadEntityPackedId(entity, grid),
+                DisplayName: ResolveLocalizableDisplayName(grid.DisplayName),
+                BlockCount: count,
+                IsStatic: isStatic,
+                MotionType: motionName,
+                OwnerId: ownerStr,
+                IsOwnedByLocalPlayer: ownedByPlayer,
+                DistanceMeters: distanceMeters,
+                WorldPosition: worldPos,
+                LocalAabbMin: minLocal,
+                LocalAabbMax: maxLocal,
+                Orientation: orient));
+        }
+
+        results.Sort((a, b) =>
+        {
+            var da = a.DistanceMeters ?? double.PositiveInfinity;
+            var db = b.DistanceMeters ?? double.PositiveInfinity;
+            return da.CompareTo(db);
+        });
+
+        return results;
+    }
+
+    public static List<PlayerAntennaInfo> CollectPlayerAntennas(
+        Session? serverSession,
+        Vector3D? playerRefPos,
+        OwnershipSessionComponent? ownership,
+        string? localOwnerId)
+    {
+        var results = new List<PlayerAntennaInfo>();
+        if (serverSession is null || string.IsNullOrWhiteSpace(localOwnerId) || ownership is null)
+        {
+            return results;
+        }
+
+        foreach (var antenna in FindAllComponents<AntennaComponent>(serverSession))
+        {
+            try
+            {
+                var antennaEntity = antenna.Entity;
+                if (antennaEntity is null) continue;
+
+                var owningGrid = TryResolveOwningCubeGrid(antennaEntity);
+                var ownerEntity = owningGrid?.Entity ?? antennaEntity;
+                var ownerStr = ownership.TryGetOwnerOf(ownerEntity).ToString();
+                if (ownerStr.Equals("0", StringComparison.Ordinal) ||
+                    !ownerStr.Equals(localOwnerId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!TryReadWorldTransform(antennaEntity, out var wt))
+                {
+                    continue;
+                }
+
+                var dist = playerRefPos.HasValue
+                    ? Se2DefinitionHelper.DistanceBetween(playerRefPos.Value, wt.Position)
+                    : 0.0;
+                var name = owningGrid is not null
+                    ? ResolveLocalizableDisplayName(owningGrid.DisplayName) + " Antenna"
+                    : "Player Antenna";
+                var broadcastRange = antenna.Definition?.MaxBroadcastRange ?? 0f;
+
+                results.Add(new PlayerAntennaInfo(
+                    AntennaEntity: antennaEntity,
+                    OwningGrid: owningGrid,
+                    DisplayName: name,
+                    WorldPosition: wt.Position,
+                    BroadcastRange: broadcastRange,
+                    DistanceMeters: dist));
+            }
+            catch
+            {
+            }
+        }
+
+        results.Sort((a, b) => a.DistanceMeters.CompareTo(b.DistanceMeters));
+        return results;
+    }
+
+    public static BaseInfrastructureSnapshot ScanPlayerBaseInfrastructure(
+        Session? serverSession,
+        WorldGridInfo? baseGrid,
+        OwnershipSessionComponent? ownership,
+        string? localOwnerId)
+    {
+        if (serverSession is null || string.IsNullOrWhiteSpace(localOwnerId) || ownership is null)
+        {
+            return new BaseInfrastructureSnapshot(baseGrid?.BlockCount ?? 0, 0, 0, 0, [], [], []);
+        }
+
+        var powerTargets = new List<Vector3D>();
+        var turretTargets = new List<Vector3D>();
+        var decoyTargets = new List<Vector3D>();
+        var activeAntennas = 0;
+
+        foreach (var entity in SafeEnumerateEntities(serverSession.Entities))
+        {
+            if (entity.DEntity.IsEmpty || entity.Scene is null) continue;
+
+            var owningGrid = TryResolveOwningCubeGrid(entity);
+            var ownerEntity = owningGrid?.Entity ?? entity;
+            if (ownerEntity.DEntity.IsEmpty || ownerEntity.Scene is null) continue;
+
+            string? ownerStr;
+            try
+            {
+                ownerStr = ownership.TryGetOwnerOf(ownerEntity).ToString();
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(ownerStr) ||
+                ownerStr.Equals("0", StringComparison.Ordinal) ||
+                !ownerStr.Equals(localOwnerId, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!TryReadWorldTransform(entity, out var wt)) continue;
+
+            var hasPowerComp = false;
+            var hasTurret = false;
+            var hasAntenna = false;
+            var powerEnabled = true;
+
+            foreach (var comp in EnumerateEntityComponents(entity))
+            {
+                if (comp is AutoTargetingComponent turret)
+                {
+                    if (turret.IsPowered)
+                    {
+                        hasTurret = true;
+                    }
+                }
+                else if (comp is AntennaComponent)
+                {
+                    hasAntenna = true;
+                }
+                else if (comp is PowerableBlockComponent pbc)
+                {
+                    powerEnabled = pbc.Enabled;
+                }
+                else if (comp is ResourceContainerComponent || comp is ItemToResourceConverterComponent)
+                {
+                    hasPowerComp = true;
+                }
+            }
+
+            var typeName = entity.DebugName ?? string.Empty;
+            if (typeName.Contains("Decoy", StringComparison.OrdinalIgnoreCase))
+            {
+                decoyTargets.Add(wt.Position);
+            }
+
+            if (hasTurret)
+            {
+                turretTargets.Add(wt.Position);
+            }
+
+            if (hasAntenna && powerEnabled)
+            {
+                activeAntennas++;
+            }
+
+            if (hasPowerComp ||
+                typeName.Contains("Solar", StringComparison.OrdinalIgnoreCase) ||
+                typeName.Contains("Wind", StringComparison.OrdinalIgnoreCase) ||
+                typeName.Contains("Battery", StringComparison.OrdinalIgnoreCase) ||
+                typeName.Contains("Reactor", StringComparison.OrdinalIgnoreCase) ||
+                typeName.Contains("HydrogenEngine", StringComparison.OrdinalIgnoreCase))
+            {
+                powerTargets.Add(wt.Position);
+            }
+        }
+
+        return new BaseInfrastructureSnapshot(
+            TotalBlocks: baseGrid?.BlockCount ?? 0,
+            ActivePowerBlocks: powerTargets.Count,
+            ActiveTurrets: turretTargets.Count,
+            ActiveBroadcastingAntennas: activeAntennas,
+            PowerTargets: powerTargets,
+            TurretTargets: turretTargets,
+            DecoyTargets: decoyTargets);
+    }
+}

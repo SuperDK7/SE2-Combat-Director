@@ -1,0 +1,1387 @@
+namespace SE2CombatDirectorBridge;
+
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using Keen.Game2.Simulation.GameSystems.AI;
+using Keen.Game2.Simulation.GameSystems.AI.NPC;
+using Keen.Game2.Simulation.GameSystems.Antennas;
+using Keen.Game2.Simulation.GameSystems.FloatingObjects;
+using Keen.Game2.Simulation.GameSystems.Identities;
+using Keen.Game2.Simulation.GameSystems.Ownership;
+using Keen.Game2.Simulation.GameSystems.ProjectileSystems;
+using Keen.Game2.Simulation.WorldObjects.Characters;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
+using Keen.Game2.Simulation.WorldObjects.Items;
+using Keen.VRage.AI.BehaviorTree.Definitions;
+using Keen.VRage.Core;
+using Keen.VRage.Core.Game.Components;
+using Keen.VRage.Core.Game.Definitions;
+using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.DCS;
+using Keen.VRage.DCS.Components;
+using Keen.VRage.Library.Definitions;
+using Keen.VRage.Library.Mathematics;
+using Keen.VRage.Library.Utils;
+using SE2CombatDirector.Contracts.Calculations;
+using SE2CombatDirector.Contracts.Profiles;
+
+/// <summary>
+/// Orchestrates Phase 7 planetary operations (Decisions D7-1, D7-3, D7-5, D7-7, D7-9, D7-10):
+/// - Long-range Expedition Crashed Supply Pods &amp; Derelict Satellites (1.5-3.5 km) with salvage squads
+/// - Surface Convoy Escort &amp; Ambush (33 ms terrain-snapped movement + seated Commander)
+/// - Forward Enemy Command Bunkers dispatching scouting parties until Antenna destroyed/captured
+/// - Emergency Evacuation / Meltdown Extraction countdown &amp; Safe Zone
+/// - VIP / Downed SPERA Pilot Rescue with automatic vehicle passenger-seat boarding
+/// - Descending Orbital Drop-Pods deploying enemy squads on touchdown
+/// </summary>
+internal sealed class WorldOperationsDirector
+{
+    private static readonly TimeSpan MotionTickInterval = TimeSpan.FromMilliseconds(33);
+
+    private readonly ProceduralEncounterGridFactory _gridFactory;
+    private readonly GridCaptureController _captureController;
+    private readonly NpcDefinitionPatcher _npcPatcher;
+    private readonly SmokeAndWeatherDirector _smokeAndWeather;
+    private readonly VirtualEffectiveHpController _virtualHp;
+    private readonly Func<Action, TimeSpan, bool> _tryEnqueueDelayed;
+
+    private readonly List<ExpeditionDropState> _expeditionDrops = new();
+    private readonly List<ConvoyState> _convoys = new();
+    private readonly List<EnemyBunkerState> _bunkers = new();
+    private readonly List<VipRescueState> _vipRescues = new();
+    private readonly List<DropPodState> _dropPods = new();
+
+    private EvacuationState? _evacuation;
+    private WorldOperationsSettings _settings = new();
+    private LootDropSettings _lootSettings = new();
+    private bool _motionLoopScheduled;
+    private DateTime _lastMotionTickUtc = DateTime.UtcNow;
+
+    private DateTime? _nextExpeditionAtUtc;
+    private DateTime? _nextConvoyAtUtc;
+    private DateTime? _nextBunkerCheckAtUtc;
+    private DateTime? _nextVipAtUtc;
+    private DateTime? _nextLandingPodAtUtc;
+
+    public WorldOperationsDirector(
+        ProceduralEncounterGridFactory gridFactory,
+        GridCaptureController captureController,
+        NpcDefinitionPatcher npcPatcher,
+        SmokeAndWeatherDirector smokeAndWeather,
+        VirtualEffectiveHpController virtualHp,
+        Func<Action, TimeSpan, bool> tryEnqueueDelayed)
+    {
+        _gridFactory = gridFactory ?? throw new ArgumentNullException(nameof(gridFactory));
+        _captureController = captureController ?? throw new ArgumentNullException(nameof(captureController));
+        _npcPatcher = npcPatcher ?? throw new ArgumentNullException(nameof(npcPatcher));
+        _smokeAndWeather = smokeAndWeather ?? throw new ArgumentNullException(nameof(smokeAndWeather));
+        _virtualHp = virtualHp ?? throw new ArgumentNullException(nameof(virtualHp));
+        _tryEnqueueDelayed = tryEnqueueDelayed ?? throw new ArgumentNullException(nameof(tryEnqueueDelayed));
+    }
+
+    public int ActiveObjectivesCount
+    {
+        get
+        {
+            var count = _expeditionDrops.Count + _convoys.Count + _bunkers.Count + _vipRescues.Count + _dropPods.Count;
+            if (_evacuation is not null) count++;
+            return count;
+        }
+    }
+
+    public double? EvacuationCountdownSeconds => _evacuation is null
+        ? null
+        : Math.Max(0.0, (_evacuation.DeadlineUtc - DateTime.UtcNow).TotalSeconds);
+
+    public bool IsHighIntensityOperationActive =>
+        _evacuation is not null || _convoys.Count > 0 || _vipRescues.Count > 0 || _dropPods.Count > 0;
+
+    public event Action<int, string>? RequisitionEarned;
+
+    public event Action<string>? TacticalCueRaised;
+
+    public event Action<Entity>? VipPromotedToWingman;
+
+    public void Apply(WorldOperationsSettings settings, Random rng, LootDropSettings? lootSettings = null)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        _settings = settings;
+        if (lootSettings is not null)
+        {
+            _lootSettings = lootSettings;
+        }
+
+        var now = DateTime.UtcNow;
+        _nextExpeditionAtUtc = settings.ExpeditionDrops.Enabled
+            ? (_nextExpeditionAtUtc ?? now.AddSeconds(Math.Min(35.0, Math.Clamp(settings.ExpeditionDrops.IntervalMinutes.Resolve(rng) * 60.0, 20.0, 3600.0))))
+            : null;
+        _nextConvoyAtUtc = settings.Convoys.Enabled
+            ? (_nextConvoyAtUtc ?? now.AddSeconds(Math.Min(45.0, Math.Clamp(settings.Convoys.IntervalMinutes.Resolve(rng) * 60.0, 20.0, 3600.0))))
+            : null;
+        _nextBunkerCheckAtUtc = settings.EnemyBunkers.Enabled
+            ? (_nextBunkerCheckAtUtc ?? now.AddSeconds(12.0))
+            : null;
+        _nextVipAtUtc = settings.VipRescue.Enabled
+            ? (_nextVipAtUtc ?? now.AddSeconds(Math.Min(55.0, Math.Clamp(settings.VipRescue.IntervalMinutes.Resolve(rng) * 60.0, 20.0, 3600.0))))
+            : null;
+        _nextLandingPodAtUtc = settings.LandingEncounters.Enabled
+            ? (_nextLandingPodAtUtc ?? now.AddSeconds(Math.Min(40.0, Math.Clamp(settings.LandingEncounters.IntervalMinutes.Resolve(rng) * 60.0, 20.0, 3600.0))))
+            : null;
+    }
+
+    public string? BuildActiveObjectiveSummary()
+    {
+        if (_evacuation is { } ev)
+        {
+            var rem = TimeSpan.FromSeconds(Math.Max(0.0, (ev.DeadlineUtc - DateTime.UtcNow).TotalSeconds));
+            return $"EVACUATE [{rem:mm\\:ss}] -> Safe Zone";
+        }
+
+        if (_vipRescues.Count > 0)
+        {
+            return _vipRescues[0].VipBoarded ? "VIP Rescue: Return Pilot to Base" : "VIP Rescue: Extract Downed SPERA Pilot";
+        }
+
+        if (_convoys.Count > 0)
+        {
+            var c = _convoys[0];
+            return c.IsFriendly ? "Escort SPERA Convoy" : "Intercept Hostile Convoy";
+        }
+
+        if (_expeditionDrops.Count > 0)
+        {
+            var d = _expeditionDrops[0];
+            var rem = TimeSpan.FromSeconds(Math.Max(0.0, (d.DeadlineUtc - DateTime.UtcNow).TotalSeconds));
+            return $"{d.Label} [{rem:mm\\:ss}]";
+        }
+
+        if (_bunkers.Count > 0)
+        {
+            return $"Enemy Bunkers Active: {_bunkers.Count}";
+        }
+
+        return _captureController.ActiveCaptureStatus;
+    }
+
+    public IReadOnlyList<string> BuildActiveObjectivesList()
+    {
+        var list = new List<string>();
+        if (_evacuation is { } ev)
+        {
+            var rem = TimeSpan.FromSeconds(Math.Max(0.0, (ev.DeadlineUtc - DateTime.UtcNow).TotalSeconds));
+            list.Add($"Emergency Evacuation: reach Safe Zone in {rem:mm\\:ss}");
+        }
+
+        foreach (var d in _expeditionDrops)
+        {
+            var rem = TimeSpan.FromSeconds(Math.Max(0.0, (d.DeadlineUtc - DateTime.UtcNow).TotalSeconds));
+            list.Add($"{d.Label} (Salvage timer {rem:mm\\:ss})");
+        }
+
+        foreach (var c in _convoys)
+        {
+            list.Add(c.IsFriendly ? "Escort Friendly SPERA Convoy" : "Ambush Hostile Transport Convoy");
+        }
+
+        foreach (var v in _vipRescues)
+        {
+            list.Add(v.VipBoarded ? "VIP Pilot aboard — return to Base" : "Rescue Downed SPERA Pilot");
+        }
+
+        foreach (var b in _bunkers)
+        {
+            list.Add($"Command Bunker ({b.Name}) — destroy or capture Antenna");
+        }
+
+        if (!string.IsNullOrWhiteSpace(_captureController.ActiveCaptureStatus))
+        {
+            list.Add(_captureController.ActiveCaptureStatus);
+        }
+
+        return list;
+    }
+
+    public void ProcessRuntimeTick(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        bool isNighttime,
+        int activePlayerAntennas,
+        Random rng)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+
+        TickScheduledSpawns(serverSession, clientSession, player, profile, now, rng);
+        TickExpeditionDrops(serverSession, clientSession, player, profile, now, rng);
+        TickBunkers(serverSession, player, profile, isNighttime, activePlayerAntennas, now, rng);
+        TickVipRescues(serverSession, clientSession, player, profile, now, rng);
+        TickEvacuation(serverSession, clientSession, player, profile, now, rng);
+        EnsureMotionLoopIfNeeded();
+    }
+
+    public (bool Ok, string Message) SpawnExpeditionDropNow(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        Random rng)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            return (false, "Cannot spawn expedition drop: no active server session or player position.");
+        }
+
+        if (_expeditionDrops.Count >= 2)
+        {
+            return (true, "Two expedition drops are already active on radar.");
+        }
+
+        var dm = Singleton<DefinitionManager>.Instance;
+        var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        if (dm is null || ownership is null || identities is null)
+        {
+            return (false, "Required SE2 services unavailable for expedition drop.");
+        }
+
+        var distMeters = Math.Clamp(_settings.ExpeditionDrops.DistanceKilometers.Resolve(rng) * 1000.0, 200.0, 15000.0);
+        var angle = rng.NextDouble() * Math.PI * 2.0;
+        var anchor = _npcPatcher.ResolvedBaseCenterPosition ?? player.PlayerPosition.Value;
+        var dropTransform = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(
+            serverSession,
+            player,
+            anchor,
+            anchor,
+            Math.Cos(angle) * distMeters,
+            Math.Sin(angle) * distMeters,
+            heightAboveSurface: 0.4);
+
+        var loot = BuildHighTierLootList(dm, profile.Loot, multiplier: 3, rng: rng);
+        var isSatellite = _settings.ExpeditionDrops.IncludeDerelictSatellites && rng.Next(2) == 0;
+        var label = isSatellite ? "DERELICT SATELLITE" : "CRASHED CARGO POD";
+        var hostileIdentity = Se2DefinitionHelper.ResolveNpcIdentity(identities, hostile: true);
+        var grid = isSatellite
+            ? _gridFactory.BuildDerelictSatellite(serverSession, dropTransform, hostileIdentity, loot, "Derelict Recon Satellite")
+            : _gridFactory.BuildCrashedSupplyPod(serverSession, dropTransform, hostileIdentity, loot, "Crashed Cargo Pod");
+
+        if (grid is null)
+        {
+            return (false, "Failed to construct expedition grid.");
+        }
+
+        var countdownSec = Math.Clamp(_settings.ExpeditionDrops.SalvageCountdownMinutes.Resolve(rng) * 60.0, 30.0, 1800.0);
+        var marker = Se2GpsHelper.TryCreateMarker(
+            serverSession,
+            label,
+            $"High-value salvage ({Math.Round(distMeters / 1000.0, 1)} km) — claim before NPC salvage squad arrives.",
+            dropTransform.Position,
+            new ColorSRGB(1f, 0.78f, 0.2f, 1f),
+            grid,
+            new Vector3(0, 4f, 0));
+
+        var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, dropTransform.Position, player);
+        _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, dropTransform.Position + up * 2.5, dropTransform.Orientation);
+
+        _expeditionDrops.Add(new ExpeditionDropState(
+            grid,
+            label,
+            dropTransform.Position,
+            DateTime.UtcNow.AddSeconds(countdownSec),
+            SalvageSquadSpawned: false,
+            marker));
+
+        TacticalCueRaised?.Invoke("ExpeditionDrop");
+        return (true, $"Spawned {label} {Math.Round(distMeters / 1000.0, 2)} km away ({Math.Round(countdownSec / 60.0, 1)} min salvage timer).");
+    }
+
+    public (bool Ok, string Message) SpawnConvoyNow(
+        Session? serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        JsonElement? parameters,
+        Random rng)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            return (false, "Cannot spawn convoy: no active server session or player position.");
+        }
+
+        if (_convoys.Count >= 1)
+        {
+            return (true, "An active planetary convoy is already en route.");
+        }
+
+        var dm = Singleton<DefinitionManager>.Instance;
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        var spawner = Se2WorldContextScanner.TryFindComponent<NPCSpawnerSessionComponent>(serverSession);
+        if (dm is null || identities is null)
+        {
+            return (false, "Identities or DefinitionManager unavailable.");
+        }
+
+        var requestedMode = Se2DefinitionHelper.TryReadEnum<ConvoyMissionType>(parameters, "missionType") ?? _settings.Convoys.MissionType;
+        var isFriendly = requestedMode switch
+        {
+            ConvoyMissionType.FriendlyEscort => true,
+            ConvoyMissionType.HostileAmbushTarget => false,
+            _ => rng.Next(2) == 0
+        };
+
+        var routeMeters = Math.Clamp(_settings.Convoys.RouteLengthKilometers.Resolve(rng) * 1000.0, 400.0, 15000.0);
+        var midOffset = Math.Clamp(routeMeters * 0.35, 350.0, 1400.0);
+        var bearing = rng.NextDouble() * Math.PI * 2.0;
+        var perp = bearing + (Math.PI * 0.5);
+        var center = _npcPatcher.ResolvedBaseCenterPosition ?? player.PlayerPosition.Value;
+
+        var upCenter = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, center, player);
+        var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(upCenter);
+        var midPoint = center + (fwd * Math.Cos(perp) + right * Math.Sin(perp)) * midOffset;
+        var dirVec = fwd * Math.Cos(bearing) + right * Math.Sin(bearing);
+
+        var startCandidate = midPoint - dirVec * (routeMeters * 0.5);
+        var endCandidate = midPoint + dirVec * (routeMeters * 0.5);
+
+        var startUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, startCandidate, player);
+        var endUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, endCandidate, player);
+        var startPos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, startCandidate, startCandidate, startUp, 300.0, out var sSnap)
+            ? sSnap + startUp * 0.8
+            : startCandidate;
+        var endPos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, endCandidate, endCandidate, endUp, 300.0, out var eSnap)
+            ? eSnap + endUp * 0.8
+            : endCandidate;
+
+        var startTransform = Se2DefinitionHelper.CreateOrientedTransform(startPos, endPos, startUp);
+        var owner = Se2DefinitionHelper.ResolveNpcIdentity(identities, hostile: !isFriendly);
+        var cargo = BuildHighTierLootList(dm, profile.Loot, multiplier: 4, rng: rng, guaranteedSchematic: !isFriendly);
+        var grid = _gridFactory.BuildConvoyTransportRover(
+            serverSession,
+            startTransform,
+            owner,
+            cargo,
+            isFriendly,
+            isFriendly ? "SPERA Supply Convoy" : "Renegade Armored Convoy");
+
+        if (grid is null)
+        {
+            return (false, "Failed to construct convoy rover grid.");
+        }
+
+        if (!isFriendly)
+        {
+            _captureController.RegisterCapturableGrid(grid, "Renegade Convoy Rover");
+        }
+
+        var marker = Se2GpsHelper.TryCreateMarker(
+            serverSession,
+            isFriendly ? "ESCORT: SPERA CONVOY" : "AMBUSH: HOSTILE CONVOY",
+            isFriendly ? "Protect the SPERA convoy until it reaches the extraction depot." : "Intercept and capture or loot the hostile supply convoy!",
+            startPos,
+            isFriendly ? new ColorSRGB(0.25f, 0.85f, 1f, 1f) : new ColorSRGB(1f, 0.35f, 0.25f, 1f),
+            grid,
+            new Vector3(0, 4.5f, 0));
+
+        // Seat a Commander inside the Control Seat if possible
+        Entity? commander = null;
+        if (spawner is not null)
+        {
+            var pilotPrefab = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(
+                dm,
+                isFriendly ? Se2DefinitionHelper.VanillaGuids.SperaMaleNpcPrefab : Se2DefinitionHelper.VanillaGuids.BoatmanMalePrefab);
+            var riflePrefab = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RifleServerPrefab);
+            var bt = Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.PatrolAndRestBt);
+            if (pilotPrefab is not null && riflePrefab is not null && bt is not null)
+            {
+                var pilotWt = startTransform;
+                var spawned = spawner.SpawnNPC(pilotPrefab, in pilotWt, !isFriendly, bt, "ConvoyCommander", riflePrefab);
+                if (Se2DefinitionHelper.IsEntityActive(spawned.Character))
+                {
+                    commander = spawned.Character;
+                    var seats = ProceduralEncounterGridFactory.FindComponentsOnGrid<SeatComponent>(serverSession, grid);
+                    foreach (var seat in seats)
+                    {
+                        if (!seat.HasPilot && seat.IsFunctional)
+                        {
+                            _ = seat.TrySetPilotAsync(commander);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Spawn flanking guards
+        var guardCount = Math.Clamp((int)Math.Round(_settings.Convoys.EscortGuardCount.Resolve(rng)), 0, 8);
+        if (guardCount > 0 && !isFriendly)
+        {
+            var reqs = new List<DirectedSpawnRequest>(guardCount);
+            for (var i = 0; i < guardCount; i++)
+            {
+                var wt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(serverSession, player, startPos, endPos, (i - 1) * 4.5, 6.0, 0.3);
+                reqs.Add(new DirectedSpawnRequest(wt, PluginSpawnCategory.Wave, $"CD_ConvoyGuard_{i + 1}", InitialThreatPosition: endPos));
+            }
+
+            _npcPatcher.EnqueueDirectedSpawns(reqs, serverSession, evictAmbientIfFull: true);
+            _npcPatcher.TriggerImmediateDrain(serverSession, player, rng);
+        }
+
+        var speed = Math.Clamp(_settings.Convoys.ConvoySpeedMetersPerSecond.Resolve(rng), 2.0, 35.0);
+        _convoys.Add(new ConvoyState(grid, commander, isFriendly, startPos, endPos, speed, marker));
+        EnsureMotionLoopIfNeeded();
+        TacticalCueRaised?.Invoke(isFriendly ? "FriendlyConvoy" : "HostileConvoy");
+
+        return (true, $"Spawned {(isFriendly ? "Friendly Escort" : "Hostile Ambush")} Convoy along a {Math.Round(routeMeters / 1000.0, 1)} km route at {speed:0.#} m/s.");
+    }
+
+    public (bool Ok, string Message) SpawnEnemyBunkerNow(
+        Session? serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            return (false, "Cannot spawn command bunker: no active server session or player position.");
+        }
+
+        if (_bunkers.Count >= Math.Clamp(_settings.EnemyBunkers.MaxActiveBunkers, 1, 5))
+        {
+            return (true, $"Maximum active enemy bunkers ({_bunkers.Count}) already deployed.");
+        }
+
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        if (identities is null) return (false, "IdentitiesSessionComponent unavailable.");
+
+        var dist = Math.Clamp(_settings.EnemyBunkers.SpawnDistanceMeters.Resolve(rng), 200.0, 6000.0);
+        var angle = rng.NextDouble() * Math.PI * 2.0;
+        var anchor = _npcPatcher.ResolvedBaseCenterPosition ?? player.PlayerPosition.Value;
+        var wt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(
+            serverSession,
+            player,
+            anchor,
+            anchor,
+            Math.Cos(angle) * dist,
+            Math.Sin(angle) * dist,
+            heightAboveSurface: 0.3);
+
+        var bunkerName = $"Renegade Outpost #{_bunkers.Count + 1}";
+        var grid = _gridFactory.BuildEnemyCommandBunker(serverSession, wt, Se2DefinitionHelper.ResolveNpcIdentity(identities, hostile: true), bunkerName);
+        if (grid is null) return (false, "Failed to construct enemy command bunker.");
+
+        _captureController.RegisterCapturableGrid(grid, bunkerName);
+
+        // Garrison defenders around bunker
+        var reqs = new List<DirectedSpawnRequest>(4);
+        for (var i = 0; i < 4; i++)
+        {
+            var gWt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(serverSession, player, wt.Position, anchor, Math.Cos(i * 1.57) * 9.0, Math.Sin(i * 1.57) * 9.0, 0.3);
+            reqs.Add(new DirectedSpawnRequest(gWt, PluginSpawnCategory.Wave, $"CD_BunkerGuard_{i + 1}", InitialThreatPosition: anchor));
+        }
+
+        _npcPatcher.EnqueueDirectedSpawns(reqs, serverSession, evictAmbientIfFull: true);
+        _npcPatcher.TriggerImmediateDrain(serverSession, player, rng);
+
+        var marker = Se2GpsHelper.TryCreateMarker(
+            serverSession,
+            $"ENEMY BUNKER: {bunkerName}",
+            "Destroy or capture the Command Antenna to stop enemy scouting patrols.",
+            wt.Position,
+            new ColorSRGB(0.95f, 0.25f, 0.25f, 1f),
+            grid,
+            new Vector3(0, 5f, 0));
+
+        var scoutInterval = Math.Clamp(_settings.EnemyBunkers.ScoutIntervalMinutes.Resolve(rng) * 60.0, 30.0, 3600.0);
+        _bunkers.Add(new EnemyBunkerState(grid, bunkerName, wt.Position, DateTime.UtcNow.AddSeconds(Math.Min(45.0, scoutInterval)), marker));
+        TacticalCueRaised?.Invoke("EnemyBunker");
+
+        return (true, $"Constructed {bunkerName} {Math.Round(dist)} m away with garrison & Command Antenna.");
+    }
+
+    public (bool Ok, string Message) RevealNearestBunkerMarker(Session serverSession)
+    {
+        if (_bunkers.Count == 0) return (false, "No active bunkers.");
+        var b = _bunkers[0];
+        if (b.Marker is null)
+        {
+            b.Marker = Se2GpsHelper.TryCreateMarker(
+                serverSession,
+                $"ENEMY BUNKER: {b.Name}",
+                "Intel decrypted from eliminated Recon Scout.",
+                b.Position,
+                new ColorSRGB(1f, 0.3f, 0.2f, 1f),
+                b.GridEntity,
+                new Vector3(0, 5f, 0));
+        }
+
+        return (true, $"Revealed {b.Name}.");
+    }
+
+    public (bool Ok, string Message) StartEvacuationNow(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            return (false, "Cannot start evacuation: no active server session or player position.");
+        }
+
+        if (_evacuation is not null)
+        {
+            return (true, "Emergency Evacuation is already underway!");
+        }
+
+        var distMeters = Math.Clamp(_settings.Evacuation.ExtractionDistanceKilometers.Resolve(rng) * 1000.0, 300.0, 15000.0);
+        var angle = rng.NextDouble() * Math.PI * 2.0;
+        var origin = _npcPatcher.ResolvedBaseCenterPosition ?? player.PlayerPosition.Value;
+        var zoneWt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(
+            serverSession,
+            player,
+            origin,
+            origin,
+            Math.Cos(angle) * distMeters,
+            Math.Sin(angle) * distMeters,
+            heightAboveSurface: 0.5);
+
+        var minutes = Math.Clamp(_settings.Evacuation.CountdownMinutes.Resolve(rng), 1.0, 60.0);
+        var marker = Se2GpsHelper.TryCreateMarker(
+            serverSession,
+            "EXTRACTION SAFE ZONE",
+            $"Load critical cargo and reach this extraction zone within {minutes:0.#} min!",
+            zoneWt.Position,
+            new ColorSRGB(0.2f, 1f, 0.55f, 1f),
+            removeWithEntity: false);
+
+        var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, zoneWt.Position, player);
+        _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, zoneWt.Position + up * 2.0, zoneWt.Orientation);
+
+        _evacuation = new EvacuationState(
+            zoneWt.Position,
+            DateTime.UtcNow.AddMinutes(minutes),
+            DateTime.UtcNow.AddSeconds(30),
+            marker);
+
+        TacticalCueRaised?.Invoke("EvacuationStarted");
+        return (true, $"EMERGENCY EVACUATION STARTED: Reach Safe Zone ({Math.Round(distMeters / 1000.0, 2)} km away) in {minutes:0.#} min!");
+    }
+
+    public (bool Ok, string Message) CancelEvacuationNow()
+    {
+        if (_evacuation is null)
+        {
+            return (true, "No active evacuation countdown.");
+        }
+
+        Se2GpsHelper.TryRemoveMarker(_evacuation.Marker);
+        _evacuation = null;
+        return (true, "Cancelled active evacuation countdown.");
+    }
+
+    public (bool Ok, string Message) SpawnVipRescueNow(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            return (false, "Cannot start VIP rescue: no active server session or player position.");
+        }
+
+        if (_vipRescues.Count >= 1)
+        {
+            return (true, "A VIP Pilot Rescue mission is already active.");
+        }
+
+        var dm = Singleton<DefinitionManager>.Instance;
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        var spawner = Se2WorldContextScanner.TryFindComponent<NPCSpawnerSessionComponent>(serverSession);
+        if (dm is null || identities is null || spawner is null)
+        {
+            return (false, "NPC Spawner or DefinitionManager unavailable.");
+        }
+
+        var distMeters = Math.Clamp(_settings.VipRescue.CrashDistanceKilometers.Resolve(rng) * 1000.0, 250.0, 12000.0);
+        var angle = rng.NextDouble() * Math.PI * 2.0;
+        var anchor = _npcPatcher.ResolvedBaseCenterPosition ?? player.PlayerPosition.Value;
+        var crashWt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(
+            serverSession,
+            player,
+            anchor,
+            anchor,
+            Math.Cos(angle) * distMeters,
+            Math.Sin(angle) * distMeters,
+            heightAboveSurface: 0.4);
+
+        var shuttle = _gridFactory.BuildCrashedFriendlyShuttle(serverSession, crashWt, Se2DefinitionHelper.ResolveNpcIdentity(identities, hostile: false));
+        if (shuttle is null) return (false, "Failed to build crashed shuttle.");
+
+        var vipGuid = rng.Next(2) == 0 ? Se2DefinitionHelper.VanillaGuids.SperaFemaleNpcPrefab : Se2DefinitionHelper.VanillaGuids.SperaMaleNpcPrefab;
+        var vipPrefab = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, vipGuid);
+        var riflePrefab = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RifleServerPrefab);
+        var bt = Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.PatrolAndRestBt);
+        if (vipPrefab is null || riflePrefab is null || bt is null)
+        {
+            return (false, "SPERA Pilot prefab unavailable.");
+        }
+
+        var vipWt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(serverSession, player, crashWt.Position, anchor, 3.0, 2.0, 0.3);
+        var spawnedVip = spawner.SpawnNPC(vipPrefab, in vipWt, hostile: false, bt, "CD_VipPilot", riflePrefab);
+        if (!Se2DefinitionHelper.IsEntityActive(spawnedVip.Character))
+        {
+            return (false, "Failed to spawn VIP Pilot NPC.");
+        }
+
+        _virtualHp.RegisterOrUpdateNpc(spawnedVip.Character, 3.5f);
+
+        // Spawn 3 hostile attackers harassing the crash site
+        var attackers = new List<DirectedSpawnRequest>(3);
+        for (var i = 0; i < 3; i++)
+        {
+            var aWt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(serverSession, player, crashWt.Position, crashWt.Position, Math.Cos(i * 2.1) * 45.0, Math.Sin(i * 2.1) * 45.0, 0.3);
+            attackers.Add(new DirectedSpawnRequest(aWt, PluginSpawnCategory.Wave, $"CD_CrashAttacker_{i + 1}", InitialThreatPosition: crashWt.Position));
+        }
+
+        _npcPatcher.EnqueueDirectedSpawns(attackers, serverSession, evictAmbientIfFull: true);
+        _npcPatcher.TriggerImmediateDrain(serverSession, player, rng);
+
+        var marker = Se2GpsHelper.TryCreateMarker(
+            serverSession,
+            "MAYDAY: DOWNED SPERA PILOT",
+            "Rescue the surviving SPERA pilot and return them to Base (passenger seat supported).",
+            crashWt.Position,
+            new ColorSRGB(0.25f, 0.85f, 1f, 1f),
+            spawnedVip.Character,
+            new Vector3(0, 2.5f, 0));
+
+        var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, crashWt.Position, player);
+        _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, crashWt.Position + up * 2.0, crashWt.Orientation);
+
+        _vipRescues.Add(new VipRescueState(shuttle, spawnedVip.Character, crashWt.Position, marker));
+        TacticalCueRaised?.Invoke("VipRescue");
+        return (true, $"MAYDAY: Spawned crashed SPERA Shuttle & VIP Pilot {Math.Round(distMeters / 1000.0, 2)} km away.");
+    }
+
+    public (bool Ok, string Message) SpawnLandingPodNow(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            return (false, "Cannot spawn landing drop-pod: no active server session or player position.");
+        }
+
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        if (identities is null) return (false, "IdentitiesSessionComponent unavailable.");
+
+        var anchor = _npcPatcher.ResolvedBaseCenterPosition ?? player.PlayerPosition.Value;
+        var angle = rng.NextDouble() * Math.PI * 2.0;
+        var dist = 55.0 + rng.NextDouble() * 65.0;
+        var groundWt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(serverSession, player, anchor, anchor, Math.Cos(angle) * dist, Math.Sin(angle) * dist, 0.35);
+        var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, groundWt.Position, player);
+        var airPos = groundWt.Position + localUp * 110.0;
+        var airWt = new WorldTransform(airPos, groundWt.Orientation);
+
+        var pod = _gridFactory.BuildOrbitalDropPod(serverSession, airWt, Se2DefinitionHelper.ResolveNpcIdentity(identities, hostile: true));
+        if (pod is null) return (false, "Failed to construct orbital drop-pod.");
+
+        var squadSize = Math.Clamp((int)Math.Round(_settings.LandingEncounters.SquadSize.Resolve(rng)), 1, 12);
+        var marker = Se2GpsHelper.TryCreateMarker(
+            serverSession,
+            "INCOMING DROP POD",
+            "Hostile orbital assault pod inbound!",
+            groundWt.Position,
+            new ColorSRGB(1f, 0.32f, 0.15f, 1f),
+            pod,
+            new Vector3(0, 2f, 0));
+
+        _dropPods.Add(new DropPodState(pod, groundWt.Position, localUp, anchor, squadSize, marker));
+        EnsureMotionLoopIfNeeded();
+        TacticalCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.DropPodsAndAirborne);
+        return (true, $"Launched Orbital Drop-Pod carrying {squadSize} raiders ({Math.Round(dist)} m away).");
+    }
+
+    public void Reset(Session? serverSession)
+    {
+        foreach (var d in _expeditionDrops) Se2GpsHelper.TryRemoveMarker(d.Marker);
+        _expeditionDrops.Clear();
+
+        foreach (var c in _convoys)
+        {
+            Se2GpsHelper.TryRemoveMarker(c.Marker);
+            if (c.Commander is not null && serverSession is not null && Se2DefinitionHelper.IsEntityActive(c.Commander))
+            {
+                try { serverSession.MarkEntityForClose(c.Commander, moveToStaging: false); } catch { }
+            }
+        }
+        _convoys.Clear();
+
+        foreach (var b in _bunkers) Se2GpsHelper.TryRemoveMarker(b.Marker);
+        _bunkers.Clear();
+
+        foreach (var v in _vipRescues)
+        {
+            Se2GpsHelper.TryRemoveMarker(v.Marker);
+            if (serverSession is not null && Se2DefinitionHelper.IsEntityActive(v.VipEntity))
+            {
+                try { serverSession.MarkEntityForClose(v.VipEntity, moveToStaging: false); } catch { }
+            }
+        }
+        _vipRescues.Clear();
+
+        foreach (var p in _dropPods) Se2GpsHelper.TryRemoveMarker(p.Marker);
+        _dropPods.Clear();
+
+        if (_evacuation is not null)
+        {
+            Se2GpsHelper.TryRemoveMarker(_evacuation.Marker);
+            _evacuation = null;
+        }
+
+        _gridFactory.DespawnAllUnclaimedGrids(serverSession);
+        _lootSettings = new LootDropSettings();
+    }
+
+    private void TickScheduledSpawns(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        DateTime now,
+        Random rng)
+    {
+        if (_settings.ExpeditionDrops.Enabled && _nextExpeditionAtUtc.HasValue && now >= _nextExpeditionAtUtc.Value)
+        {
+            SpawnExpeditionDropNow(serverSession, clientSession, player, profile, rng);
+            _nextExpeditionAtUtc = now.AddSeconds(Math.Clamp(_settings.ExpeditionDrops.IntervalMinutes.Resolve(rng) * 60.0, 20.0, 3600.0));
+        }
+
+        if (_settings.Convoys.Enabled && _nextConvoyAtUtc.HasValue && now >= _nextConvoyAtUtc.Value)
+        {
+            SpawnConvoyNow(serverSession, player, profile, null, rng);
+            _nextConvoyAtUtc = now.AddSeconds(Math.Clamp(_settings.Convoys.IntervalMinutes.Resolve(rng) * 60.0, 20.0, 3600.0));
+        }
+
+        if (_settings.EnemyBunkers.Enabled && _nextBunkerCheckAtUtc.HasValue && now >= _nextBunkerCheckAtUtc.Value)
+        {
+            if (_bunkers.Count < Math.Clamp(_settings.EnemyBunkers.MaxActiveBunkers, 1, 5))
+            {
+                SpawnEnemyBunkerNow(serverSession, player, rng);
+            }
+
+            _nextBunkerCheckAtUtc = now.AddSeconds(120.0);
+        }
+
+        if (_settings.VipRescue.Enabled && _nextVipAtUtc.HasValue && now >= _nextVipAtUtc.Value)
+        {
+            SpawnVipRescueNow(serverSession, clientSession, player, rng);
+            _nextVipAtUtc = now.AddSeconds(Math.Clamp(_settings.VipRescue.IntervalMinutes.Resolve(rng) * 60.0, 20.0, 3600.0));
+        }
+
+        if (_settings.LandingEncounters.Enabled && _nextLandingPodAtUtc.HasValue && now >= _nextLandingPodAtUtc.Value)
+        {
+            SpawnLandingPodNow(serverSession, clientSession, player, rng);
+            _nextLandingPodAtUtc = now.AddSeconds(Math.Clamp(_settings.LandingEncounters.IntervalMinutes.Resolve(rng) * 60.0, 20.0, 3600.0));
+        }
+    }
+
+    private void TickExpeditionDrops(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        DateTime now,
+        Random rng)
+    {
+        for (var i = _expeditionDrops.Count - 1; i >= 0; i--)
+        {
+            var drop = _expeditionDrops[i];
+            if (!Se2DefinitionHelper.IsEntityActive(drop.GridEntity))
+            {
+                Se2GpsHelper.TryRemoveMarker(drop.Marker);
+                _expeditionDrops.RemoveAt(i);
+                continue;
+            }
+
+            var invs = ProceduralEncounterGridFactory.FindComponentsOnGrid<InventoryComponent>(serverSession, drop.GridEntity);
+            var hasLoot = false;
+            foreach (var inv in invs)
+            {
+                if (inv.HasAnyItem())
+                {
+                    hasLoot = true;
+                    break;
+                }
+            }
+
+            if (!hasLoot)
+            {
+                Se2GpsHelper.TryRemoveMarker(drop.Marker);
+                RequisitionEarned?.Invoke(20, $"Claimed {drop.Label}");
+                _expeditionDrops.RemoveAt(i);
+                continue;
+            }
+
+            var remaining = (drop.DeadlineUtc - now).TotalSeconds;
+            if (!drop.SalvageSquadSpawned && remaining <= 90.0)
+            {
+                drop.SalvageSquadSpawned = true;
+                var squadCount = Math.Clamp((int)Math.Round(_settings.ExpeditionDrops.SalvageSquadSize.Resolve(rng)), 1, 10);
+                var reqs = new List<DirectedSpawnRequest>(squadCount);
+                for (var s = 0; s < squadCount; s++)
+                {
+                    var wt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(serverSession, player, drop.Position, drop.Position, Math.Cos(s) * 45.0, Math.Sin(s) * 45.0, 0.3);
+                    reqs.Add(new DirectedSpawnRequest(wt, PluginSpawnCategory.Wave, $"CD_Salvage_{s + 1}", InitialThreatPosition: drop.Position));
+                }
+
+                _npcPatcher.EnqueueDirectedSpawns(reqs, serverSession, evictAmbientIfFull: true);
+                _npcPatcher.TriggerImmediateDrain(serverSession, player, rng);
+            }
+
+            if (remaining <= 0.0)
+            {
+                foreach (var inv in invs)
+                {
+                    try { inv.RemoveAllItems(); } catch { }
+                }
+
+                Se2GpsHelper.TryRemoveMarker(drop.Marker);
+                _gridFactory.DespawnGrid(serverSession, drop.GridEntity);
+                _expeditionDrops.RemoveAt(i);
+                BridgeDiagnosticsLogger.Info("Operations", $"NPC salvage squad extracted '{drop.Label}'.");
+            }
+        }
+    }
+
+    private void TickBunkers(
+        Session serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        bool isNighttime,
+        int activePlayerAntennas,
+        DateTime now,
+        Random rng)
+    {
+        var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
+        var localOwner = ownership?.GetDefaultOwner();
+
+        for (var i = _bunkers.Count - 1; i >= 0; i--)
+        {
+            var b = _bunkers[i];
+            if (!Se2DefinitionHelper.IsEntityActive(b.GridEntity))
+            {
+                Se2GpsHelper.TryRemoveMarker(b.Marker);
+                _bunkers.RemoveAt(i);
+                continue;
+            }
+
+            if (ownership is not null && localOwner is not null && ownership.TryGetOwnerOf(b.GridEntity).Equals(localOwner.Value))
+            {
+                Se2GpsHelper.TryRemoveMarker(b.Marker);
+                _bunkers.RemoveAt(i);
+                continue;
+            }
+
+            var antennas = ProceduralEncounterGridFactory.FindComponentsOnGrid<AntennaComponent>(serverSession, b.GridEntity);
+            if (antennas.Count == 0)
+            {
+                Se2GpsHelper.TryRemoveMarker(b.Marker);
+                RequisitionEarned?.Invoke(35, $"Neutralized {b.Name} Command Antenna");
+                _bunkers.RemoveAt(i);
+                continue;
+            }
+
+            if (now >= b.NextScoutAtUtc)
+            {
+                var target = _npcPatcher.ResolvedBaseCenterPosition ?? player.PlayerPosition!.Value;
+                var scoutReqs = new List<DirectedSpawnRequest>(3);
+                for (var s = 0; s < 3; s++)
+                {
+                    var wt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(serverSession, player, b.Position, target, (s - 1) * 4.0, 12.0, 0.3);
+                    scoutReqs.Add(new DirectedSpawnRequest(wt, PluginSpawnCategory.Wave, $"CD_BunkerScout_{s + 1}", InitialThreatPosition: target));
+                }
+
+                _npcPatcher.EnqueueDirectedSpawns(scoutReqs, serverSession, evictAmbientIfFull: false);
+                var baseSec = Math.Clamp(_settings.EnemyBunkers.ScoutIntervalMinutes.Resolve(rng) * 60.0, 30.0, 3600.0);
+                if (_settings.EnemyBunkers.EnableEmconRadioSilenceBonus && isNighttime && activePlayerAntennas == 0)
+                {
+                    baseSec *= 2.0; // EMCON radio silence slows enemy bunker scouts by 50%!
+                }
+
+                b.NextScoutAtUtc = now.AddSeconds(baseSec);
+            }
+        }
+    }
+
+    private void TickVipRescues(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        DateTime now,
+        Random rng)
+    {
+        var baseCenter = _npcPatcher.ResolvedBaseCenterPosition ?? player.PlayerPosition!.Value;
+
+        for (var i = _vipRescues.Count - 1; i >= 0; i--)
+        {
+            var vip = _vipRescues[i];
+            if (!Se2DefinitionHelper.IsEntityActive(vip.VipEntity))
+            {
+                Se2GpsHelper.TryRemoveMarker(vip.Marker);
+                _vipRescues.RemoveAt(i);
+                continue;
+            }
+
+            var life = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(vip.VipEntity);
+            if (life is null || !life.IsAlive)
+            {
+                Se2GpsHelper.TryRemoveMarker(vip.Marker);
+                _vipRescues.RemoveAt(i);
+                continue;
+            }
+
+            if (!Se2WorldContextScanner.TryReadWorldTransform(vip.VipEntity, out var vipWt)) continue;
+            var playerPos = player.PlayerPosition!.Value;
+
+            if (!vip.VipBoarded && player.PilotedGrid is not null &&
+                Se2DefinitionHelper.DistanceBetween(playerPos, vipWt.Position) <= 14.0)
+            {
+                var seats = ProceduralEncounterGridFactory.FindComponentsOnGrid<SeatComponent>(serverSession, player.PilotedGrid.Entity);
+                foreach (var seat in seats)
+                {
+                    if (!seat.HasPilot && seat.IsFunctional && seat.CanSeat(vip.VipEntity))
+                    {
+                        _ = seat.TrySetPilotAsync(vip.VipEntity);
+                        vip.VipBoarded = true;
+                        vip.BoardedSeat = seat;
+                        TacticalCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.VipBoarded);
+                        break;
+                    }
+                }
+            }
+
+            if (vip.VipBoarded && vip.BoardedSeat is not null && !vip.BoardedSeat.HasPilot && player.PilotedGrid is null)
+            {
+                vip.VipBoarded = false;
+            }
+
+            if (!vip.VipBoarded && Se2DefinitionHelper.DistanceBetween(playerPos, vipWt.Position) <= 35.0)
+            {
+                var aiMove = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(vip.VipEntity);
+                aiMove?.MoveTo(playerPos, true, true, MoveSpeed.Sprint, 0f, 4.0f);
+            }
+
+            // Extraction complete when player brings VIP within 45 m of Base (or 250 m from crash site on foot/rover)
+            var distToBase = _npcPatcher.ResolvedBaseCenterPosition.HasValue
+                ? Se2DefinitionHelper.DistanceBetween(vipWt.Position, baseCenter)
+                : double.MaxValue;
+            var distFromCrash = Se2DefinitionHelper.DistanceBetween(vipWt.Position, vip.CrashPos);
+
+            if (distToBase <= 45.0 || (!_npcPatcher.ResolvedBaseCenterPosition.HasValue && distFromCrash >= 250.0))
+            {
+                if (vip.BoardedSeat is not null && vip.BoardedSeat.HasPilot)
+                {
+                    try { _ = vip.BoardedSeat.TryClearPilotAsync(); } catch { }
+                }
+
+                Se2GpsHelper.TryRemoveMarker(vip.Marker);
+                SpawnAlliedSupplyCache(serverSession, clientSession, playerPos, profile, rng, "VIP Rescue Reward Cache");
+                RequisitionEarned?.Invoke(45, "Extracted Downed SPERA Pilot");
+                TacticalCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.VipRescued);
+
+                if (_settings.VipRescue.PromoteRescuedVipToWingman)
+                {
+                    VipPromotedToWingman?.Invoke(vip.VipEntity);
+                }
+
+                _vipRescues.RemoveAt(i);
+            }
+        }
+    }
+
+    private void TickEvacuation(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        DateTime now,
+        Random rng)
+    {
+        if (_evacuation is null) return;
+
+        var playerPos = player.PlayerPosition!.Value;
+        var distToSafeZone = Se2DefinitionHelper.DistanceBetween(playerPos, _evacuation.SafeZonePos);
+        if (distToSafeZone <= 65.0)
+        {
+            Se2GpsHelper.TryRemoveMarker(_evacuation.Marker);
+            _evacuation = null;
+            SpawnAlliedSupplyCache(serverSession, clientSession, playerPos, profile, rng, "Extraction Cache");
+            RequisitionEarned?.Invoke(75, "Completed Emergency Evacuation");
+            TacticalCueRaised?.Invoke("EvacuationSucceeded");
+            return;
+        }
+
+        if (now >= _evacuation.NextTremorAtUtc)
+        {
+            _evacuation.NextTremorAtUtc = now.AddSeconds(75);
+            var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
+            _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, playerPos + up * 6.0, Quaternion.Identity);
+        }
+
+        if (now >= _evacuation.DeadlineUtc)
+        {
+            Se2GpsHelper.TryRemoveMarker(_evacuation.Marker);
+            var anchor = _npcPatcher.ResolvedBaseCenterPosition ?? playerPos;
+            if (_settings.Evacuation.HardcoreDestroyGridOnMeltdown)
+            {
+                FireMeltdownRocketAt(serverSession, anchor, player);
+            }
+
+            _evacuation = null;
+            TacticalCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.EvacuationFailed);
+        }
+    }
+
+    private void EnsureMotionLoopIfNeeded()
+    {
+        if (_motionLoopScheduled || (_convoys.Count == 0 && _dropPods.Count == 0)) return;
+        _motionLoopScheduled = true;
+        _lastMotionTickUtc = DateTime.UtcNow;
+        if (!_tryEnqueueDelayed(TickHighRateMotionOnGameThread, MotionTickInterval))
+        {
+            _motionLoopScheduled = false;
+        }
+    }
+
+    private void TickHighRateMotionOnGameThread()
+    {
+        _motionLoopScheduled = false;
+        if (_convoys.Count == 0 && _dropPods.Count == 0) return;
+
+        var now = DateTime.UtcNow;
+        var dt = Math.Clamp((now - _lastMotionTickUtc).TotalSeconds, 0.01, 0.25);
+        _lastMotionTickUtc = now;
+
+        var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+        var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
+        var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
+        var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
+
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return;
+        }
+
+        TickConvoysMotion(serverSession, clientSession, player, dt);
+        TickDropPodsMotion(serverSession, clientSession, player, dt);
+
+        if (_convoys.Count > 0 || _dropPods.Count > 0)
+        {
+            EnsureMotionLoopIfNeeded();
+        }
+    }
+
+    private void TickConvoysMotion(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        double dt)
+    {
+        var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
+        var localOwner = ownership?.GetDefaultOwner();
+
+        for (var i = _convoys.Count - 1; i >= 0; i--)
+        {
+            var convoy = _convoys[i];
+            if (!Se2DefinitionHelper.IsEntityActive(convoy.GridEntity))
+            {
+                Se2GpsHelper.TryRemoveMarker(convoy.Marker);
+                _convoys.RemoveAt(i);
+                continue;
+            }
+
+            if (!convoy.IsFriendly && ownership is not null && localOwner is not null &&
+                ownership.TryGetOwnerOf(convoy.GridEntity).Equals(localOwner.Value))
+            {
+                // Player captured the convoy!
+                Se2GpsHelper.TryRemoveMarker(convoy.Marker);
+                _convoys.RemoveAt(i);
+                continue;
+            }
+
+            var commanderAlive = convoy.Commander is not null &&
+                                 Se2DefinitionHelper.IsEntityActive(convoy.Commander) &&
+                                 (Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(convoy.Commander)?.IsAlive ?? false);
+
+            if (!convoy.IsFriendly && !commanderAlive)
+            {
+                // Commander eliminated -> convoy halts for capture/looting
+                continue;
+            }
+
+            var wtComp = Se2DefinitionHelper.FindComponentOnEntity<WorldTransformComponent>(convoy.GridEntity);
+            if (wtComp is null) continue;
+
+            var curPos = wtComp.WorldTransform.Position;
+            var (nx, ny, nz, arrived) = CombatDirectorMath.ComputeSurfaceWaypointStep(
+                curPos.X, curPos.Y, curPos.Z,
+                convoy.EndPos.X, convoy.EndPos.Y, convoy.EndPos.Z,
+                convoy.SpeedMps,
+                dt);
+
+            if (arrived)
+            {
+                Se2GpsHelper.TryRemoveMarker(convoy.Marker);
+                if (convoy.IsFriendly && player.PlayerPosition.HasValue)
+                {
+                    SpawnAlliedSupplyCache(serverSession, clientSession, player.PlayerPosition.Value, new CombatDirectorProfile { Loot = _lootSettings }, new Random(), "Convoy Escort Bonus");
+                    RequisitionEarned?.Invoke(40, "Escorted SPERA Convoy");
+                }
+                else
+                {
+                    _gridFactory.DespawnGrid(serverSession, convoy.GridEntity);
+                }
+
+                _convoys.RemoveAt(i);
+                continue;
+            }
+
+            var candPos = new Vector3D(nx, ny, nz);
+            var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, candPos, player);
+            if (Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candPos, curPos, up, 120.0, out var snapped))
+            {
+                candPos = snapped + up * 0.8;
+            }
+
+            wtComp.WorldTransform = Se2DefinitionHelper.CreateOrientedTransform(candPos, convoy.EndPos, up);
+        }
+    }
+
+    private void TickDropPodsMotion(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        double dt)
+    {
+        for (var i = _dropPods.Count - 1; i >= 0; i--)
+        {
+            var pod = _dropPods[i];
+            if (!Se2DefinitionHelper.IsEntityActive(pod.GridEntity))
+            {
+                Se2GpsHelper.TryRemoveMarker(pod.Marker);
+                _dropPods.RemoveAt(i);
+                continue;
+            }
+
+            var wtComp = Se2DefinitionHelper.FindComponentOnEntity<WorldTransformComponent>(pod.GridEntity);
+            if (wtComp is null) continue;
+
+            var curPos = wtComp.WorldTransform.Position;
+            var agl = Vector3D.Dot(curPos - pod.GroundPos, pod.LocalUp);
+            if (agl > 0.5)
+            {
+                var speed = agl <= 18.0 ? 8.0 : 28.0;
+                var nextPos = curPos - pod.LocalUp * Math.Min(agl, speed * dt);
+                wtComp.WorldTransform = new WorldTransform(nextPos, wtComp.WorldTransform.Orientation);
+                continue;
+            }
+
+            // Touchdown!
+            _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, pod.GroundPos + pod.LocalUp * 1.2, wtComp.WorldTransform.Orientation);
+            if (_settings.LandingEncounters.EnableExplosiveDropPodTouchdown)
+            {
+                _smokeAndWeather.SpawnFlashBurst(clientSession, pod.GroundPos + pod.LocalUp * 0.8, wtComp.WorldTransform.Orientation);
+            }
+
+            var rng = new Random();
+            var reqs = new List<DirectedSpawnRequest>(pod.SquadSize);
+            for (var s = 0; s < pod.SquadSize; s++)
+            {
+                var angle = (Math.PI * 2.0 * s) / Math.Max(1, pod.SquadSize);
+                var spawnWt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(
+                    serverSession,
+                    player,
+                    pod.GroundPos,
+                    pod.ThreatAnchor,
+                    Math.Cos(angle) * 4.5,
+                    Math.Sin(angle) * 4.5,
+                    heightAboveSurface: 0.35);
+                reqs.Add(new DirectedSpawnRequest(spawnWt, PluginSpawnCategory.Paratrooper, $"CD_PodRaider_{s + 1}", InitialThreatPosition: pod.ThreatAnchor));
+            }
+
+            _npcPatcher.EnqueueDirectedSpawns(reqs, serverSession, evictAmbientIfFull: true);
+            _npcPatcher.TriggerImmediateDrain(serverSession, player, rng);
+
+            _captureController.RegisterCapturableGrid(pod.GridEntity, "Raider Drop Pod");
+            Se2GpsHelper.TryRemoveMarker(pod.Marker);
+            _dropPods.RemoveAt(i);
+        }
+    }
+
+    public static List<ItemStack> BuildHighTierLootList(
+        DefinitionManager dm,
+        LootDropSettings settings,
+        int multiplier,
+        Random? rng = null,
+        bool guaranteedSchematic = false)
+    {
+        var stacks = new List<ItemStack>();
+        var mult = Math.Clamp(multiplier, 1, 6);
+
+        AddStack(dm, stacks, Se2DefinitionHelper.VanillaGuids.ConsumableMedikitSmall, 2 * mult);
+        AddStack(dm, stacks, Se2DefinitionHelper.VanillaGuids.ConsumableJetpackFuelTank, 2 * mult);
+        AddStack(dm, stacks, Se2DefinitionHelper.VanillaGuids.ConsumableSuitBattery, 2 * mult);
+        AddStack(dm, stacks, Se2DefinitionHelper.VanillaGuids.RifleAmmoItem, 4 * mult);
+        if (mult >= 3)
+        {
+            AddStack(dm, stacks, Se2DefinitionHelper.VanillaGuids.RifleWeaponItem, 1);
+        }
+
+        Se2DefinitionHelper.AppendCrateBonusLootStacks(dm, settings, rng ?? Random.Shared, stacks, guaranteedSchematic);
+
+        return stacks;
+    }
+
+    public static List<InventoryObjectBuilder.ItemStackSerializable> ToSerializableStacks(IReadOnlyList<ItemStack> stacks)
+    {
+        var serializable = new List<InventoryObjectBuilder.ItemStackSerializable>(stacks.Count);
+        foreach (var s in stacks)
+        {
+            serializable.Add(new InventoryObjectBuilder.ItemStackSerializable(s));
+        }
+
+        return serializable;
+    }
+
+    private static void AddStack(DefinitionManager dm, List<ItemStack> target, Guid itemGuid, int count)
+    {
+        var def = Se2DefinitionHelper.TryGetDef<ItemDefinition>(dm, itemGuid);
+        if (def is not null && count > 0)
+        {
+            target.Add(new ItemStack(def, (FixedPoint)count));
+        }
+    }
+
+    private void SpawnAlliedSupplyCache(
+        Session serverSession,
+        Session? clientSession,
+        Vector3D anchorPos,
+        CombatDirectorProfile profile,
+        Random rng,
+        string name)
+    {
+        var dm = Singleton<DefinitionManager>.Instance;
+        var spawner = Se2WorldContextScanner.TryFindComponent<FloatingObjectSpawnerSessionComponent>(serverSession);
+        if (dm is null || spawner is null) return;
+
+        var dummyPlayer = new Se2WorldContextScanner.PlayerContextInfo(null, null, anchorPos, null, null, null);
+        var wt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(serverSession, dummyPlayer, anchorPos, anchorPos, 4.0, 2.0, 0.35);
+        var items = ToSerializableStacks(BuildHighTierLootList(dm, profile.Loot, 2, rng));
+        spawner.TrySpawnContainer(new IFloatingObjectSpawner.ContainerParameters
+        {
+            Items = items,
+            Transform = wt,
+            ContainerName = name,
+            OverrideDespawnTime = TimeSpan.FromMinutes(10)
+        });
+
+        _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, wt.Position, wt.Orientation);
+    }
+
+    private static void FireMeltdownRocketAt(Session serverSession, Vector3D targetPos, Se2WorldContextScanner.PlayerContextInfo player)
+    {
+        var dm = Singleton<DefinitionManager>.Instance;
+        var projSys = Se2WorldContextScanner.TryFindComponent<ProjectileSystemSessionComponent>(serverSession);
+        var rocketDef = Se2DefinitionHelper.TryGetDef<ProjectileDefinition>(dm, Se2DefinitionHelper.VanillaGuids.ProjectileRocketLauncher);
+        if (projSys is null || rocketDef is null) return;
+
+        var src = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, player.PlayerPosition);
+        if (src is null || !Se2WorldContextScanner.TryReadWorldTransform(src, out var srcWt)) return;
+
+        var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, targetPos, player);
+        var (fwd, _) = Se2DefinitionHelper.BuildTangentFrame(up);
+        var shotWorld = Se2DefinitionHelper.CreateOrientedTransform(targetPos + up * 4.0, targetPos, fwd);
+        var invSrc = Quaternion.Conjugate(srcWt.Orientation);
+        var relPos = Se2WorldContextScanner.RotateVectorByQuaternion(shotWorld.Position - srcWt.Position, invSrc);
+        var relRot = Quaternion.Normalize(invSrc * shotWorld.Orientation);
+        var rel = new RelativeTransform(new Vector3((float)relPos.X, (float)relPos.Y, (float)relPos.Z), relRot);
+
+        try
+        {
+            BridgeDiagnosticsLogger.Info(
+                "Explosions",
+                $"MeltdownRocket fired at ({targetPos.X:0.0},{targetPos.Y:0.0},{targetPos.Z:0.0}).");
+            projSys.ShootProjectile(rocketDef, rel, src, src, src.DEntity, null, null);
+        }
+        catch
+        {
+        }
+    }
+
+    private sealed class ExpeditionDropState(Entity gridEntity, string label, Vector3D position, DateTime deadlineUtc, bool SalvageSquadSpawned, Se2GpsHelper.MarkerHandle? marker)
+    {
+        public Entity GridEntity { get; } = gridEntity;
+        public string Label { get; } = label;
+        public Vector3D Position { get; } = position;
+        public DateTime DeadlineUtc { get; } = deadlineUtc;
+        public bool SalvageSquadSpawned { get; set; } = SalvageSquadSpawned;
+        public Se2GpsHelper.MarkerHandle? Marker { get; } = marker;
+    }
+
+    private sealed class ConvoyState(Entity gridEntity, Entity? commander, bool isFriendly, Vector3D startPos, Vector3D endPos, double speedMps, Se2GpsHelper.MarkerHandle? marker)
+    {
+        public Entity GridEntity { get; } = gridEntity;
+        public Entity? Commander { get; } = commander;
+        public bool IsFriendly { get; } = isFriendly;
+        public Vector3D StartPos { get; } = startPos;
+        public Vector3D EndPos { get; } = endPos;
+        public double SpeedMps { get; } = speedMps;
+        public Se2GpsHelper.MarkerHandle? Marker { get; } = marker;
+    }
+
+    private sealed class EnemyBunkerState(Entity gridEntity, string name, Vector3D position, DateTime nextScoutAtUtc, Se2GpsHelper.MarkerHandle? marker)
+    {
+        public Entity GridEntity { get; } = gridEntity;
+        public string Name { get; } = name;
+        public Vector3D Position { get; } = position;
+        public DateTime NextScoutAtUtc { get; set; } = nextScoutAtUtc;
+        public Se2GpsHelper.MarkerHandle? Marker { get; set; } = marker;
+    }
+
+    private sealed class VipRescueState(Entity shuttleEntity, Entity vipEntity, Vector3D crashPos, Se2GpsHelper.MarkerHandle? marker)
+    {
+        public Entity ShuttleEntity { get; } = shuttleEntity;
+        public Entity VipEntity { get; } = vipEntity;
+        public Vector3D CrashPos { get; } = crashPos;
+        public Se2GpsHelper.MarkerHandle? Marker { get; } = marker;
+        public bool VipBoarded { get; set; }
+        public SeatComponent? BoardedSeat { get; set; }
+    }
+
+    private sealed class DropPodState(Entity gridEntity, Vector3D groundPos, Vector3D localUp, Vector3D threatAnchor, int squadSize, Se2GpsHelper.MarkerHandle? marker)
+    {
+        public Entity GridEntity { get; } = gridEntity;
+        public Vector3D GroundPos { get; } = groundPos;
+        public Vector3D LocalUp { get; } = localUp;
+        public Vector3D ThreatAnchor { get; } = threatAnchor;
+        public int SquadSize { get; } = squadSize;
+        public Se2GpsHelper.MarkerHandle? Marker { get; } = marker;
+    }
+
+    private sealed class EvacuationState(Vector3D safeZonePos, DateTime deadlineUtc, DateTime nextTremorAtUtc, Se2GpsHelper.MarkerHandle? marker)
+    {
+        public Vector3D SafeZonePos { get; } = safeZonePos;
+        public DateTime DeadlineUtc { get; } = deadlineUtc;
+        public DateTime NextTremorAtUtc { get; set; } = nextTremorAtUtc;
+        public Se2GpsHelper.MarkerHandle? Marker { get; } = marker;
+    }
+}

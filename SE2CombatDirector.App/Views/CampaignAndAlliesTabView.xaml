@@ -1,0 +1,544 @@
+<UserControl x:Class="SE2CombatDirector.App.Views.CampaignAndAlliesTabView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SE2CombatDirector.App.Controls"
+             xmlns:validation="clr-namespace:SE2CombatDirector.App.Validation">
+    <controls:ResponsiveTwoColumnPanel>
+        <!-- Card 1: Allied SPERA Wingman / Wingwoman -->
+        <controls:SectionCardControl Title="Friendly SPERA Wingman / Wingwoman"
+                                     Subtitle="Allied combat companion with passenger-seat boarding and emergency Last-Stand revive."
+                                     IconKey="IconShieldUser">
+            <controls:SectionCardControl.HeaderRightContent>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Deployed"
+                          IsChecked="{Binding WingmanEnabled, Mode=TwoWay}" />
+            </controls:SectionCardControl.HeaderRightContent>
+
+            <StackPanel>
+                <StackPanel IsEnabled="{Binding WingmanEnabled}">
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Callsign" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,4" />
+                            <TextBox Text="{Binding WingmanCallsign, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Wingman Variant" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,4" />
+                            <ComboBox ItemsSource="{Binding WingmanGenderModes}"
+                                      SelectedValue="{Binding WingmanGender, Mode=TwoWay}"
+                                      SelectedValuePath="Value"
+                                      DisplayMemberPath="DisplayName" />
+                        </StackPanel>
+                    </Grid>
+
+                    <TextBlock Text="Tactical Order" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,4" />
+                    <ComboBox ItemsSource="{Binding WingmanOrderModes}"
+                              SelectedValue="{Binding WingmanOrder, Mode=TwoWay}"
+                              SelectedValuePath="Value"
+                              DisplayMemberPath="DisplayName"
+                              MaxWidth="320"
+                              HorizontalAlignment="Left"
+                              Margin="0,0,0,8" />
+
+                    <controls:StatRowControl DataContext="{Binding WingmanHealthMultiplier}" />
+                    <controls:StatRowControl DataContext="{Binding WingmanAccuracyMultiplier}" />
+                    <controls:StatRowControl DataContext="{Binding WingmanRespawnCooldownSeconds}" />
+
+                    <CheckBox Content="Auto-board empty passenger seats in player-piloted vehicles"
+                              IsChecked="{Binding AutoBoardPlayerVehicle, Mode=TwoWay}"
+                              Margin="0,6,0,3" />
+                    <CheckBox Content="Last-Stand Emergency Revive (+65 HP + smoke screen on critical HP)"
+                              IsChecked="{Binding EnableLastStandPlayerRevive, Mode=TwoWay}"
+                              Margin="0,0,0,4" />
+                </StackPanel>
+
+                <WrapPanel Margin="0,10,0,0">
+                    <Button Content="Deploy Wingman Now"
+                            Command="{Binding Bridge.SpawnWingmanCommand}"
+                            Padding="10,5"
+                            Margin="0,0,8,4" />
+                    <Button Content="Dismiss Wingman"
+                            Style="{StaticResource SubtleIconButtonStyle}"
+                            Command="{Binding Bridge.DespawnWingmanCommand}"
+                            Padding="10,5"
+                            Margin="0,0,8,4" />
+                    <Button Content="Cycle Wingman Order"
+                            Style="{StaticResource SubtleIconButtonStyle}"
+                            Command="{Binding Bridge.CycleWingmanOrderCommand}"
+                            Padding="10,5"
+                            Margin="0,0,0,4" />
+                </WrapPanel>
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 2: Bounty & Nemesis Rival Dossier + Requisition Support -->
+        <controls:SectionCardControl Title="Bounty &amp; Nemesis Dossier"
+                                     Subtitle="Persistent planetary rivals stored in nemesis-roster.json + Requisition support."
+                                     IconKey="IconSkullBoss">
+            <controls:SectionCardControl.HeaderRightContent>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Active"
+                          IsChecked="{Binding NemesisEnabled, Mode=TwoWay}" />
+            </controls:SectionCardControl.HeaderRightContent>
+
+            <StackPanel>
+                <StackPanel IsEnabled="{Binding NemesisEnabled}">
+                    <CheckBox Content="Auto-ambush player with returning Nemesis Bosses"
+                              IsChecked="{Binding AutoAmbushReturningNemesis, Mode=TwoWay}"
+                              Margin="0,0,0,6" />
+                    <CheckBox Content="Enable Tactical Requisition Support call-ins (RP earned from objectives &amp; rivals)"
+                              IsChecked="{Binding EnableRequisitionSupport, Mode=TwoWay}"
+                              Margin="0,0,0,6" />
+                    <CheckBox Content="Allow Jetpack-Equipped Nemesis Bosses (Shielded Weak-Spot)"
+                              IsChecked="{Binding AllowJetpackNemesis, Mode=TwoWay}"
+                              Margin="0,0,0,8" />
+
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="86" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="Tactical Smoke Retreat HP Threshold (%)"
+                                   Style="{StaticResource MutedLabelStyle}"
+                                   VerticalAlignment="Center" />
+                        <TextBox Grid.Column="2" Style="{StaticResource NumericTextBoxStyle}">
+                            <TextBox.Text>
+                                <Binding Path="RetreatHealthThresholdPercent" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                    <Binding.ValidationRules>
+                                        <validation:NumericRangeValidationRule Kind="Double" MinValue="5" MaxValue="50" FieldLabel="Retreat Threshold %" />
+                                    </Binding.ValidationRules>
+                                </Binding>
+                            </TextBox.Text>
+                        </TextBox>
+                    </Grid>
+
+                    <controls:StatRowControl DataContext="{Binding LegendaryLootMultiplier}" />
+                </StackPanel>
+
+                <!-- Persistent Roster Viewer -->
+                <Border Background="{StaticResource InsetStripBgBrush}"
+                        BorderBrush="{StaticResource BorderCardInnerBrush}"
+                        BorderThickness="1"
+                        CornerRadius="4"
+                        Padding="8"
+                        Margin="0,8,0,8">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0"
+                                       Text="Persisted Planetary Rivals"
+                                       Style="{StaticResource MutedLabelStyle}"
+                                       FontWeight="SemiBold" />
+                            <TextBlock Grid.Column="1"
+                                       Foreground="{StaticResource WarningBrush}"
+                                       FontSize="11.5"
+                                       FontWeight="Bold">
+                                <Run Text="{Binding RosterRequisitionPoints, Mode=OneWay}" />
+                                <Run Text=" RP" />
+                            </TextBlock>
+                        </Grid>
+
+                        <ListBox ItemsSource="{Binding Rivals}"
+                                 SelectedItem="{Binding SelectedRival, Mode=TwoWay}"
+                                 DisplayMemberPath="DisplayLabel"
+                                 MaxHeight="88"
+                                 Margin="0,0,0,6" />
+
+                        <TextBlock Text="{Binding ChronicleSummary}"
+                                   Style="{StaticResource MutedLabelStyle}"
+                                   FontSize="10.5"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
+                <WrapPanel Margin="0,0,0,8">
+                    <Button Content="Refresh Roster"
+                            Command="{Binding RefreshRosterCommand}"
+                            Padding="8,4"
+                            Margin="0,0,6,4" />
+                    <Button Content="Spawn New Nemesis"
+                            Command="{Binding Bridge.SpawnNemesisCommand}"
+                            Padding="8,4"
+                            Margin="0,0,6,4" />
+                    <Button Content="Reload Surviving Boss"
+                            Command="{Binding ReloadSelectedBossCommand}"
+                            Padding="8,4"
+                            Margin="0,0,6,4" />
+                    <Button Content="Reset Dossier"
+                            Style="{StaticResource SubtleIconButtonStyle}"
+                            Command="{Binding ResetRosterCommand}"
+                            Padding="8,4"
+                            Margin="0,0,0,4" />
+                </WrapPanel>
+
+                <Grid IsEnabled="{Binding EnableRequisitionSupport}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ComboBox Grid.Column="0"
+                              ItemsSource="{Binding RequisitionSupportKinds}"
+                              SelectedValue="{Binding SelectedSupportKind, Mode=TwoWay}"
+                              SelectedValuePath="Value"
+                              DisplayMemberPath="DisplayName" />
+                    <Button Grid.Column="2"
+                            Content="Call Support"
+                            Command="{Binding CallSupportCommand}"
+                            Padding="10,4" />
+                </Grid>
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 3: Base Siege Escalation & Power Sabotage -->
+        <controls:SectionCardControl Title="Base Siege Escalation &amp; Sabotage"
+                                     Subtitle="Wave severity scales dynamically from base blocks, power output &amp; active turrets."
+                                     IconKey="IconBoltApply">
+            <controls:SectionCardControl.HeaderRightContent>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Enabled"
+                          IsChecked="{Binding BaseEscalationEnabled, Mode=TwoWay}" />
+            </controls:SectionCardControl.HeaderRightContent>
+
+            <StackPanel IsEnabled="{Binding BaseEscalationEnabled}">
+                <CheckBox Content="Scale threat tier by player base block footprint"
+                          IsChecked="{Binding ScaleByBlockFootprint, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox Content="Scale threat tier by active base power infrastructure"
+                          IsChecked="{Binding ScaleByPowerOutput, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox Content="Scale threat tier by armed perimeter turrets"
+                          IsChecked="{Binding ScaleByActiveTurrets, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox Content="Dispatch Pre-Siege Recon Scout (eliminating scout within 45 s delays wave)"
+                          IsChecked="{Binding EnablePreSiegeReconScout, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox Content="Enable Artillery Bombardment at Tier >= 1.75× (Decoy blocks divert fire)"
+                          IsChecked="{Binding EnableArtilleryBombardmentAtHighTier, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox Content="Enable Jump-Pack Roof Flankers at Tier >= 1.50×"
+                          IsChecked="{Binding EnableJumpPackRoofFlankers, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox Content="Prefer Native SE2 4.1.1 Jetpack Troopers for Roof Assaults"
+                          IsChecked="{Binding UseNativeJetpackRoofFlankers, Mode=TwoWay}"
+                          IsEnabled="{Binding EnableJumpPackRoofFlankers}"
+                          Margin="18,1,0,3" />
+                <CheckBox Content="Enable Power Grid Blackout Saboteurs (target solar/wind/batteries)"
+                          IsChecked="{Binding EnablePowerBlackoutSaboteurs, Mode=TwoWay}"
+                          Margin="0,3" />
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 4: Night-Ops Darkness Ambush & Cover Doctrine -->
+        <controls:SectionCardControl Title="Night-Ops Stealth &amp; Cover Doctrine"
+                                     Subtitle="Darkness crouch-stalking, flashlight-cone sentry awareness, and cover bounding."
+                                     IconKey="IconCrosshair">
+            <StackPanel>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Nighttime Darkness Crouch-Ambush Stalking"
+                          IsChecked="{Binding EnableNightDarknessAmbush, Mode=TwoWay}"
+                          Margin="0,0,0,6" />
+                <StackPanel IsEnabled="{Binding EnableNightDarknessAmbush}">
+                    <controls:StatRowControl DataContext="{Binding NightAmbushHoldFireMeters}" />
+                    <controls:StatRowControl DataContext="{Binding NightStalkSpeedMultiplier}" />
+                    <CheckBox Content="Crouch &amp; extinguish headlights during dark approach"
+                              IsChecked="{Binding NightCrouchStalking, Mode=TwoWay}"
+                              Margin="0,4,0,8" />
+                </StackPanel>
+
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Flashlight-Cone Sentry Outposts (Lights-On Spotting)"
+                          IsChecked="{Binding EnableFlashlightConeOutposts, Mode=TwoWay}"
+                          Margin="0,4,0,6" />
+                <StackPanel IsEnabled="{Binding EnableFlashlightConeOutposts}">
+                    <controls:StatRowControl DataContext="{Binding GuardFlashlightConeDegrees}" />
+                    <controls:StatRowControl DataContext="{Binding GuardFlashlightRangeMeters}" />
+                    <controls:StatRowControl DataContext="{Binding PlayerLightsOnDetectionMeters}" />
+                </StackPanel>
+
+                <CheckBox Content="Enable Tactical Suit Night Vision (Auto-Engages on Nightfall)"
+                          IsChecked="{Binding EnableTacticalSuitNightVision, Mode=TwoWay}"
+                          Margin="0,4,0,6" />
+                <Button Content="Toggle Suit Night Vision"
+                        Command="{Binding Bridge.ToggleNightVisionCommand}"
+                        HorizontalAlignment="Left"
+                        Padding="10,4"
+                        Margin="0,0,0,8" />
+
+                <TextBlock Text="NPC Tactical Cover Movement Doctrine" Style="{StaticResource MutedLabelStyle}" Margin="0,8,0,4" />
+                <ComboBox ItemsSource="{Binding CoverDoctrines}"
+                          SelectedValue="{Binding CoverDoctrine, Mode=TwoWay}"
+                          SelectedValuePath="Value"
+                          DisplayMemberPath="DisplayName"
+                          MaxWidth="320"
+                          HorizontalAlignment="Left" />
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 5: Dynamic Combat Music & Tactical Radio Deck -->
+        <controls:SectionCardControl Title="Combat Music &amp; Tactical Radio"
+                                     Subtitle="In-game MusicPlaylist swaps, 3D NPC voice barks, and 44.1 kHz OneCore desktop radio."
+                                     IconKey="IconCompanionAudio">
+            <StackPanel>
+                <TextBlock Text="Combat Music Routing Mode" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,4" />
+                <ComboBox ItemsSource="{Binding CombatMusicModes}"
+                          SelectedValue="{Binding MusicMode, Mode=TwoWay}"
+                          SelectedValuePath="Value"
+                          DisplayMemberPath="DisplayName"
+                          MaxWidth="320"
+                          HorizontalAlignment="Left"
+                          Margin="0,0,0,8" />
+
+                <CheckBox Content="Enable enhanced 3D in-game NPC Voice Barks (Alert/TakingFire/Wounded)"
+                          IsChecked="{Binding EnableEnhancedNpcVoiceBarks, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox x:Name="InGameComputerVocalsCheckBox"
+                          Content="Enable In-Game SE2 Suit/Ship Computer Vocals &amp; Klaxons"
+                          IsChecked="{Binding EnableInGameComputerSuitVocals, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox Content="Enable Desktop Tactical Radio Comms (110+ War &amp; Space Battle Vocals)"
+                          IsChecked="{Binding EnableCompanionRadioComms, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox Content="Synthesize Multi-Persona Radio Voices (Windows OneCore 44.1 kHz + Radio DSP)"
+                          IsChecked="{Binding EnableWindowsTtsRadioAnnouncer, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox x:Name="OrdnanceWarningsCheckBox"
+                          Content="Enable Incoming Ordnance Callouts (&quot;Artillery / Rockets Inbound!&quot;)"
+                          IsChecked="{Binding EnableOrdnanceInboundWarnings, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox x:Name="SwatWingmanCommsCheckBox"
+                          Content="Enable SWAT SPERA Buddy Comms (&quot;On Your Six / Tango Down!&quot;)"
+                          IsChecked="{Binding EnableSwatWingmanComms, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox x:Name="PreAmbushSilenceCheckBox"
+                          Content="Enable Pre-Ambush Wind-Only Silence (Mute Birds &amp; Crickets, Keep Wind)"
+                          IsChecked="{Binding EnablePreAmbushEerieSilence, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox x:Name="NightStalkerFoleyCheckBox"
+                          Content="Enable 3D Night-Stalker Footsteps, Twig Snaps &amp; Female Whispers"
+                          IsChecked="{Binding EnableNightStalkerSpatialAudio, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox Content="Enable Peaceful Exploration Wind Ambient Layer"
+                          IsChecked="{Binding EnablePeacefulAmbientSoundscape, Mode=TwoWay}"
+                          Margin="0,3" />
+                <CheckBox Content="Apply Military Radio PTT Squelch &amp; Helmet Mic Filter"
+                          IsChecked="{Binding AddRadioSquelchFilter, Mode=TwoWay}"
+                          Margin="0,3,0,8" />
+
+                <TextBlock Text="Tactical Radio Voice Cast" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,4" />
+                <ComboBox ItemsSource="{Binding RadioVoiceStyles}"
+                          SelectedValue="{Binding RadioVoiceStyle, Mode=TwoWay}"
+                          SelectedValuePath="Value"
+                          DisplayMemberPath="DisplayName"
+                          MaxWidth="320"
+                          HorizontalAlignment="Left"
+                          Margin="0,0,0,6" />
+
+                <Border Background="{StaticResource InsetStripBgBrush}"
+                        BorderBrush="{StaticResource BorderCardInnerBrush}"
+                        BorderThickness="1"
+                        CornerRadius="4"
+                        Padding="7,5"
+                        Margin="0,0,0,8">
+                    <TextBlock Text="{Binding DetectedVoiceCastSummary, Mode=OneWay}"
+                               Style="{StaticResource MutedLabelStyle}"
+                               FontSize="10.5"
+                               TextWrapping="Wrap" />
+                </Border>
+
+                <Grid Margin="0,2,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="10" />
+                        <ColumnDefinition Width="180" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="Pre-Ambush Silence (s)" Style="{StaticResource MutedLabelStyle}" VerticalAlignment="Center" />
+                    <Slider Grid.Column="2"
+                            Minimum="2"
+                            Maximum="15"
+                            TickFrequency="0.5"
+                            IsSnapToTickEnabled="True"
+                            MaxWidth="180"
+                            Width="180"
+                            HorizontalAlignment="Left"
+                            Value="{Binding PreAmbushSilenceSeconds, Mode=TwoWay}" />
+                    <TextBlock Grid.Column="4"
+                               Text="{Binding PreAmbushSilenceSeconds, StringFormat='{}{0:0.0} s'}"
+                               Style="{StaticResource TabularTextStyle}"
+                               VerticalAlignment="Center" />
+                </Grid>
+
+                <Grid Margin="0,2,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="10" />
+                        <ColumnDefinition Width="180" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="Callout Cooldown (s)" Style="{StaticResource MutedLabelStyle}" VerticalAlignment="Center" />
+                    <Slider Grid.Column="2"
+                            Minimum="1.5"
+                            Maximum="30"
+                            TickFrequency="0.5"
+                            IsSnapToTickEnabled="True"
+                            MaxWidth="180"
+                            Width="180"
+                            HorizontalAlignment="Left"
+                            Value="{Binding RadioCalloutCooldownSeconds, Mode=TwoWay}" />
+                    <TextBlock Grid.Column="4"
+                               Text="{Binding RadioCalloutCooldownSeconds, StringFormat='{}{0:0.0} s'}"
+                               Style="{StaticResource TabularTextStyle}"
+                               VerticalAlignment="Center" />
+                </Grid>
+
+                <Grid Margin="0,2,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="10" />
+                        <ColumnDefinition Width="180" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="Music Volume (%)" Style="{StaticResource MutedLabelStyle}" VerticalAlignment="Center" />
+                    <Slider Grid.Column="2"
+                            Minimum="0"
+                            Maximum="100"
+                            TickFrequency="5"
+                            IsSnapToTickEnabled="True"
+                            MaxWidth="180"
+                            Width="180"
+                            HorizontalAlignment="Left"
+                            Value="{Binding CompanionMusicVolumePercent, Mode=TwoWay}" />
+                    <TextBlock Grid.Column="4"
+                               Text="{Binding CompanionMusicVolumePercent, StringFormat='{}{0:0}%'}"
+                               Style="{StaticResource TabularTextStyle}"
+                               VerticalAlignment="Center" />
+                </Grid>
+
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="10" />
+                        <ColumnDefinition Width="180" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="Radio Volume (%)" Style="{StaticResource MutedLabelStyle}" VerticalAlignment="Center" />
+                    <Slider Grid.Column="2"
+                            Minimum="0"
+                            Maximum="100"
+                            TickFrequency="5"
+                            IsSnapToTickEnabled="True"
+                            MaxWidth="180"
+                            Width="180"
+                            HorizontalAlignment="Left"
+                            Value="{Binding CompanionCommsVolumePercent, Mode=TwoWay}" />
+                    <TextBlock Grid.Column="4"
+                               Text="{Binding CompanionCommsVolumePercent, StringFormat='{}{0:0}%'}"
+                               Style="{StaticResource TabularTextStyle}"
+                               VerticalAlignment="Center" />
+                </Grid>
+
+                <!-- Custom Music & Comms Folder Pickers (QA-2) -->
+                <TextBlock Text="Custom Music Folder (.mp3 / .wav — optional)" Style="{StaticResource MutedLabelStyle}" Margin="0,2,0,3" />
+                <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="4" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="CustomMusicFolderTextBox"
+                             Grid.Column="0"
+                             Text="{Binding CustomMusicFolderPath, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                             ToolTip="Optional custom folder of .mp3 or .wav combat soundtrack tracks." />
+                    <Button Grid.Column="2"
+                            Content="Browse..."
+                            Command="{Binding BrowseCustomMusicFolderCommand}"
+                            Padding="8,4" />
+                    <Button Grid.Column="4"
+                            Content="✕"
+                            Style="{StaticResource SubtleIconButtonStyle}"
+                            Command="{Binding ClearCustomMusicFolderCommand}"
+                            Padding="7,4"
+                            ToolTip="Reset to default audio\music folder." />
+                </Grid>
+
+                <TextBlock Text="Custom Radio Comms Voice Pack Folder (optional)" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,3" />
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="4" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="CustomCommsFolderTextBox"
+                             Grid.Column="0"
+                             Text="{Binding CustomCommsFolderPath, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                             ToolTip="Optional custom folder containing cue subfolders or &lt;CueKey&gt;.wav/.mp3 overrides." />
+                    <Button Grid.Column="2"
+                            Content="Browse..."
+                            Command="{Binding BrowseCustomCommsFolderCommand}"
+                            Padding="8,4" />
+                    <Button Grid.Column="4"
+                            Content="✕"
+                            Style="{StaticResource SubtleIconButtonStyle}"
+                            Command="{Binding ClearCustomCommsFolderCommand}"
+                            Padding="7,4"
+                            ToolTip="Reset to default audio\comms folder." />
+                </Grid>
+
+                <WrapPanel Margin="0,4,0,6">
+                    <Button Content="Test Athena (Rockets)"
+                            Command="{Binding TestRadioCalloutCommand}"
+                            Padding="9,4"
+                            Margin="0,0,6,4" />
+                    <Button Content="Test Valkyrie-1 (SWAT)"
+                            Command="{Binding TestSwatWingmanCalloutCommand}"
+                            Padding="9,4"
+                            Margin="0,0,6,4" />
+                    <Button Content="Test Artemis (Overwatch)"
+                            Command="{Binding TestArtemisOverwatchCalloutCommand}"
+                            Padding="9,4"
+                            Margin="0,0,6,4" />
+                    <Button Content="Test Reaper-2 (SWAT)"
+                            Command="{Binding TestReaperMaleSwatCalloutCommand}"
+                            Padding="9,4"
+                            Margin="0,0,6,4" />
+                    <Button Content="Test Music"
+                            Command="{Binding TestMusicSampleCommand}"
+                            Padding="9,4"
+                            Margin="0,0,6,4" />
+                    <Button Content="Test Wind Silence"
+                            Command="{Binding TestWindSilenceCommand}"
+                            Padding="9,4"
+                            Margin="0,0,6,4" />
+                    <Button Content="Open Audio Folder"
+                            Style="{StaticResource SubtleIconButtonStyle}"
+                            Command="{Binding OpenAudioFolderCommand}"
+                            Padding="9,4"
+                            Margin="0,0,0,4" />
+                </WrapPanel>
+
+                <TextBlock Text="{Binding AudioDeckStatusText}"
+                           Style="{StaticResource MutedLabelStyle}"
+                           FontSize="10.5"
+                           TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </controls:SectionCardControl>
+    </controls:ResponsiveTwoColumnPanel>
+</UserControl>

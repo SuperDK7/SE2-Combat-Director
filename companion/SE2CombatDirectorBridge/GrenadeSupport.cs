@@ -1,0 +1,1157 @@
+namespace SE2CombatDirectorBridge;
+
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using Keen.Game2.Simulation.GameSystems.AI.BehaviorTree.Nodes;
+using Keen.Game2.Simulation.GameSystems.Explosions;
+using Keen.Game2.Simulation.GameSystems.GameTimes;
+using Keen.Game2.Simulation.GameSystems.Identities;
+using Keen.Game2.Simulation.GameSystems.Ownership;
+using Keen.Game2.Simulation.GameSystems.ProjectileSystems;
+using Keen.Game2.Simulation.WorldObjects.FloatingObjects;
+using Keen.Game2.Simulation.WorldObjects.Throwables;
+using Keen.Game2.Simulation.WorldObjects.Tools;
+using Keen.VRage.AI.BehaviorTree.Components;
+using Keen.VRage.AI.BehaviorTree.Definitions;
+using Keen.VRage.AI.BehaviorTree.Definitions.NodeObjectBuilders;
+using Keen.VRage.AI.Perception;
+using Keen.VRage.Core;
+using Keen.VRage.Core.Game.Components;
+using Keen.VRage.Core.Game.Definitions;
+using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.DCS;
+using Keen.VRage.DCS.Builders;
+using Keen.VRage.DCS.Components;
+using Keen.VRage.Library.Collections.Readers;
+using Keen.VRage.Library.Definitions;
+using Keen.VRage.Library.Mathematics;
+using Keen.VRage.Library.Utils;
+using Keen.VRage.Physics.Character;
+using Keen.VRage.Physics.Components;
+using SE2CombatDirector.Contracts.Profiles;
+
+/// <summary>
+/// Implements Section 3.6 + 4.1.1.84 native Keen grenade detection (<c>NativeKeenGrenadesDetected</c>),
+/// native Frag &amp; Flashbang tuning + spawning (<see cref="GrenadeSettings.EnableNativeKeenGrenadesWhenDetected"/>),
+/// Q1 auto-suppression of legacy downward-rocket grenade fallback when native grenades exist,
+/// and the player-safe tactical flashbang substitute (<see cref="GrenadeSettings.EnableNpcFlashbangSubstitute"/>).
+/// </summary>
+internal sealed class GrenadeSupport
+{
+    private const string FlashbangOverrideReason = "flashbang";
+    private static readonly Guid GrenadeWardenThrowGateWaitNodeId = new("e338603a-b8c6-457e-87a8-49512a3aeef1");
+
+    private readonly VanillaDefinitionSnapshotStore _snapshots;
+    private readonly NpcDefinitionPatcher _npcPatcher;
+    private readonly SmokeAndWeatherDirector _smokeAndWeather;
+    private readonly Func<Action, TimeSpan, bool> _tryEnqueueDelayed;
+    private readonly Dictionary<Entity, DateTime> _blindedUntilUtc = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Entity, int> _remainingGrenadesByNpc = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Entity, DateTime> _lastGrenadeThrowByNpcUtc = new(ReferenceEqualityComparer.Instance);
+    private readonly List<string> _detectedDefinitions = new();
+
+    private GrenadeSettings _settings = new();
+    private DateTime _lastAutoTriggerUtc = DateTime.MinValue;
+    private DateTime _lastExplosionTriggerUtc = DateTime.MinValue;
+    private DateTime _nextNativeThrowTypeRollUtc = DateTime.MinValue;
+    private bool _nativeThrowerCurrentlyFlashbang;
+    private bool _explosionFusePending;
+    private bool _nativeGrenadesDetected;
+    private int _activeGrenadeOverrideCount;
+    private int _grenadeGeneration;
+
+    public GrenadeSupport(
+        VanillaDefinitionSnapshotStore snapshots,
+        NpcDefinitionPatcher npcPatcher,
+        SmokeAndWeatherDirector smokeAndWeather,
+        Func<Action, TimeSpan, bool> tryEnqueueDelayed)
+    {
+        _snapshots = snapshots ?? throw new ArgumentNullException(nameof(snapshots));
+        _npcPatcher = npcPatcher ?? throw new ArgumentNullException(nameof(npcPatcher));
+        _smokeAndWeather = smokeAndWeather ?? throw new ArgumentNullException(nameof(smokeAndWeather));
+        _tryEnqueueDelayed = tryEnqueueDelayed ?? throw new ArgumentNullException(nameof(tryEnqueueDelayed));
+    }
+
+    public bool NativeKeenGrenadesDetected => _nativeGrenadesDetected;
+
+    public IReadOnlyList<string> DetectedDefinitionNames => _detectedDefinitions;
+
+    public int ActiveBlindedNpcCount => _blindedUntilUtc.Count;
+
+    public event Action<string>? GrenadeCueRaised;
+
+    public event Action<WorldTransform, bool>? SpatialGrenadeBarkRequested;
+
+    public bool RefreshDetection(DefinitionManager? dm)
+    {
+        _detectedDefinitions.Clear();
+        if (dm is null)
+        {
+            _nativeGrenadesDetected = false;
+            return false;
+        }
+
+        try
+        {
+            foreach (var def in dm.GetDefinitionsOfTypeAndDescendants<Definition>())
+            {
+                if (def is null) continue;
+                var typeName = def.GetType().Name;
+                if (typeName.Contains("Grenade", StringComparison.OrdinalIgnoreCase) ||
+                    typeName.Contains("Throwable", StringComparison.OrdinalIgnoreCase))
+                {
+                    _detectedDefinitions.Add($"{typeName}:{def.DebugName ?? def.Guid.ToString("N")}");
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        _nativeGrenadesDetected = _detectedDefinitions.Count > 0;
+        return _nativeGrenadesDetected;
+    }
+
+    public void Apply(GrenadeSettings settings, DefinitionManager? dm)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        // Enforce P0-15 NO-GO even if external JSON passed true.
+        _settings = settings with { EnableNpcFragSubstitute = false };
+        RefreshDetection(dm);
+        ApplyRocketExplosionProfileBaseline(dm, forceRestore: false);
+        ApplyNativeGrenadeDefinitions(dm, _settings, Random.Shared);
+
+        if (!_settings.EnableNpcFlashbangSubstitute)
+        {
+            var server = Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene());
+            ClearExpiredOrAll(server, clearAll: true);
+        }
+    }
+
+    public void ProcessRuntimeTick(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        Random rng)
+    {
+        ClearExpiredOrAll(serverSession, clearAll: false);
+
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            return;
+        }
+
+        // Q1: Auto-suppress legacy downward-rocket loop whenever SE2 4.1.1 native throwables are active.
+        var useNativeGrenades = _nativeGrenadesDetected && _settings.EnableNativeKeenGrenadesWhenDetected;
+        if (useNativeGrenades)
+        {
+            MaybeUpdateNativeThrowerOrdanceMix(serverSession, rng);
+        }
+        else if (_settings.EnableSimulatedGrenadeExplosions)
+        {
+            ProcessSimulatedGrenadeExplosionTick(serverSession, clientSession, player, profile, rng);
+        }
+
+        if (!_settings.EnableNpcFlashbangSubstitute)
+        {
+            return;
+        }
+
+        var cooldownSeconds = Math.Clamp(_settings.GrenadeFrequencySeconds.Resolve(rng), 6.0, 120.0);
+        if ((DateTime.UtcNow - _lastAutoTriggerUtc).TotalSeconds < cooldownSeconds)
+        {
+            return;
+        }
+
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        var perception = Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession);
+        if (identities is null) return;
+
+        var playerPos = player.PlayerPosition.Value;
+        var sumPos = Vector3D.Zero;
+        var alertedCount = 0;
+
+        foreach (var life in Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities))
+        {
+            var entity = life.Entity;
+            if (entity is null || _blindedUntilUtc.ContainsKey(entity)) continue;
+            if (!Se2WorldContextScanner.TryReadWorldTransform(entity, out var wt)) continue;
+
+            if (Se2DefinitionHelper.DistanceBetween(playerPos, wt.Position) > 45.0) continue;
+
+            var state = perception?.GetPerceptionState(entity);
+            if (state is null || state.Alertness >= AlertnessState.Suspicious || state.PrimaryThreat is not null)
+            {
+                sumPos += wt.Position;
+                alertedCount++;
+            }
+        }
+
+        if (alertedCount < 1) return;
+
+        var center = sumPos / alertedCount;
+        var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, center, player);
+        var duration = Math.Clamp(_settings.FlashbangDurationSeconds.Resolve(rng), 0.5, 15.0);
+        var radius = Math.Clamp(_settings.FlashbangRadiusMeters.Resolve(rng), 2.0, 40.0);
+
+        var affected = DetonateFlashbangAt(serverSession, clientSession, center, localUp, radius, duration);
+        BridgeDiagnosticsLogger.Info(
+            "Explosions",
+            $"Flashbang triggered near {alertedCount} alerted hostile(s); blinded={affected}, radius={radius:0.0}m, duration={duration:0.0}s.");
+    }
+
+    public int DetonateFlashbangAt(
+        Session? serverSession,
+        Session? clientSession,
+        Vector3D centerPos,
+        Vector3D localUp,
+        double radiusMeters,
+        double durationSeconds)
+    {
+        _lastAutoTriggerUtc = DateTime.UtcNow;
+
+        var orient = Se2DefinitionHelper.CreateOrientedTransform(centerPos, centerPos + localUp, localUp).Orientation;
+        _smokeAndWeather.SpawnFlashBurst(clientSession, centerPos + localUp * 0.85, orient);
+
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return 0;
+        }
+
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        var perception = Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession);
+        if (identities is null) return 0;
+
+        var clampedRadius = Math.Clamp(radiusMeters, 1.5, 50.0);
+        var clampedDuration = Math.Clamp(durationSeconds, 0.5, 20.0);
+        var expiresAt = DateTime.UtcNow.AddSeconds(clampedDuration);
+        var affected = 0;
+
+        foreach (var life in Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities))
+        {
+            var entity = life.Entity;
+            if (entity is null || !Se2WorldContextScanner.TryReadWorldTransform(entity, out var wt)) continue;
+            if (Se2DefinitionHelper.DistanceBetween(centerPos, wt.Position) > clampedRadius) continue;
+
+            _npcPatcher.SetTemporaryPerceptionOverride(
+                entity,
+                FlashbangOverrideReason,
+                maxVisionMeters: 0.1f,
+                maxHearingMeters: 0.1f,
+                serverSession);
+
+            var state = perception?.GetPerceptionState(entity);
+            if (state is not null)
+            {
+                try
+                {
+                    state.ClearTargets();
+                    state.RestoreAlertness(AlertnessState.Suspicious, 0.2f);
+                    state.IsFlinching = true;
+                    state.FlinchPosition = centerPos;
+                    state.FlinchUntil = Se2DefinitionHelper.GetPerceptionElapsedTime(perception) + Math.Min(3.5, clampedDuration);
+                }
+                catch
+                {
+                }
+            }
+
+            _blindedUntilUtc[entity] = expiresAt;
+            if (affected == 0)
+            {
+                SpatialGrenadeBarkRequested?.Invoke(wt, true);
+            }
+
+            affected++;
+        }
+
+        return affected;
+    }
+
+    public int TriggerFlashbangAction(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        if (!player.PlayerPosition.HasValue) return 0;
+
+        var playerPos = player.PlayerPosition.Value;
+        var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
+        var (fwd, _) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
+        var targetPos = playerPos + fwd * 12.0;
+
+        if (Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, targetPos, playerPos, localUp, 60.0, out var snapped))
+        {
+            targetPos = snapped;
+        }
+
+        var radius = Math.Clamp(_settings.FlashbangRadiusMeters.Resolve(rng), 3.0, 40.0);
+        var duration = Math.Clamp(_settings.FlashbangDurationSeconds.Resolve(rng), 1.0, 15.0);
+
+        if (_nativeGrenadesDetected &&
+            _settings.EnableNativeKeenGrenadesWhenDetected &&
+            serverSession is not null)
+        {
+            var spawnPos = playerPos + (localUp * 1.45) + (fwd * 1.1);
+            var delta = targetPos + (localUp * 0.6) - spawnPos;
+            var dist = Math.Max(1.0, delta.Length());
+            var dir = delta / dist;
+            var launchVec = (dir * 14.0) + (localUp * 3.8);
+            var launchVel = new Vector3((float)launchVec.X, (float)launchVec.Y, (float)launchVec.Z);
+            if (TrySpawnNativeThrownGrenade(
+                    serverSession,
+                    spawnPos,
+                    targetPos,
+                    localUp,
+                    launchVel,
+                    Se2DefinitionHelper.VanillaGuids.FlashGrenadeItemServer,
+                    TimeSpan.FromSeconds(0.55),
+                    "CD_NativeFlashbang"))
+            {
+                var nativeBlinded = ApplyFlashbangBlindFallback(serverSession, targetPos, radius, duration);
+                return Math.Max(1, nativeBlinded);
+            }
+        }
+
+        return DetonateFlashbangAt(serverSession, clientSession, targetPos, localUp, radius, duration);
+    }
+
+    public (bool Ok, string Message) TriggerGrenadeExplosionAction(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        Random rng)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            return (false, "Cannot trigger grenade throw - no active server session or player position.");
+        }
+
+        var playerPos = player.PlayerPosition.Value;
+        var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
+        var (fwd, _) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
+        var impactPos = playerPos + (fwd * 14.0);
+        if (Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, impactPos, playerPos, localUp, 60.0, out var snapped))
+        {
+            impactPos = snapped;
+        }
+
+        if (_nativeGrenadesDetected && _settings.EnableNativeKeenGrenadesWhenDetected)
+        {
+            var spawnPos = playerPos + (localUp * 1.55) + (fwd * 1.2);
+            var delta = impactPos + (localUp * 0.5) - spawnPos;
+            var dist = Math.Max(1.0, delta.Length());
+            var dir = delta / dist;
+            var launchVec = (dir * 15.0) + (localUp * 4.2);
+            var launchVel = new Vector3((float)launchVec.X, (float)launchVec.Y, (float)launchVec.Z);
+            var fuse = Math.Clamp(_settings.GrenadeFuseSeconds.Resolve(rng), 0.35, 6.0);
+            if (TrySpawnNativeThrownGrenade(
+                    serverSession,
+                    spawnPos,
+                    impactPos,
+                    localUp,
+                    launchVel,
+                    Se2DefinitionHelper.VanillaGuids.FragGrenadeItemServer,
+                    TimeSpan.FromSeconds(Math.Min(fuse, 1.35)),
+                    "CD_NativeFragGrenade"))
+            {
+                GrenadeCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.GrenadeInbound);
+                SpatialGrenadeBarkRequested?.Invoke(Se2DefinitionHelper.CreateOrientedTransform(spawnPos, impactPos, localUp), false);
+                return (true, "Spawned armed SE2 4.1.1 FragGrenadeItem_Server throw ahead of player.");
+            }
+        }
+
+        var orient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
+        _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), orient);
+
+        var fired = DetonateSimulatedGrenadeOnGameThread(
+            preferredSource: null,
+            impactPos: impactPos,
+            localUp: localUp,
+            tangentFwd: fwd,
+            clientSession: clientSession,
+            clearPendingFlag: false);
+
+        return fired
+            ? (true, "Triggered simulated downward grenade ground explosion ahead of player.")
+            : (true, "Triggered simulated grenade visual burst (no active projectile source entity in range).");
+    }
+
+    public void ClearTrackedState(Session? serverSession)
+    {
+        ClearExpiredOrAll(serverSession, clearAll: true);
+        _remainingGrenadesByNpc.Clear();
+        _lastGrenadeThrowByNpcUtc.Clear();
+        _explosionFusePending = false;
+        _activeGrenadeOverrideCount = 0;
+        _grenadeGeneration++;
+    }
+
+    public void Reset(Session? serverSession)
+    {
+        ClearExpiredOrAll(serverSession, clearAll: true);
+        _remainingGrenadesByNpc.Clear();
+        _lastGrenadeThrowByNpcUtc.Clear();
+        _settings = new GrenadeSettings();
+        _lastAutoTriggerUtc = DateTime.MinValue;
+        _lastExplosionTriggerUtc = DateTime.MinValue;
+        _nextNativeThrowTypeRollUtc = DateTime.MinValue;
+        _nativeThrowerCurrentlyFlashbang = false;
+        _explosionFusePending = false;
+        _activeGrenadeOverrideCount = 0;
+        _grenadeGeneration++;
+    }
+
+    private void ProcessSimulatedGrenadeExplosionTick(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        Random rng)
+    {
+        if (_explosionFusePending || player.PilotedGrid is not null)
+        {
+            return;
+        }
+
+        var cooldownSeconds = Math.Clamp(_settings.GrenadeFrequencySeconds.Resolve(rng), 8.0, 120.0);
+        if ((DateTime.UtcNow - _lastExplosionTriggerUtc).TotalSeconds < cooldownSeconds)
+        {
+            return;
+        }
+
+        var playerPos = player.PlayerPosition!.Value;
+        if (IsPlayerHighAirborne(serverSession, player, playerPos))
+        {
+            return;
+        }
+
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        var perception = Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession);
+        if (identities is null) return;
+
+        var maxPerNpc = Math.Clamp(_settings.MaxGrenadesPerNpc, 1, 20);
+        var nowUtc = DateTime.UtcNow;
+        Entity? thrower = null;
+        var bestDist = double.PositiveInfinity;
+        foreach (var life in Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities))
+        {
+            var entity = life.Entity;
+            if (entity is null || !Se2WorldContextScanner.TryReadWorldTransform(entity, out var wt)) continue;
+            var dist = Se2DefinitionHelper.DistanceBetween(playerPos, wt.Position);
+            if (dist < 12.0 || dist > 55.0) continue;
+
+            if (!_remainingGrenadesByNpc.TryGetValue(entity, out var remaining))
+            {
+                remaining = maxPerNpc;
+                _remainingGrenadesByNpc[entity] = remaining;
+            }
+            else if (remaining > maxPerNpc)
+            {
+                remaining = maxPerNpc;
+                _remainingGrenadesByNpc[entity] = remaining;
+            }
+
+            if (remaining <= 0) continue;
+
+            if (_lastGrenadeThrowByNpcUtc.TryGetValue(entity, out var lastNpcThrow) &&
+                (nowUtc - lastNpcThrow).TotalSeconds < cooldownSeconds)
+            {
+                continue;
+            }
+
+            var state = perception?.GetPerceptionState(entity);
+            if (state is null || state.Alertness >= AlertnessState.Alert || state.PrimaryThreat is not null)
+            {
+                if (dist < bestDist)
+                {
+                    bestDist = dist;
+                    thrower = entity;
+                }
+            }
+        }
+
+        if (thrower is null)
+        {
+            return;
+        }
+
+        var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
+        var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
+        var scatter = Math.Clamp(_settings.SimulatedExplosionScatterMeters.Resolve(rng), 1.5, 40.0);
+        var angle = rng.NextDouble() * (2.0 * Math.PI);
+        var candidatePos = playerPos + (fwd * (Math.Cos(angle) * scatter)) + (right * (Math.Sin(angle) * scatter));
+
+        var impactPos = Se2DefinitionHelper.TrySnapToPlanetSurface(
+            serverSession,
+            candidatePos,
+            playerPos,
+            localUp,
+            maxVerticalDeltaMeters: 40.0,
+            out var snapped)
+            ? snapped
+            : candidatePos;
+
+        var structuralAttackEnabled = profile.Npc.TargetPriorities.AttackPlayerBuildings ||
+                                      profile.Npc.TargetPriorities.AttackPlayerVehicles;
+        if (_settings.ProtectPlayerGridsFromSimulatedGrenades && !structuralAttackEnabled)
+        {
+            var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+            var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
+            var grids = Se2WorldContextScanner.CollectWorldGridCandidates(coreScene, serverSession, impactPos, ownership, player.LocalOwnerId);
+            foreach (var g in grids)
+            {
+                if (g.IsOwnedByLocalPlayer && (g.DistanceMeters ?? double.PositiveInfinity) <= 15.0)
+                {
+                    return;
+                }
+            }
+        }
+
+        var orient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
+        _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), orient);
+
+        var fuseSeconds = Math.Clamp(_settings.GrenadeFuseSeconds.Resolve(rng), 0.5, 8.0);
+        _explosionFusePending = true;
+        _lastExplosionTriggerUtc = nowUtc;
+        _lastGrenadeThrowByNpcUtc[thrower] = nowUtc;
+        var updatedRemaining = Math.Max(0, _remainingGrenadesByNpc.GetValueOrDefault(thrower, maxPerNpc) - 1);
+        _remainingGrenadesByNpc[thrower] = updatedRemaining;
+
+        var grenadeRadius = Math.Clamp(_settings.SimulatedGrenadeExplosionRadiusMeters, 0.5, 4.0);
+        var disableVoxel = _settings.DisableVoxelCraterDamage || _settings.DisableGrenadeVoxelDamage;
+        var maxHardness = disableVoxel ? 0 : Math.Clamp(_settings.GrenadeMaxVoxelHardness, 0, 10);
+        BridgeDiagnosticsLogger.Info(
+            "Explosions",
+            $"SimulatedGrenade queued by npc={thrower.DebugName ?? Se2WorldContextScanner.TryReadEntityPackedId(thrower, thrower)} (remaining={updatedRemaining}/{maxPerNpc}, dist={bestDist:0.0}m, radius={grenadeRadius:0.00}m, disableVoxel={disableVoxel}, maxHardness={maxHardness}).");
+        GrenadeCueRaised?.Invoke("GrenadeInbound");
+        if (Se2WorldContextScanner.TryReadWorldTransform(thrower, out var throwerWt))
+        {
+            SpatialGrenadeBarkRequested?.Invoke(throwerWt, false);
+        }
+
+        var capturedThrower = thrower;
+        var capturedImpact = impactPos;
+        var capturedUp = localUp;
+        var capturedFwd = fwd;
+        var capturedClient = clientSession;
+
+        if (!_tryEnqueueDelayed(
+                () => DetonateSimulatedGrenadeOnGameThread(capturedThrower, capturedImpact, capturedUp, capturedFwd, capturedClient, clearPendingFlag: true),
+                TimeSpan.FromSeconds(fuseSeconds)))
+        {
+            _explosionFusePending = false;
+        }
+    }
+
+    private bool DetonateSimulatedGrenadeOnGameThread(
+        Entity? preferredSource,
+        Vector3D impactPos,
+        Vector3D localUp,
+        Vector3D tangentFwd,
+        Session? clientSession,
+        bool clearPendingFlag)
+    {
+        try
+        {
+            var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene());
+            var dm = Singleton<DefinitionManager>.Instance;
+            if (serverSession is null || serverSession.IsUnloading || dm is null)
+            {
+                return false;
+            }
+
+            var projectileSystem = Se2WorldContextScanner.TryFindComponent<ProjectileSystemSessionComponent>(serverSession);
+            var rocketProj = Se2DefinitionHelper.TryGetDef<ProjectileDefinition>(dm, Se2DefinitionHelper.VanillaGuids.ProjectileRocketLauncher);
+            if (projectileSystem is null || rocketProj is null)
+            {
+                return false;
+            }
+
+            var sourceEntity = ResolveProjectileSourceEntity(serverSession, preferredSource, impactPos);
+            if (sourceEntity is null || !Se2WorldContextScanner.TryReadWorldTransform(sourceEntity, out var sourceWt))
+            {
+                var fallbackOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + tangentFwd, localUp).Orientation;
+                _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, impactPos, fallbackOrient, durationSeconds: 6.0, smokeScale: 1.5f);
+                return false;
+            }
+
+            // Aim straight downward (-localUp) from 2.2 m above the surface impact point using tangentFwd as orthogonal up.
+            var shotOrigin = impactPos + (localUp * 2.2);
+            var shotWorld = Se2DefinitionHelper.CreateOrientedTransform(shotOrigin, impactPos, tangentFwd);
+
+            var invSrcOrient = Quaternion.Conjugate(sourceWt.Orientation);
+            var relPosD = Se2WorldContextScanner.RotateVectorByQuaternion(shotWorld.Position - sourceWt.Position, invSrcOrient);
+            var relOrient = Quaternion.Normalize(Quaternion.Concatenate(shotWorld.Orientation, invSrcOrient));
+            var relTransform = new RelativeTransform
+            {
+                Position = new Vector3((float)relPosD.X, (float)relPosD.Y, (float)relPosD.Z),
+                Orientation = relOrient
+            };
+
+            var scheduledRestore = false;
+            ApplyTemporaryGrenadeExplosionOverride(dm);
+            _activeGrenadeOverrideCount++;
+            var capturedGen = _grenadeGeneration;
+
+            try
+            {
+                BridgeDiagnosticsLogger.Info(
+                    "Explosions",
+                    $"SimulatedGrenade detonated via source={sourceEntity.DebugName ?? Se2WorldContextScanner.TryReadEntityPackedId(sourceEntity, sourceEntity)} at ({impactPos.X:0.0},{impactPos.Y:0.0},{impactPos.Z:0.0}).");
+
+                projectileSystem.ShootProjectile(
+                    rocketProj,
+                    relTransform,
+                    sourceEntity,
+                    sourceEntity,
+                    sourceEntity.DEntity,
+                    null,
+                    null);
+
+                scheduledRestore = _tryEnqueueDelayed(() =>
+                {
+                    if (capturedGen != _grenadeGeneration) return;
+                    _activeGrenadeOverrideCount = Math.Max(0, _activeGrenadeOverrideCount - 1);
+                    if (_activeGrenadeOverrideCount == 0)
+                    {
+                        ApplyRocketExplosionProfileBaseline(Singleton<DefinitionManager>.Instance, forceRestore: true);
+                    }
+                }, TimeSpan.FromMilliseconds(250));
+                return true;
+            }
+            finally
+            {
+                if (!scheduledRestore && capturedGen == _grenadeGeneration)
+                {
+                    _activeGrenadeOverrideCount = Math.Max(0, _activeGrenadeOverrideCount - 1);
+                    if (_activeGrenadeOverrideCount == 0)
+                    {
+                        ApplyRocketExplosionProfileBaseline(Singleton<DefinitionManager>.Instance, forceRestore: true);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("GrenadeSupport", "Simulated downward grenade explosion failed.", ex);
+            return false;
+        }
+        finally
+        {
+            if (clearPendingFlag)
+            {
+                _explosionFusePending = false;
+            }
+        }
+    }
+
+    private static Entity? ResolveProjectileSourceEntity(Session serverSession, Entity? preferredSource, Vector3D impactPos)
+    {
+        if (Se2DefinitionHelper.IsEntityActive(preferredSource))
+        {
+            return preferredSource;
+        }
+
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        if (identities is not null)
+        {
+            Entity? nearest = null;
+            var bestDist = double.PositiveInfinity;
+            foreach (var life in Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities))
+            {
+                if (life.Entity is not { } e || !Se2WorldContextScanner.TryReadWorldTransform(e, out var wt)) continue;
+                var d = Se2DefinitionHelper.DistanceBetween(impactPos, wt.Position);
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    nearest = e;
+                }
+            }
+
+            if (nearest is not null)
+            {
+                return nearest;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsPlayerHighAirborne(
+        Session serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Vector3D playerPos)
+    {
+        var serverPlayerChar = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, playerPos);
+        if (serverPlayerChar is null) return false;
+
+        var charPhys = Se2DefinitionHelper.FindComponentOnEntity<CharacterPhysicsComponent>(serverPlayerChar);
+        if (charPhys is null || !charPhys.Data.TryGet<CharacterPhysicsState>(out var physState))
+        {
+            return false;
+        }
+
+        if (physState.Supported && physState.State != CharacterState.Floating)
+        {
+            return false;
+        }
+
+        var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
+        if (Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, playerPos, playerPos, localUp, 150.0, out var groundPos))
+        {
+            var agl = Vector3D.Dot(playerPos - groundPos, localUp);
+            return agl > 8.0;
+        }
+
+        return physState.State == CharacterState.Floating;
+    }
+
+    private void ApplyRocketExplosionProfileBaseline(DefinitionManager? dm, bool forceRestore)
+    {
+        if (dm is null) return;
+
+        if (_nativeGrenadesDetected &&
+            Se2DefinitionHelper.TryGetDef<ExplosionDefinition>(dm, Se2DefinitionHelper.VanillaGuids.JetpackExplosion) is { } jetpackExp)
+        {
+            var jetHardness = _settings.DisableJetpackExplosionVoxelDamage
+                ? 0
+                : (_settings.DisableVoxelCraterDamage ? 0 : Math.Clamp(_settings.MaxRocketVoxelHardness, 0, 10));
+            if (forceRestore || jetHardness != 10)
+            {
+                _snapshots.SnapshotAndSet(jetpackExp, nameof(ExplosionDefinition.MaximumVoxelHardnessAffected), jetHardness);
+            }
+        }
+
+        var scale = Math.Clamp(_settings.ExplosionRadiusScale, 0.10, 1.50);
+        var disableVoxel = _settings.DisableVoxelCraterDamage;
+        var maxHardness = disableVoxel ? 0 : Math.Clamp(_settings.MaxRocketVoxelHardness, 0, 10);
+        var needsMutation = forceRestore || Math.Abs(scale - 1.0) > 0.005 || disableVoxel || maxHardness != 10;
+        if (!needsMutation) return;
+
+        ApplyRocketAndExplosionValues(dm, overrideRadiusMeters: null, radiusScale: scale, maxVoxelHardness: maxHardness, damageMultiplier: 1.0f);
+    }
+
+    private void ApplyNativeGrenadeDefinitions(DefinitionManager? dm, GrenadeSettings settings, Random rng)
+    {
+        if (dm is null || !_nativeGrenadesDetected)
+        {
+            return;
+        }
+
+        var fuseSec = Math.Clamp(settings.GrenadeFuseSeconds.Resolve(rng), 0.25, 12.0);
+        var freqSec = Math.Clamp(settings.GrenadeFrequencySeconds.Resolve(rng), 2.0, 120.0);
+        var damageMult = (float)Math.Clamp(settings.GrenadeDamageMultiplier.Resolve(rng), 0.05, 5.0);
+        var radiusScale = Math.Clamp(settings.SimulatedGrenadeExplosionRadiusMeters, 0.5, 4.0) / 1.5;
+        var disableVoxel = settings.DisableVoxelCraterDamage || settings.DisableGrenadeVoxelDamage;
+        var maxHardness = disableVoxel ? 0 : Math.Clamp(settings.GrenadeMaxVoxelHardness, 0, 10);
+
+        if (Se2DefinitionHelper.TryGetDef<ThrowableFuseDefinition>(dm, Se2DefinitionHelper.VanillaGuids.FragGrenadeFuseDef) is { } fragFuse)
+        {
+            _snapshots.SnapshotAndSet(fragFuse, nameof(ThrowableFuseDefinition.Fuse), TimeSpan.FromSeconds(fuseSec));
+        }
+
+        if (Se2DefinitionHelper.TryGetDef<ThrowableFuseDefinition>(dm, Se2DefinitionHelper.VanillaGuids.FlashGrenadeFuseDef) is { } flashFuse)
+        {
+            var flashSec = Math.Clamp(fuseSec * (2.0 / 3.0), 0.25, 8.0);
+            _snapshots.SnapshotAndSet(flashFuse, nameof(ThrowableFuseDefinition.Fuse), TimeSpan.FromSeconds(flashSec));
+        }
+
+        if (Se2DefinitionHelper.TryGetDef<ThrowableToolDefinition>(dm, Se2DefinitionHelper.VanillaGuids.FragGrenadeToolDef) is { } fragTool)
+        {
+            var cdSec = Math.Clamp(freqSec * 0.45, 0.5, 8.0);
+            _snapshots.SnapshotAndSet(fragTool, nameof(ThrowableToolDefinition.ThrowCooldown), TimeSpan.FromSeconds(cdSec));
+        }
+
+        if (Se2DefinitionHelper.TryGetDef<ExplosionDefinition>(dm, Se2DefinitionHelper.VanillaGuids.FragGrenadeExplosionDef) is { } fragExp)
+        {
+            var origRad = _snapshots.GetOriginalOrCurrent<float>(fragExp, nameof(ExplosionDefinition.ExplosionRadius));
+            var origBlast = _snapshots.GetOriginalOrCurrent<float>(fragExp, nameof(ExplosionDefinition.BlastWaveCoefficient));
+            var origDmg = _snapshots.GetOriginalOrCurrent<DictionaryReader<DamageTypeDefinition, float>>(fragExp, nameof(ExplosionDefinition.DamageTypeToDamage));
+
+            _snapshots.SnapshotAndSet(fragExp, nameof(ExplosionDefinition.ExplosionRadius), Math.Max(0.5f, origRad * (float)radiusScale));
+            _snapshots.SnapshotAndSet(fragExp, nameof(ExplosionDefinition.BlastWaveCoefficient), Math.Max(0.1f, origBlast * (float)radiusScale));
+            _snapshots.SnapshotAndSet(fragExp, nameof(ExplosionDefinition.MaximumVoxelHardnessAffected), maxHardness);
+
+            if (Math.Abs(damageMult - 1.0f) > 0.005f)
+            {
+                var scaled = new Dictionary<DamageTypeDefinition, float>();
+                foreach (var kv in origDmg) scaled[kv.Key] = kv.Value * damageMult;
+                _snapshots.SnapshotAndSet(fragExp, nameof(ExplosionDefinition.DamageTypeToDamage), new DictionaryReader<DamageTypeDefinition, float>(scaled));
+            }
+            else
+            {
+                _snapshots.SnapshotAndSet(fragExp, nameof(ExplosionDefinition.DamageTypeToDamage), origDmg);
+            }
+        }
+
+        if (Se2DefinitionHelper.TryGetDef<ThrowableShrapnelDefinition>(dm, Se2DefinitionHelper.VanillaGuids.FragGrenadeShrapnelDef) is { } shrapnel)
+        {
+            var origCount = _snapshots.GetOriginalOrCurrent<int>(shrapnel, nameof(ThrowableShrapnelDefinition.FragmentCount));
+            var targetCount = Math.Clamp((int)Math.Round(origCount * Math.Clamp(damageMult, 0.25f, 2.5f)), 8, 96);
+            _snapshots.SnapshotAndSet(shrapnel, nameof(ThrowableShrapnelDefinition.FragmentCount), targetCount);
+        }
+
+        if (Se2DefinitionHelper.TryGetDef<ThrowableFlashDefinition>(dm, Se2DefinitionHelper.VanillaGuids.FlashGrenadeFlashDef) is { } flashDef)
+        {
+            var flashRadScale = (float)Math.Clamp(settings.FlashbangRadiusMeters.Resolve(rng) / 8.0, 0.35, 4.0);
+            var flashDurScale = Math.Clamp(settings.FlashbangDurationSeconds.Resolve(rng) / 3.0, 0.25, 4.0);
+
+            var origBlindFull = _snapshots.GetOriginalOrCurrent<float>(flashDef, nameof(ThrowableFlashDefinition.BlindFullRange));
+            var origBlindMax = _snapshots.GetOriginalOrCurrent<float>(flashDef, nameof(ThrowableFlashDefinition.BlindMaxRange));
+            var origDeafFull = _snapshots.GetOriginalOrCurrent<float>(flashDef, nameof(ThrowableFlashDefinition.DeafFullRange));
+            var origDeafMax = _snapshots.GetOriginalOrCurrent<float>(flashDef, nameof(ThrowableFlashDefinition.DeafMaxRange));
+            var origHold = _snapshots.GetOriginalOrCurrent<TimeSpan>(flashDef, nameof(ThrowableFlashDefinition.BlindHold));
+            var origFade = _snapshots.GetOriginalOrCurrent<TimeSpan>(flashDef, nameof(ThrowableFlashDefinition.BlindFade));
+
+            _snapshots.SnapshotAndSet(flashDef, nameof(ThrowableFlashDefinition.BlindFullRange), Math.Clamp(origBlindFull * flashRadScale, 2f, 45f));
+            _snapshots.SnapshotAndSet(flashDef, nameof(ThrowableFlashDefinition.BlindMaxRange), Math.Clamp(origBlindMax * flashRadScale, 6f, 80f));
+            _snapshots.SnapshotAndSet(flashDef, nameof(ThrowableFlashDefinition.DeafFullRange), Math.Clamp(origDeafFull * flashRadScale, 2f, 50f));
+            _snapshots.SnapshotAndSet(flashDef, nameof(ThrowableFlashDefinition.DeafMaxRange), Math.Clamp(origDeafMax * flashRadScale, 8f, 90f));
+            _snapshots.SnapshotAndSet(flashDef, nameof(ThrowableFlashDefinition.BlindHold), TimeSpan.FromSeconds(Math.Clamp(origHold.TotalSeconds * flashDurScale, 0.4, 15.0)));
+            _snapshots.SnapshotAndSet(flashDef, nameof(ThrowableFlashDefinition.BlindFade), TimeSpan.FromSeconds(Math.Clamp(origFade.TotalSeconds * flashDurScale, 0.5, 18.0)));
+        }
+
+        if (Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.GrenadeThrowWardenSubtreeBt) is { } wardenBt &&
+            wardenBt.Root is not null)
+        {
+            var effectiveGateSec = settings.EnableNpcGrenades ? (float)freqSec : 3600f;
+            WalkBehaviorTreeNodes(wardenBt.Root, cur =>
+            {
+                if (cur is WaitNodeObjectBuilder waitNode &&
+                    (waitNode.Id == GrenadeWardenThrowGateWaitNodeId ||
+                     Math.Abs(_snapshots.GetOriginalOrCurrent<float>(waitNode, nameof(WaitNodeObjectBuilder.Duration)) - 25f) < 0.25f))
+                {
+                    _snapshots.SnapshotAndSet(waitNode, nameof(WaitNodeObjectBuilder.Duration), effectiveGateSec);
+                }
+            });
+        }
+
+        SetThrowAtTargetOrdnance(dm, useFlashbang: settings.EnableNpcGrenades && settings.EnableNpcNativeFlashbangs && settings.NpcNativeFlashbangSharePercent >= 99.0);
+        _nativeThrowerCurrentlyFlashbang = settings.EnableNpcGrenades && settings.EnableNpcNativeFlashbangs && settings.NpcNativeFlashbangSharePercent >= 99.0;
+    }
+
+    private void MaybeUpdateNativeThrowerOrdanceMix(Session serverSession, Random rng)
+    {
+        if (!_settings.EnableNpcGrenades || !_settings.EnableNpcNativeFlashbangs)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        if (now < _nextNativeThrowTypeRollUtc) return;
+        _nextNativeThrowTypeRollUtc = now.AddSeconds(12.0);
+
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (dm is null) return;
+
+        var rollFlash = (rng.NextDouble() * 100.0) < Math.Clamp(_settings.NpcNativeFlashbangSharePercent, 0.0, 100.0);
+        if (rollFlash == _nativeThrowerCurrentlyFlashbang) return;
+
+        _nativeThrowerCurrentlyFlashbang = rollFlash;
+        if (SetThrowAtTargetOrdnance(dm, rollFlash) &&
+            Keen.VRage.Core.EngineComponents.EngineComponent.TryGet<Keen.VRage.Core.EngineComponents.DefinitionHotReloadManagerComponent>() is not null)
+        {
+            Se2WorldContextScanner.TryFindComponent<BehaviorTreeSessionComponent>(serverSession)?.ReloadTrees();
+        }
+    }
+
+    private bool SetThrowAtTargetOrdnance(DefinitionManager dm, bool useFlashbang)
+    {
+        var throwBt = Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.GrenadeThrowSubtreeBt);
+        var fragServer = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, Se2DefinitionHelper.VanillaGuids.FragGrenadeServer);
+        var flashServer = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, Se2DefinitionHelper.VanillaGuids.FlashGrenadeServer);
+        var desired = useFlashbang ? (flashServer ?? fragServer) : fragServer;
+        if (throwBt?.Root is null || desired is null) return false;
+
+        var changed = false;
+        WalkBehaviorTreeNodes(throwBt.Root, cur =>
+        {
+            if (cur is ThrowAtTargetNodeObjectBuilder throwNode && !ReferenceEquals(throwNode.Throwable, desired))
+            {
+                _snapshots.SnapshotAndSet(throwNode, nameof(ThrowAtTargetNodeObjectBuilder.Throwable), desired);
+                changed = true;
+            }
+        });
+
+        return changed;
+    }
+
+    private static void WalkBehaviorTreeNodes(BehaviorTreeNodeObjectBuilder? root, Action<BehaviorTreeNodeObjectBuilder> visit)
+    {
+        if (root is null) return;
+        var stack = new Stack<BehaviorTreeNodeObjectBuilder>();
+        stack.Push(root);
+        var visited = new HashSet<BehaviorTreeNodeObjectBuilder>(ReferenceEqualityComparer.Instance);
+        while (stack.Count > 0)
+        {
+            var cur = stack.Pop();
+            if (!visited.Add(cur)) continue;
+            visit(cur);
+
+            if (cur is BehaviorTreeBranchNodeObjectBuilder branch && branch.Children is not null)
+            {
+                for (var i = branch.Children.Count - 1; i >= 0; i--)
+                {
+                    if (branch.Children[i] is { } child)
+                    {
+                        stack.Push(child);
+                    }
+                }
+            }
+        }
+    }
+
+    private bool TrySpawnNativeThrownGrenade(
+        Session serverSession,
+        Vector3D spawnPos,
+        Vector3D targetPos,
+        Vector3D localUp,
+        Vector3 launchVelocity,
+        Guid itemPrefabGuid,
+        TimeSpan desiredDelay,
+        string debugName)
+    {
+        try
+        {
+            var dm = Singleton<DefinitionManager>.Instance;
+            var spawner = Se2WorldContextScanner.TryFindComponent<SimpleEntitySpawnerSessionComponent>(serverSession);
+            var prefabDef = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, itemPrefabGuid);
+            if (dm is null || spawner is null || prefabDef is null)
+            {
+                return false;
+            }
+
+            var ob = prefabDef.Get().DeepClone();
+            var wt = Se2DefinitionHelper.CreateOrientedTransform(spawnPos, targetPos, localUp);
+            var gameTime = Se2WorldContextScanner.TryFindComponent<GameTimeSessionComponent>(serverSession);
+            var serverTimer = Se2WorldContextScanner.TryFindComponent<TimerSessionComponent>(serverSession);
+
+            var fuseDefGuid = itemPrefabGuid == Se2DefinitionHelper.VanillaGuids.FlashGrenadeItemServer
+                ? Se2DefinitionHelper.VanillaGuids.FlashGrenadeFuseDef
+                : Se2DefinitionHelper.VanillaGuids.FragGrenadeFuseDef;
+            var actualDefFuse = Se2DefinitionHelper.TryGetDef<ThrowableFuseDefinition>(dm, fuseDefGuid)?.Fuse
+                ?? TimeSpan.FromSeconds(3.0);
+            var clampedDelay = desiredDelay <= actualDefFuse ? desiredDelay : actualDefFuse;
+
+            void SpawnOnServerThread()
+            {
+                try
+                {
+                    if (serverSession.IsUnloading) return;
+
+                    var nowGame = gameTime?.CurrentGameTime ?? DateTime.UtcNow;
+                    var releaseTime = nowGame - (actualDefFuse - clampedDelay);
+
+                    foreach (var obj in ob.ObjectBuilders.Values)
+                    {
+                        if (obj is IHasWorldTransform wtOb)
+                        {
+                            wtOb.WorldTransform = wt;
+                        }
+                        else if (obj is RigidBodyComponentObjectBuilder rbOb)
+                        {
+                            rbOb.LinearVelocity = launchVelocity;
+                            rbOb.AngularVelocity = new Vector3(2.4f, 4.2f, 1.9f);
+                        }
+                        else if (obj is ThrowableFuseComponentObjectBuilder fuseOb)
+                        {
+                            fuseOb.ReleaseTime = releaseTime;
+                        }
+                    }
+
+                    ob.DebugName = debugName;
+
+                    // Spawn strictly on the server simulation thread so ThrowableFuseComponent.OnAddedToScene()
+                    // owns PickupBlocked and its internal TimerSessionComponent fuse timer without cross-thread races.
+                    var entity = spawner.SpawnEntity(ob, default);
+                    if (entity is not null &&
+                        Se2DefinitionHelper.FindComponentOnEntity<FloatingObjectComponent>(entity) is { } fl)
+                    {
+                        fl.PickupBlocked = true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    BridgeDiagnosticsLogger.Warn("GrenadeSupport", "Failed to spawn native SE2 4.1.1 throwable on server thread.", ex);
+                }
+            }
+
+            if (serverTimer is not null)
+            {
+                serverTimer.InvokeOnce(TimeSpan.Zero, SpawnOnServerThread, Keen.VRage.Core.Game.GameSystems.GameTimes.TimeSource.GameTime);
+                return true;
+            }
+
+            SpawnOnServerThread();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("GrenadeSupport", "Failed to spawn native SE2 4.1.1 throwable.", ex);
+            return false;
+        }
+    }
+
+    private int ApplyFlashbangBlindFallback(Session serverSession, Vector3D explosionPos, double radiusMeters, double durationSeconds)
+    {
+        var perception = Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession);
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        if (perception is null || identities is null) return 0;
+
+        var blinded = 0;
+        var blindUntil = DateTime.UtcNow.AddSeconds(Math.Clamp(durationSeconds, 0.5, 15.0));
+        foreach (var life in Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities))
+        {
+            var e = life.Entity;
+            if (e is null || !Se2WorldContextScanner.TryReadWorldTransform(e, out var wt)) continue;
+            if (Se2DefinitionHelper.DistanceBetween(wt.Position, explosionPos) > radiusMeters) continue;
+
+            _blindedUntilUtc[e] = blindUntil;
+            _npcPatcher.SetTemporaryPerceptionOverride(e, FlashbangOverrideReason, 2.0f, 8.0f, serverSession);
+            if (blinded == 0)
+            {
+                SpatialGrenadeBarkRequested?.Invoke(wt, true);
+            }
+
+            blinded++;
+        }
+
+        return blinded;
+    }
+
+    private void ApplyTemporaryGrenadeExplosionOverride(DefinitionManager dm)
+    {
+        var grenadeRadius = Math.Clamp(_settings.SimulatedGrenadeExplosionRadiusMeters, 0.5, 4.0);
+        var radiusScale = grenadeRadius / 3.0;
+        var disableVoxel = _settings.DisableVoxelCraterDamage || _settings.DisableGrenadeVoxelDamage;
+        var maxHardness = disableVoxel ? 0 : Math.Clamp(_settings.GrenadeMaxVoxelHardness, 0, 10);
+        var damageMult = (float)Math.Clamp(_settings.GrenadeDamageMultiplier.Resolve(Random.Shared), 0.0, 4.0);
+
+        ApplyRocketAndExplosionValues(dm, overrideRadiusMeters: (float)grenadeRadius, radiusScale: radiusScale, maxVoxelHardness: maxHardness, damageMultiplier: damageMult);
+    }
+
+    private void ApplyRocketAndExplosionValues(
+        DefinitionManager dm,
+        float? overrideRadiusMeters,
+        double radiusScale,
+        int maxVoxelHardness,
+        float damageMultiplier)
+    {
+        var expDef = Se2DefinitionHelper.TryGetDef<ExplosionDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RocketExplosion);
+        if (expDef is not null)
+        {
+            var origRadius = _snapshots.GetOriginalOrCurrent<float>(expDef, nameof(ExplosionDefinition.ExplosionRadius));
+            var origBlast = _snapshots.GetOriginalOrCurrent<float>(expDef, nameof(ExplosionDefinition.BlastWaveCoefficient));
+            var origDamage = _snapshots.GetOriginalOrCurrent<DictionaryReader<DamageTypeDefinition, float>>(expDef, nameof(ExplosionDefinition.DamageTypeToDamage));
+
+            var targetRadius = overrideRadiusMeters ?? Math.Max(0.25f, origRadius * (float)radiusScale);
+            _snapshots.SnapshotAndSet(expDef, nameof(ExplosionDefinition.ExplosionRadius), targetRadius);
+            _snapshots.SnapshotAndSet(expDef, nameof(ExplosionDefinition.BlastWaveCoefficient), Math.Max(0.1f, origBlast * (float)radiusScale));
+            _snapshots.SnapshotAndSet(expDef, nameof(ExplosionDefinition.MaximumVoxelHardnessAffected), maxVoxelHardness);
+
+            if (Math.Abs(damageMultiplier - 1f) > 0.005f)
+            {
+                var scaledDamage = new Dictionary<DamageTypeDefinition, float>();
+                foreach (var kvp in origDamage)
+                {
+                    scaledDamage[kvp.Key] = kvp.Value * damageMultiplier;
+                }
+
+                _snapshots.SnapshotAndSet(
+                    expDef,
+                    nameof(ExplosionDefinition.DamageTypeToDamage),
+                    new DictionaryReader<DamageTypeDefinition, float>(scaledDamage));
+            }
+            else
+            {
+                _snapshots.SnapshotAndSet(expDef, nameof(ExplosionDefinition.DamageTypeToDamage), origDamage);
+            }
+        }
+
+        var rocketProj = Se2DefinitionHelper.TryGetDef<ProjectileDefinition>(dm, Se2DefinitionHelper.VanillaGuids.ProjectileRocketLauncher);
+        if (rocketProj is not null)
+        {
+            var origArea = _snapshots.GetOriginalOrCurrent<float>(rocketProj, nameof(ProjectileDefinition.AreaEffectsRadius));
+            var origDeform = _snapshots.GetOriginalOrCurrent<float>(rocketProj, nameof(ProjectileDefinition.DeformationCoefficient));
+
+            _snapshots.SnapshotAndSet(rocketProj, nameof(ProjectileDefinition.AreaEffectsRadius), Math.Max(0.25f, origArea * (float)radiusScale));
+            _snapshots.SnapshotAndSet(rocketProj, nameof(ProjectileDefinition.DeformationCoefficient), Math.Max(1f, origDeform * (float)radiusScale));
+            _snapshots.SnapshotAndSet(rocketProj, nameof(ProjectileDefinition.MaximumVoxelHardnessAffected), Math.Min(8, maxVoxelHardness));
+        }
+    }
+
+    private void PruneInactiveNpcGrenadeState(bool clearAll)
+    {
+        if (clearAll)
+        {
+            _remainingGrenadesByNpc.Clear();
+            _lastGrenadeThrowByNpcUtc.Clear();
+            return;
+        }
+
+        if (_remainingGrenadesByNpc.Count > 0)
+        {
+            var stale = new List<Entity>();
+            foreach (var entity in _remainingGrenadesByNpc.Keys)
+            {
+                if (!Se2DefinitionHelper.IsEntityActive(entity))
+                {
+                    stale.Add(entity);
+                }
+            }
+
+            foreach (var entity in stale)
+            {
+                _remainingGrenadesByNpc.Remove(entity);
+                _lastGrenadeThrowByNpcUtc.Remove(entity);
+            }
+        }
+    }
+
+    private void ClearExpiredOrAll(Session? serverSession, bool clearAll)
+    {
+        PruneInactiveNpcGrenadeState(clearAll);
+        if (_blindedUntilUtc.Count == 0) return;
+
+        var now = DateTime.UtcNow;
+        var perception = serverSession is not null
+            ? Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession)
+            : null;
+        var toRemove = new List<Entity>();
+
+        foreach (var (entity, expiresAt) in _blindedUntilUtc)
+        {
+            if (clearAll || !Se2DefinitionHelper.IsEntityActive(entity) || now >= expiresAt)
+            {
+                toRemove.Add(entity);
+            }
+        }
+
+        foreach (var entity in toRemove)
+        {
+            _blindedUntilUtc.Remove(entity);
+
+            if (Se2DefinitionHelper.IsEntityActive(entity))
+            {
+                _npcPatcher.ClearTemporaryPerceptionOverride(entity, FlashbangOverrideReason, serverSession);
+                var state = perception?.GetPerceptionState(entity);
+                if (state is not null && state.IsFlinching)
+                {
+                    try
+                    {
+                        state.IsFlinching = false;
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+    }
+}

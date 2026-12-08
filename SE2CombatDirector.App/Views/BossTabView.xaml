@@ -1,0 +1,75 @@
+<UserControl x:Class="SE2CombatDirector.App.Views.BossTabView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SE2CombatDirector.App.Controls">
+    <controls:ResponsiveTwoColumnPanel>
+        <!-- Card 1: Protocol: RAMBO Loadout & Activation -->
+        <controls:SectionCardControl Title="Protocol: RAMBO Loadout &amp; Activation"
+                                     Subtitle="Armored Boatman boss with custom rocket/rifle weapon doctrine."
+                                     IconKey="IconSkullBoss">
+            <controls:SectionCardControl.HeaderRightContent>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Armed"
+                          IsChecked="{Binding Enabled, Mode=TwoWay}" />
+            </controls:SectionCardControl.HeaderRightContent>
+
+            <StackPanel>
+                <Border Style="{StaticResource DangerBannerBorderStyle}" Margin="0,2,0,12">
+                    <TextBlock Text="Spawns an armored Boatman boss with a dedicated virtual health pool (1,500–5,000+ HP), selectable rocket/rifle loadout, and optional escort guards. Regular NPC health scaling does not cap Boss HP."
+                               TextWrapping="Wrap"
+                               Foreground="{StaticResource DangerLightBrush}"
+                               FontSize="11.5" />
+                </Border>
+
+                <StackPanel>
+                    <TextBlock Text="Rambo Weapon Loadout" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,4" />
+                    <ComboBox ItemsSource="{Binding RamboWeaponModes}"
+                              SelectedValue="{Binding WeaponMode, Mode=TwoWay}"
+                              SelectedValuePath="Value"
+                              DisplayMemberPath="DisplayName"
+                              MaxWidth="320"
+                              HorizontalAlignment="Left"
+                              Margin="0,0,0,10" />
+
+                    <CheckBox Content="Use Rockets Only Against Ships &amp; Sheltered Bases (Never Jetpack/Foot)"
+                              IsChecked="{Binding RocketsOnlyAgainstShipsAndBases, Mode=TwoWay}"
+                              Margin="0,3"
+                              ToolTip="Forces Rambo onto Heavy Rifle whenever you are on foot or jetpacking, reserving rockets for piloted ships/vehicles and base fortifications." />
+
+                    <CheckBox Content="Drop Bonus Vanilla Rifle &amp; Supplies on Death"
+                              IsChecked="{Binding DropBonusWeaponAndSuppliesOnDeath, Mode=TwoWay}"
+                              Margin="0,3"
+                              ToolTip="Seeds 1× vanilla Rifle + bonus Medkits, Jetpack Fuel, Suit Batteries, and Ammo into Rambo's compatible inventories." />
+
+                    <CheckBox Content="Deploy Protocol: RAMBO in Native SE2 4.1.1 Jetpack Rig"
+                              IsChecked="{Binding EnableJetpackBoss, Mode=TwoWay}"
+                              Margin="0,3" />
+                    <CheckBox Content="Shield Boss Backpack From Instant Malfunction Detonation"
+                              IsChecked="{Binding DisableBackpackInstantMalfunction, Mode=TwoWay}"
+                              IsEnabled="{Binding EnableJetpackBoss}"
+                              Margin="0,3" />
+                    <CheckBox Content="Scale Boss Backpack Weak-Spot With Boss HP"
+                              IsChecked="{Binding ScaleBossBackpackWeakSpot, Mode=TwoWay}"
+                              IsEnabled="{Binding EnableJetpackBoss}"
+                              Margin="0,3,0,10" />
+
+                    <controls:StatRowControl DataContext="{Binding RocketCooldownSeconds}" />
+                </StackPanel>
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 2: Boss Virtual HP, Perception & Escorts -->
+        <controls:SectionCardControl Title="Boss Virtual HP, Perception &amp; Escorts"
+                                     Subtitle="Independent survivability, awareness, movement, and bodyguard count."
+                                     IconKey="IconShieldUser">
+            <StackPanel>
+                <controls:StatRowControl DataContext="{Binding BossHealth}" />
+                <controls:StatRowControl DataContext="{Binding BossSightRangeMeters}" />
+                <controls:StatRowControl DataContext="{Binding BossAccuracyMultiplier}" />
+                <controls:StatRowControl DataContext="{Binding BossSpeedMultiplier}" />
+                <controls:StatRowControl DataContext="{Binding EscortGuardCount}" />
+                <controls:StatRowControl DataContext="{Binding JetpackEscortSharePercentStat}" />
+            </StackPanel>
+        </controls:SectionCardControl>
+    </controls:ResponsiveTwoColumnPanel>
+</UserControl>

@@ -1,0 +1,934 @@
+namespace SE2CombatDirectorBridge;
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using Keen.Game2.Client.WorldObjects.Weather;
+using Keen.Game2.Simulation.GameSystems.Definitions;
+using Keen.Game2.Simulation.GameSystems.Identities;
+using Keen.Game2.Simulation.GameSystems.Weather;
+using Keen.VRage.AI.Perception;
+using Keen.VRage.Core;
+using Keen.VRage.Core.Game.Definitions;
+using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.DCS;
+using Keen.VRage.DCS.Components;
+using Keen.VRage.Game.Client.Effects.Components;
+using Keen.VRage.Library.Definitions;
+using Keen.VRage.Library.Mathematics;
+using Keen.VRage.Library.Utils;
+using Keen.VRage.Render.Contracts;
+using Keen.VRage.Render.Data;
+using SE2CombatDirector.Contracts.Profiles;
+
+/// <summary>
+/// Implements Section 3.5 tactical smoke particle clouds (with 3D segment-vs-sphere NPC sight occlusion),
+/// paratrooper arrival flares, flashbang spark visuals, and planet-biome-accurate <see cref="PlanetWeatherComponent"/>
+/// storm spawning, fog thickness scaling, and weather NPC sight reduction.
+/// </summary>
+internal sealed class SmokeAndWeatherDirector
+{
+    private static readonly FieldInfo? WeatherLatticeField =
+        typeof(PlanetWeatherServerComponent).GetField("_lattice", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? WeatherDefaultProbField =
+        typeof(PlanetWeatherServerComponent).GetField("_defaultWeatherProbability", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? WeatherBiomeProbField =
+        typeof(PlanetWeatherServerComponent).GetField("_weatherProbabilityPerBiome", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? WeatherPostProcessorField =
+        typeof(PlanetWeatherServerComponent).GetField("_weatherEventsPostProcessor", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly MethodInfo? TrySpawnWeatherMethod =
+        typeof(PlanetWeatherServerComponent).GetMethod("TrySpawnWeatherEvent", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? SpawnPointLocalPosField =
+        typeof(PlanetWeatherServerComponent).GetNestedType("WeatherSpawnPoint", BindingFlags.NonPublic)
+            ?.GetField("LocalPosition", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+
+    private readonly VanillaDefinitionSnapshotStore _snapshots;
+    private readonly NpcDefinitionPatcher _npcPatcher;
+
+    private readonly List<TrackedSmokeCloud> _activeSmokeClouds = new();
+    private readonly List<TrackedEffect> _activeAuxiliaryEffects = new();
+    private readonly HashSet<Entity> _smokeOccludedNpcs = new();
+
+    private SmokeAndWeatherSettings _settings = new();
+    private DateTime _lastNpcSmokeUtc = DateTime.MinValue;
+    private DateTime? _weatherExpiresAtUtc;
+    private WeatherDirectiveMode _activeWeatherMode = WeatherDirectiveMode.Off;
+    private bool _pendingWeatherApplyInWorld;
+
+    public SmokeAndWeatherDirector(
+        VanillaDefinitionSnapshotStore snapshots,
+        NpcDefinitionPatcher npcPatcher)
+    {
+        _snapshots = snapshots ?? throw new ArgumentNullException(nameof(snapshots));
+        _npcPatcher = npcPatcher ?? throw new ArgumentNullException(nameof(npcPatcher));
+    }
+
+    public int ActiveSmokeCount => _activeSmokeClouds.Count;
+
+    public WeatherDirectiveMode ActiveWeatherMode => _activeWeatherMode;
+
+    public void Apply(
+        SmokeAndWeatherSettings settings,
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        _settings = settings;
+
+        ApplyFogMultiplierDefinitions(settings, rng);
+
+        if (settings.WeatherMode == WeatherDirectiveMode.Off)
+        {
+            ClearWeather(serverSession);
+            _pendingWeatherApplyInWorld = false;
+            return;
+        }
+
+        if (settings.StormRollsInWithWave)
+        {
+            // WaveDirector drives storm initiation when waves arrive; clear any stale storm if mode switched.
+            _pendingWeatherApplyInWorld = false;
+            return;
+        }
+
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            _pendingWeatherApplyInWorld = true;
+            return;
+        }
+
+        if (_activeWeatherMode != settings.WeatherMode || !_weatherExpiresAtUtc.HasValue)
+        {
+            TrySpawnWeatherInternal(settings.WeatherMode, serverSession, player, rng);
+        }
+        else
+        {
+            UpdateWeatherSightScale(serverSession, rng);
+        }
+
+        _pendingWeatherApplyInWorld = false;
+    }
+
+    public void ProcessRuntimeTick(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        PruneExpiredEffects();
+
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            _pendingWeatherApplyInWorld = _settings.WeatherMode != WeatherDirectiveMode.Off && !_settings.StormRollsInWithWave;
+            return;
+        }
+
+        if (_pendingWeatherApplyInWorld && _settings.WeatherMode != WeatherDirectiveMode.Off && !_settings.StormRollsInWithWave &&
+            player.PlayerPosition.HasValue)
+        {
+            TrySpawnWeatherInternal(_settings.WeatherMode, serverSession, player, rng);
+            _pendingWeatherApplyInWorld = false;
+        }
+
+        if (_weatherExpiresAtUtc.HasValue && DateTime.UtcNow >= _weatherExpiresAtUtc.Value)
+        {
+            ClearWeather(serverSession);
+        }
+
+        if (_settings.EnableNpcSmoke && player.PlayerPosition.HasValue)
+        {
+            TryDeployNpcTacticalSmoke(serverSession, clientSession, player, rng);
+        }
+
+        UpdateSmokeSightOcclusion(serverSession, player);
+    }
+
+    public void SpawnSmokeForWaveArrival(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Vector3D targetAnchor,
+        Vector3D waveOriginSample,
+        Random rng)
+    {
+        if (!_settings.SmokeOnWaveArrival || clientSession is null) return;
+
+        var dir = waveOriginSample - targetAnchor;
+        var dist = dir.Length();
+        var smokePos = dist > 5.0
+            ? targetAnchor + (dir * (Math.Min(35.0, dist * 0.35) / dist))
+            : targetAnchor + new Vector3D(6.0, 0.0, 6.0);
+
+        var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, smokePos, player);
+        if (Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, smokePos, targetAnchor, localUp, 120.0, out var snapped))
+        {
+            smokePos = snapped;
+        }
+
+        var wt = Se2DefinitionHelper.CreateOrientedTransform(smokePos + localUp * 0.4, targetAnchor, localUp);
+        var duration = Math.Clamp(_settings.SmokeDurationSeconds.Resolve(rng), 3.0, 120.0);
+        var radius = Math.Clamp(_settings.SmokeRadiusMeters.Resolve(rng), 1.5, 40.0);
+        var scale = Math.Clamp((float)_settings.SmokeParticleScale.Resolve(rng), 0.5f, 10.0f);
+
+        SpawnSmokeCloud(clientSession, wt.Position, wt.Orientation, duration, radius, scale, "CD_WaveSmoke");
+    }
+
+    public void TriggerStormForWave(
+        Session? serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        if (!_settings.StormRollsInWithWave || serverSession is null || !player.PlayerPosition.HasValue)
+        {
+            return;
+        }
+
+        var mode = _settings.WeatherMode == WeatherDirectiveMode.Off
+            ? WeatherDirectiveMode.Rain
+            : _settings.WeatherMode;
+        TrySpawnWeatherInternal(mode, serverSession, player, rng);
+    }
+
+    public bool SpawnSmokeCloud(
+        Session? clientSession,
+        Vector3D worldPos,
+        Quaternion orientation,
+        double durationSeconds,
+        double radiusMeters,
+        float particleScale,
+        string debugTag)
+    {
+        var handle = SpawnParticleInternal(
+            clientSession,
+            Se2DefinitionHelper.VanillaGuids.SmokeMediumV3Particle,
+            worldPos,
+            orientation,
+            particleScale,
+            debugTag);
+        if (handle is null) return false;
+
+        _activeSmokeClouds.Add(new TrackedSmokeCloud(
+            handle,
+            worldPos,
+            Math.Clamp(radiusMeters, 1.0, 40.0),
+            DateTime.UtcNow.AddSeconds(Math.Clamp(durationSeconds, 1.0, 120.0))));
+        return true;
+    }
+
+    public void SpawnArrivalSmokeAndFlare(
+        Session? clientSession,
+        Vector3D groundPosition,
+        Quaternion orientation,
+        double durationSeconds = 12.0,
+        float smokeScale = 2.0f)
+    {
+        SpawnSmokeCloud(
+            clientSession,
+            groundPosition,
+            orientation,
+            durationSeconds: Math.Clamp(durationSeconds, 4.0, 30.0),
+            radiusMeters: Math.Max(4.0, _settings.SmokeRadiusMeters.RepresentativeValue),
+            particleScale: smokeScale,
+            debugTag: "CD_ParatrooperSmoke");
+
+        var flareHandle = SpawnParticleInternal(
+            clientSession,
+            Se2DefinitionHelper.VanillaGuids.FireMediumV3Particle,
+            groundPosition,
+            orientation,
+            scale: 1.1f,
+            debugTag: "CD_ParatrooperFlare");
+        if (flareHandle is not null)
+        {
+            _activeAuxiliaryEffects.Add(new TrackedEffect(flareHandle, DateTime.UtcNow.AddSeconds(7.5)));
+        }
+    }
+
+    public (ParticleEffectHandle? FireHandle, ParticleEffectHandle? SmokeHandle) SpawnSingleBurnSupplyBeacon(
+        Session? clientSession,
+        Vector3D signalPosition,
+        Quaternion orientation,
+        double burnDurationSeconds,
+        float smokeScale = 1.75f)
+    {
+        var clampedSeconds = Math.Clamp(burnDurationSeconds, 10.0, 600.0);
+        var expiresAt = DateTime.UtcNow.AddSeconds(clampedSeconds);
+
+        var fireHandle = SpawnParticleInternal(
+            clientSession,
+            Se2DefinitionHelper.VanillaGuids.FireMediumV3Particle,
+            signalPosition,
+            orientation,
+            scale: 1.1f,
+            debugTag: "CD_SupplyDropFire");
+        if (fireHandle is not null)
+        {
+            _activeAuxiliaryEffects.Add(new TrackedEffect(fireHandle, expiresAt));
+        }
+
+        var smokeHandle = SpawnParticleInternal(
+            clientSession,
+            Se2DefinitionHelper.VanillaGuids.SmokeMediumV3Particle,
+            signalPosition,
+            orientation,
+            scale: smokeScale,
+            debugTag: "CD_SupplyDropSmoke");
+        if (smokeHandle is not null)
+        {
+            _activeAuxiliaryEffects.Add(new TrackedEffect(smokeHandle, expiresAt));
+        }
+
+        return (fireHandle, smokeHandle);
+    }
+
+    public void ExtinguishSupplyBeacon(ParticleEffectHandle? fireHandle, ParticleEffectHandle? smokeHandle)
+    {
+        for (var i = _activeAuxiliaryEffects.Count - 1; i >= 0; i--)
+        {
+            var h = _activeAuxiliaryEffects[i].Handle;
+            if (ReferenceEquals(h, fireHandle) || ReferenceEquals(h, smokeHandle))
+            {
+                _activeAuxiliaryEffects.RemoveAt(i);
+            }
+        }
+
+        if (fireHandle is not null)
+        {
+            StopAndDisposeGracefully(fireHandle);
+        }
+
+        if (smokeHandle is not null)
+        {
+            StopAndDisposeGracefully(smokeHandle);
+        }
+    }
+
+    public void SpawnFlashBurst(Session? clientSession, Vector3D position, Quaternion orientation)
+    {
+        var handle = SpawnParticleInternal(
+            clientSession,
+            Se2DefinitionHelper.VanillaGuids.ConstructionSparkParticle,
+            position,
+            orientation,
+            scale: 3.0f,
+            debugTag: "CD_FlashbangBurst");
+        if (handle is not null)
+        {
+            _activeAuxiliaryEffects.Add(new TrackedEffect(handle, DateTime.UtcNow.AddSeconds(1.5)));
+        }
+    }
+
+    public int ClearWeather(Session? serverSession)
+    {
+        var server = serverSession ?? Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene());
+        var cleared = 0;
+
+        if (server is not null)
+        {
+            foreach (var weather in Se2WorldContextScanner.FindAllComponents<PlanetWeatherComponent>(server))
+            {
+                try
+                {
+                    weather.OnClearAllWeatherEvents();
+                    cleared++;
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        _weatherExpiresAtUtc = null;
+        _activeWeatherMode = WeatherDirectiveMode.Off;
+        _pendingWeatherApplyInWorld = false;
+        _npcPatcher.SetWeatherSightScale(1.0, server);
+        return cleared;
+    }
+
+    public int RemoveAllSmokeAndEffects(Session? serverSession)
+    {
+        var removed = 0;
+        foreach (var cloud in _activeSmokeClouds)
+        {
+            DisposeEffectNow(cloud.Handle);
+            removed++;
+        }
+
+        _activeSmokeClouds.Clear();
+
+        foreach (var fx in _activeAuxiliaryEffects)
+        {
+            DisposeEffectNow(fx.Handle);
+            removed++;
+        }
+
+        _activeAuxiliaryEffects.Clear();
+        _smokeOccludedNpcs.Clear();
+        _npcPatcher.ClearAllTemporaryPerceptionOverrides("smoke", serverSession);
+        return removed;
+    }
+
+    public int Reset(Session? serverSession)
+    {
+        var removed = RemoveAllSmokeAndEffects(serverSession);
+        ClearWeather(serverSession);
+        _lastNpcSmokeUtc = DateTime.MinValue;
+        return removed;
+    }
+
+    private void TryDeployNpcTacticalSmoke(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        if (clientSession is null || !player.PlayerPosition.HasValue || _activeSmokeClouds.Count >= 3)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        if ((now - _lastNpcSmokeUtc).TotalSeconds < 18.0) return;
+
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        var perception = Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession);
+        if (identities is null) return;
+
+        var playerPos = player.PlayerPosition.Value;
+        Entity? thrower = null;
+        Vector3D throwerPos = default;
+
+        foreach (var life in Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities))
+        {
+            var entity = life.Entity;
+            if (entity is null || !Se2WorldContextScanner.TryReadWorldTransform(entity, out var wt)) continue;
+            var dist = Se2DefinitionHelper.DistanceBetween(playerPos, wt.Position);
+            if (dist < 14.0 || dist > 110.0) continue;
+
+            var pState = perception?.GetPerceptionState(entity);
+            if (pState is not null && pState.Alertness >= AlertnessState.Alert)
+            {
+                thrower = entity;
+                throwerPos = wt.Position;
+                break;
+            }
+        }
+
+        if (thrower is null) return;
+
+        _lastNpcSmokeUtc = now;
+        var toPlayer = playerPos - throwerPos;
+        var d = toPlayer.Length();
+        var advance = d > 1.0 ? Math.Clamp(d * 0.35, 5.0, 14.0) / d : 0.0;
+        var candidate = throwerPos + toPlayer * advance;
+        var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, candidate, player);
+        if (Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, throwerPos, localUp, 50.0, out var snapped))
+        {
+            candidate = snapped;
+        }
+
+        var wtCloud = Se2DefinitionHelper.CreateOrientedTransform(candidate + localUp * 0.4, playerPos, localUp);
+        var duration = Math.Clamp(_settings.SmokeDurationSeconds.Resolve(rng), 3.0, 120.0);
+        var radius = Math.Clamp(_settings.SmokeRadiusMeters.Resolve(rng), 1.5, 40.0);
+        var scale = Math.Clamp((float)_settings.SmokeParticleScale.Resolve(rng), 0.5f, 10.0f);
+
+        SpawnSmokeCloud(clientSession, wtCloud.Position, wtCloud.Orientation, duration, radius, scale, "CD_NpcTacticalSmoke");
+    }
+
+    private void UpdateSmokeSightOcclusion(Session serverSession, Se2WorldContextScanner.PlayerContextInfo player)
+    {
+        if (!_settings.SmokeBlocksNpcSight || _activeSmokeClouds.Count == 0 || !player.PlayerPosition.HasValue)
+        {
+            if (_smokeOccludedNpcs.Count > 0)
+            {
+                _smokeOccludedNpcs.Clear();
+                _npcPatcher.ClearAllTemporaryPerceptionOverrides("smoke", serverSession);
+            }
+
+            return;
+        }
+
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        if (identities is null) return;
+
+        var playerUp = Se2DefinitionHelper.ResolveLocalUp(player);
+        var playerEye = player.PlayerPosition.Value + playerUp * 1.4;
+        var currentlyOccluded = new HashSet<Entity>();
+
+        foreach (var life in Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities))
+        {
+            var entity = life.Entity;
+            if (entity is null || !Se2WorldContextScanner.TryReadWorldTransform(entity, out var wt)) continue;
+
+            var npcUp = Vector3.Transform(Vector3.Up, wt.Orientation);
+            var npcEye = wt.Position + new Vector3D(npcUp.X, npcUp.Y, npcUp.Z) * 1.5;
+            if (IsSegmentBlockedByAnySmoke(npcEye, playerEye))
+            {
+                currentlyOccluded.Add(entity);
+                if (_smokeOccludedNpcs.Add(entity))
+                {
+                    _npcPatcher.SetTemporaryPerceptionOverride(entity, "smoke", maxVisionMeters: 4.0f, maxHearingMeters: null, serverSession);
+                }
+            }
+        }
+
+        foreach (var prev in _smokeOccludedNpcs)
+        {
+            if (!currentlyOccluded.Contains(prev))
+            {
+                _npcPatcher.ClearTemporaryPerceptionOverride(prev, "smoke", serverSession);
+            }
+        }
+
+        _smokeOccludedNpcs.Clear();
+        foreach (var curr in currentlyOccluded)
+        {
+            _smokeOccludedNpcs.Add(curr);
+        }
+    }
+
+    private bool IsSegmentBlockedByAnySmoke(Vector3D a, Vector3D b)
+    {
+        var ab = b - a;
+        var abLenSq = ab.LengthSquared();
+
+        foreach (var cloud in _activeSmokeClouds)
+        {
+            var rSq = cloud.RadiusMeters * cloud.RadiusMeters;
+            if (abLenSq <= 1e-6)
+            {
+                if ((a - cloud.Center).LengthSquared() <= rSq) return true;
+                continue;
+            }
+
+            var t = Math.Clamp(Vector3D.Dot(cloud.Center - a, ab) / abLenSq, 0.0, 1.0);
+            var closest = a + ab * t;
+            if ((cloud.Center - closest).LengthSquared() <= rSq)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void ApplyFogMultiplierDefinitions(SmokeAndWeatherSettings settings, Random rng)
+    {
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (dm is null) return;
+
+        var fogMult = Math.Clamp((float)settings.FogDensityMultiplier.Resolve(rng), 0.0f, 20.0f);
+        if (settings.WeatherMode == WeatherDirectiveMode.Off && Math.Abs(fogMult - 1.0f) < 0.01f)
+        {
+            return;
+        }
+
+        Guid[] modifierGuids =
+        [
+            Se2DefinitionHelper.VanillaGuids.RainWeatherModifier,
+            Se2DefinitionHelper.VanillaGuids.RainAcidWeatherModifier,
+            Se2DefinitionHelper.VanillaGuids.SnowWeatherModifier,
+            Se2DefinitionHelper.VanillaGuids.SnowStormWeatherModifier,
+            Se2DefinitionHelper.VanillaGuids.SandStormWeatherModifier
+        ];
+
+        var denseRainMod = Se2DefinitionHelper.TryGetDef<WeatherModifierRenderComponentDefinition>(
+            dm,
+            Se2DefinitionHelper.VanillaGuids.DenseRainWeatherModifier);
+
+        foreach (var modGuid in modifierGuids)
+        {
+            var mod = Se2DefinitionHelper.TryGetDef<WeatherModifierRenderComponentDefinition>(dm, modGuid);
+            if (mod is null) continue;
+
+            var origFog = _snapshots.GetOriginalOrCurrent<FogModifier?>(mod, nameof(WeatherModifierRenderComponentDefinition.FogModifier));
+            if (!origFog.HasValue) continue;
+
+            var f = origFog.Value;
+            if (modGuid == Se2DefinitionHelper.VanillaGuids.RainWeatherModifier &&
+                settings.WeatherMode == WeatherDirectiveMode.DenseRain &&
+                denseRainMod?.FogModifier is { } denseFog)
+            {
+                f.Density = Math.Max(f.Density, 0.03f);
+                f.InternalDensity = Math.Max(f.InternalDensity, denseFog.InternalDensity);
+            }
+
+            if (Math.Abs(fogMult - 1.0f) > 0.01f || settings.WeatherMode == WeatherDirectiveMode.DenseRain)
+            {
+                f.Density *= fogMult;
+                f.InternalDensity *= fogMult;
+                f.ForegroundOcclusion *= Math.Clamp(fogMult, 0.25f, 4.0f);
+                f.ForegroundOcclusionNight *= Math.Clamp(fogMult, 0.25f, 4.0f);
+                _snapshots.SnapshotAndSet(mod, nameof(WeatherModifierRenderComponentDefinition.FogModifier), (FogModifier?)f);
+            }
+        }
+    }
+
+    private bool TrySpawnWeatherInternal(
+        WeatherDirectiveMode requestedMode,
+        Session serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        var weathers = Se2WorldContextScanner.FindAllComponents<PlanetWeatherComponent>(serverSession);
+        if (weathers.Count == 0 || !player.PlayerPosition.HasValue)
+        {
+            return false;
+        }
+
+        var targetWeather = FindClosestPlanetWeather(weathers, player.PlayerPosition.Value);
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (dm is null) return false;
+
+        var resolvedMode = requestedMode == WeatherDirectiveMode.Random
+            ? PickWeatherModeForPlanet(targetWeather, rng)
+            : requestedMode;
+
+        if (resolvedMode == WeatherDirectiveMode.Off)
+        {
+            return false;
+        }
+
+        var durationMinutes = Math.Clamp(_settings.WeatherDurationMinutes.Resolve(rng), 0.25, 180.0);
+        var (prefabGuid, eventDefGuid, fallbackName) = ResolveWeatherGuids(resolvedMode);
+
+        // Patch WeatherEventDefinition duration before spawning so Keen's TimeoutComponent honors user duration.
+        if (eventDefGuid.HasValue &&
+            Se2DefinitionHelper.TryGetDef<WeatherEventDefinition>(dm, eventDefGuid.Value) is { } eventDef)
+        {
+            var durSpan = TimeSpan.FromMinutes(durationMinutes);
+            _snapshots.SnapshotAndSet(eventDef, nameof(WeatherEventDefinition.DurationMin), durSpan);
+            _snapshots.SnapshotAndSet(eventDef, nameof(WeatherEventDefinition.DurationMax), durSpan);
+        }
+
+        ApplyFogMultiplierDefinitions(_settings with { WeatherMode = resolvedMode }, rng);
+
+        // Clear previous storms before spawning the new directive so modifiers don't stack unintentionally.
+        try
+        {
+            targetWeather.OnClearAllWeatherEvents();
+        }
+        catch
+        {
+        }
+
+        targetWeather.Enabled = true;
+        var prefab = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, prefabGuid);
+        var spawned = TrySpawnExactWeatherPrefab(targetWeather, prefab, player.PlayerPosition.Value);
+
+        if (!spawned)
+        {
+            var stringId = ResolveWeatherStringId(targetWeather, prefab, fallbackName);
+            targetWeather.OnSpawnWeatherEvent(stringId, player.PlayerPosition);
+        }
+
+        _activeWeatherMode = resolvedMode;
+        _weatherExpiresAtUtc = DateTime.UtcNow.AddMinutes(durationMinutes);
+        UpdateWeatherSightScale(serverSession, rng);
+        BridgeDiagnosticsLogger.Info("SmokeAndWeather", $"Spawned weather '{resolvedMode}' for {durationMinutes:0.0} min.");
+        return true;
+    }
+
+    private void UpdateWeatherSightScale(Session serverSession, Random rng)
+    {
+        if (!_settings.WeatherReducesNpcSight || _activeWeatherMode == WeatherDirectiveMode.Off)
+        {
+            _npcPatcher.SetWeatherSightScale(1.0, serverSession);
+            return;
+        }
+
+        var baseScale = _activeWeatherMode switch
+        {
+            WeatherDirectiveMode.Rain => 0.84,
+            WeatherDirectiveMode.AcidRain => 0.78,
+            WeatherDirectiveMode.Snow => 0.84,
+            WeatherDirectiveMode.DenseRain => 0.62,
+            WeatherDirectiveMode.Snowstorm => 0.58,
+            WeatherDirectiveMode.Sandstorm => 0.55,
+            WeatherDirectiveMode.MeteorShower => 0.90,
+            _ => 1.0
+        };
+
+        var fogMult = Math.Clamp(_settings.FogDensityMultiplier.RepresentativeValue, 0.25, 4.0);
+        var adjusted = Math.Clamp(baseScale / Math.Sqrt(Math.Max(0.5, fogMult)), 0.35, 1.0);
+        _npcPatcher.SetWeatherSightScale(adjusted, serverSession);
+    }
+
+    private static bool TrySpawnExactWeatherPrefab(
+        PlanetWeatherComponent weatherComp,
+        PrefabDefinition? prefab,
+        Vector3D playerWorldPos)
+    {
+        if (prefab is null || weatherComp is not PlanetWeatherServerComponent serverComp ||
+            TrySpawnWeatherMethod is null || WeatherLatticeField is null || SpawnPointLocalPosField is null ||
+            weatherComp.Entity is null || !Se2WorldContextScanner.TryReadWorldTransform(weatherComp.Entity, out var planetWt))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (WeatherLatticeField.GetValue(serverComp) is not Array lattice || lattice.Length == 0)
+            {
+                return false;
+            }
+
+            var invQ = Quaternion.Conjugate(planetWt.Orientation);
+            var localTarget = Se2WorldContextScanner.RotateVectorByQuaternion(playerWorldPos - planetWt.Position, invQ);
+
+            var bestIdx = 0;
+            var bestDistSq = double.PositiveInfinity;
+            for (var i = 0; i < lattice.Length; i++)
+            {
+                var ptObj = lattice.GetValue(i);
+                if (ptObj is null) continue;
+                if (SpawnPointLocalPosField.GetValue(ptObj) is Vector3D ptLocal)
+                {
+                    var dSq = (ptLocal - localTarget).LengthSquared();
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestIdx = i;
+                    }
+                }
+            }
+
+            var chosenPoint = lattice.GetValue(bestIdx);
+            if (chosenPoint is null) return false;
+
+            var localPosFloat = new Vector3((float)localTarget.X, (float)localTarget.Y, (float)localTarget.Z);
+            object?[] invokeArgs = [localPosFloat, prefab, chosenPoint];
+            TrySpawnWeatherMethod.Invoke(serverComp, invokeArgs);
+            if (invokeArgs[2] is not null)
+            {
+                lattice.SetValue(invokeArgs[2], bestIdx);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("SmokeAndWeather", "Direct TrySpawnWeatherEvent failed; using StringId fallback.", ex);
+            return false;
+        }
+    }
+
+    private static StringId ResolveWeatherStringId(PlanetWeatherComponent weatherComp, PrefabDefinition? prefab, string fallbackName)
+    {
+        if (prefab is not null &&
+            weatherComp is PlanetWeatherServerComponent serverComp &&
+            WeatherPostProcessorField?.GetValue(serverComp) is WeatherEventDefinitionPostProcessor postProc &&
+            postProc.PrefabToId.TryGetValue(prefab, out var mapped))
+        {
+            return mapped;
+        }
+
+        return StringId.Get(fallbackName);
+    }
+
+    private static WeatherDirectiveMode PickWeatherModeForPlanet(PlanetWeatherComponent weatherComp, Random rng)
+    {
+        if (weatherComp is PlanetWeatherServerComponent serverComp)
+        {
+            var candidates = new List<WeatherDirectiveMode>();
+            if (WeatherDefaultProbField?.GetValue(serverComp) is IDictionary defaultDict)
+            {
+                foreach (DictionaryEntry entry in defaultDict)
+                {
+                    if (entry.Key is PrefabDefinition p && entry.Value is float w && w > 0f)
+                    {
+                        var mapped = MapPrefabGuidToMode(p.Guid);
+                        if (mapped != WeatherDirectiveMode.Off && !candidates.Contains(mapped))
+                        {
+                            candidates.Add(mapped);
+                        }
+                    }
+                }
+            }
+
+            if (WeatherBiomeProbField?.GetValue(serverComp) is IDictionary biomeDict)
+            {
+                foreach (DictionaryEntry outer in biomeDict)
+                {
+                    if (outer.Value is not IDictionary inner) continue;
+                    foreach (DictionaryEntry entry in inner)
+                    {
+                        if (entry.Key is PrefabDefinition p && entry.Value is float w && w > 0f)
+                        {
+                            var mapped = MapPrefabGuidToMode(p.Guid);
+                            if (mapped != WeatherDirectiveMode.Off && !candidates.Contains(mapped))
+                            {
+                                candidates.Add(mapped);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (candidates.Count > 0)
+            {
+                return candidates[rng.Next(candidates.Count)];
+            }
+        }
+
+        WeatherDirectiveMode[] fallbackPool =
+        [
+            WeatherDirectiveMode.Rain,
+            WeatherDirectiveMode.DenseRain,
+            WeatherDirectiveMode.Snow,
+            WeatherDirectiveMode.Snowstorm,
+            WeatherDirectiveMode.Sandstorm,
+            WeatherDirectiveMode.MeteorShower
+        ];
+        return fallbackPool[rng.Next(fallbackPool.Length)];
+    }
+
+    private static WeatherDirectiveMode MapPrefabGuidToMode(Guid guid)
+    {
+        if (guid == Se2DefinitionHelper.VanillaGuids.RainWeatherEventServer) return WeatherDirectiveMode.Rain;
+        if (guid == Se2DefinitionHelper.VanillaGuids.RainAcidWeatherEventServer) return WeatherDirectiveMode.AcidRain;
+        if (guid == Se2DefinitionHelper.VanillaGuids.SnowWeatherEventServer) return WeatherDirectiveMode.Snow;
+        if (guid == Se2DefinitionHelper.VanillaGuids.SnowStormWeatherEventServer ||
+            guid == Se2DefinitionHelper.VanillaGuids.SnowStormNoDebrisWeatherEventServer) return WeatherDirectiveMode.Snowstorm;
+        if (guid == Se2DefinitionHelper.VanillaGuids.SandStormWeatherEventServer ||
+            guid == Se2DefinitionHelper.VanillaGuids.SandStormNoPlantsWeatherEventServer) return WeatherDirectiveMode.Sandstorm;
+        if (guid == Se2DefinitionHelper.VanillaGuids.MeteorShowerWeatherEventServer) return WeatherDirectiveMode.MeteorShower;
+        return WeatherDirectiveMode.Off;
+    }
+
+    private static (Guid PrefabGuid, Guid? EventDefGuid, string FallbackName) ResolveWeatherGuids(WeatherDirectiveMode mode) => mode switch
+    {
+        WeatherDirectiveMode.Rain => (Se2DefinitionHelper.VanillaGuids.RainWeatherEventServer, Se2DefinitionHelper.VanillaGuids.RainWeatherEventDef, "RainWeatherEvent"),
+        WeatherDirectiveMode.DenseRain => (Se2DefinitionHelper.VanillaGuids.RainWeatherEventServer, Se2DefinitionHelper.VanillaGuids.RainWeatherEventDef, "RainWeatherEvent"),
+        WeatherDirectiveMode.AcidRain => (Se2DefinitionHelper.VanillaGuids.RainAcidWeatherEventServer, Se2DefinitionHelper.VanillaGuids.RainWeatherEventDef, "RainAcidWeatherEvent"),
+        WeatherDirectiveMode.Snow => (Se2DefinitionHelper.VanillaGuids.SnowWeatherEventServer, Se2DefinitionHelper.VanillaGuids.SnowWeatherEventDef, "SnowWeatherEvent"),
+        WeatherDirectiveMode.Snowstorm => (Se2DefinitionHelper.VanillaGuids.SnowStormWeatherEventServer, Se2DefinitionHelper.VanillaGuids.SnowStormWeatherEventDef, "SnowStormWeatherEvent"),
+        WeatherDirectiveMode.Sandstorm => (Se2DefinitionHelper.VanillaGuids.SandStormWeatherEventServer, Se2DefinitionHelper.VanillaGuids.SandStormWeatherEventDef, "SandStormWeatherEvent"),
+        WeatherDirectiveMode.MeteorShower => (Se2DefinitionHelper.VanillaGuids.MeteorShowerWeatherEventServer, Se2DefinitionHelper.VanillaGuids.MeteorShowerWeatherEventDef, "MeteorShowersWeatherEvent"),
+        _ => (Se2DefinitionHelper.VanillaGuids.RainWeatherEventServer, Se2DefinitionHelper.VanillaGuids.RainWeatherEventDef, "RainWeatherEvent")
+    };
+
+    private static PlanetWeatherComponent FindClosestPlanetWeather(List<PlanetWeatherComponent> weathers, Vector3D playerPos)
+    {
+        var best = weathers[0];
+        var bestDist = double.PositiveInfinity;
+        foreach (var w in weathers)
+        {
+            if (w.Entity is not null && Se2WorldContextScanner.TryReadWorldTransform(w.Entity, out var pwt))
+            {
+                var d = Se2DefinitionHelper.DistanceBetween(pwt.Position, playerPos);
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    best = w;
+                }
+            }
+        }
+
+        return best;
+    }
+
+    private static ParticleEffectHandle? SpawnParticleInternal(
+        Session? clientSession,
+        Guid effectGuid,
+        Vector3D worldPos,
+        Quaternion orientation,
+        float scale,
+        string debugTag)
+    {
+        if (clientSession is null) return null;
+        var particles = Se2WorldContextScanner.TryFindComponent<ParticleEffectsSessionComponent>(clientSession);
+        var dm = Singleton<DefinitionManager>.Instance;
+        var def = Se2DefinitionHelper.TryGetDef<ParticleEffectBaseDefinition>(dm, effectGuid);
+        if (particles is null || def is null) return null;
+
+        try
+        {
+            var clampedScale = Math.Clamp(scale, 0.25f, 12.0f);
+            var userParams = new ParticleEffectUserParameters
+            {
+                ColorMultiplier = new ColorSRGB(1f, 1f, 1f, 1f),
+                EmitterScaleMultiplier = clampedScale,
+                EmitterSizeMultiplier = clampedScale,
+                VelocityMultiplier = 1f,
+                ParticleAspectRatio = 1f,
+                SpreadsheetAnimationSpeedMultiplier = 1f
+            };
+
+            return particles.TrySpawnEffect(
+                worldTransform: new WorldTransform(worldPos, orientation),
+                effectBaseDefinition: def,
+                userParams: userParams,
+                rootRenderParent: null!,
+                budgetIndex: -1,
+                entityType: default,
+                debugTag: debugTag,
+                distanceCull: false,
+                isPooled: false);
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("SmokeAndWeather", $"Failed spawning particle '{debugTag}'.", ex);
+            return null;
+        }
+    }
+
+    private void PruneExpiredEffects()
+    {
+        var now = DateTime.UtcNow;
+        for (var i = _activeSmokeClouds.Count - 1; i >= 0; i--)
+        {
+            if (now >= _activeSmokeClouds[i].ExpiresAtUtc)
+            {
+                StopAndDisposeGracefully(_activeSmokeClouds[i].Handle);
+                _activeSmokeClouds.RemoveAt(i);
+            }
+        }
+
+        for (var i = _activeAuxiliaryEffects.Count - 1; i >= 0; i--)
+        {
+            if (now >= _activeAuxiliaryEffects[i].ExpiresAtUtc)
+            {
+                StopAndDisposeGracefully(_activeAuxiliaryEffects[i].Handle);
+                _activeAuxiliaryEffects.RemoveAt(i);
+            }
+        }
+    }
+
+    private static void StopAndDisposeGracefully(ParticleEffectHandle handle)
+    {
+        try
+        {
+            handle.StopEmitting(killParticles: false);
+            handle.DisposeAfterParticlesDie();
+        }
+        catch
+        {
+        }
+    }
+
+    private static void DisposeEffectNow(ParticleEffectHandle handle)
+    {
+        try
+        {
+            handle.StopEmitting(killParticles: true);
+            handle.Dispose(removeFromPool: true);
+        }
+        catch
+        {
+        }
+    }
+
+    private sealed record TrackedSmokeCloud(
+        ParticleEffectHandle Handle,
+        Vector3D Center,
+        double RadiusMeters,
+        DateTime ExpiresAtUtc);
+
+    private sealed record TrackedEffect(
+        ParticleEffectHandle Handle,
+        DateTime ExpiresAtUtc);
+}

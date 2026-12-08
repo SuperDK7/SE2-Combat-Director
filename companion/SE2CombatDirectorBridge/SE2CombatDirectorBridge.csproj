@@ -1,0 +1,97 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+
+    <!-- Local Steam SE2 installation directory (never committed/vendored) -->
+    <SE2InstallDir Condition="'$(SE2InstallDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers2</SE2InstallDir>
+    <SE2Game2Dir>$(SE2InstallDir)\Game2</SE2Game2Dir>
+
+    <!--
+      SE2-ProtoBridge-Core (source-only kit, compiled INTO this assembly: no extra DLL).
+      Sibling checkout by default; override with -p:SE2ProtoBridgeCoreDir=... (or point it at a git submodule).
+      This project declares its own Keen references below, so the kit's base references are switched off.
+      The kit's TreatWarningsAsErrors default is relaxed to keep this repo's existing warning policy unchanged.
+    -->
+    <SE2ProtoBridgeCoreDir Condition="'$(SE2ProtoBridgeCoreDir)' == ''">$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..\..\..\SE2-ProtoBridge-Core'))</SE2ProtoBridgeCoreDir>
+    <SE2ProtoBridgeIncludeBaseKeenRefs>false</SE2ProtoBridgeIncludeBaseKeenRefs>
+    <SE2ProtoBridgeLenientWarnings>true</SE2ProtoBridgeLenientWarnings>
+    <AnalysisLevel>latest</AnalysisLevel>
+  </PropertyGroup>
+
+  <Target Name="ValidateProtoBridgeCoreDir" BeforeTargets="BeforeBuild" Condition="!Exists('$(SE2ProtoBridgeCoreDir)build\SE2ProtoBridgeCore.props')">
+    <Error Text="SE2-ProtoBridge-Core was not found at '$(SE2ProtoBridgeCoreDir)'. Clone it next to this repository or pass -p:SE2ProtoBridgeCoreDir=&quot;C:\path\to\SE2-ProtoBridge-Core&quot;." />
+  </Target>
+
+  <Import Project="$(SE2ProtoBridgeCoreDir)build\SE2ProtoBridgeCore.props" Condition="Exists('$(SE2ProtoBridgeCoreDir)build\SE2ProtoBridgeCore.props')" />
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\SE2CombatDirector.Contracts\SE2CombatDirector.Contracts.csproj" />
+  </ItemGroup>
+
+  <!-- Reference ONLY Keen-owned managed assemblies needed for IPlugin, AI, Physics, Weather, Effects & DefinitionManager (Private=false) -->
+  <ItemGroup Condition="Exists('$(SE2Game2Dir)\VRage.Core.dll')">
+    <Reference Include="VRage.Core">
+      <HintPath>$(SE2Game2Dir)\VRage.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.Library">
+      <HintPath>$(SE2Game2Dir)\VRage.Library.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.Core.Game">
+      <HintPath>$(SE2Game2Dir)\VRage.Core.Game.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.DCS">
+      <HintPath>$(SE2Game2Dir)\VRage.DCS.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.Game">
+      <HintPath>$(SE2Game2Dir)\VRage.Game.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.Game.Client">
+      <HintPath>$(SE2Game2Dir)\VRage.Game.Client.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.AI">
+      <HintPath>$(SE2Game2Dir)\VRage.AI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.Physics">
+      <HintPath>$(SE2Game2Dir)\VRage.Physics.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.Render">
+      <HintPath>$(SE2Game2Dir)\VRage.Render.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.Voxels">
+      <HintPath>$(SE2Game2Dir)\VRage.Voxels.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.Audio">
+      <HintPath>$(SE2Game2Dir)\VRage.Audio.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Game2.Simulation">
+      <HintPath>$(SE2Game2Dir)\Game2.Simulation.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Game2.Client">
+      <HintPath>$(SE2Game2Dir)\Game2.Client.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Compiles SE2-ProtoBridge-Core src\Core + src\Se2 into this assembly (internal types; no runtime DLL). -->
+  <Import Project="$(SE2ProtoBridgeCoreDir)build\SE2ProtoBridgeCore.targets" Condition="Exists('$(SE2ProtoBridgeCoreDir)build\SE2ProtoBridgeCore.targets')" />
+
+</Project>

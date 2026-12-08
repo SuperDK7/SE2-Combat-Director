@@ -1,0 +1,1121 @@
+namespace SE2CombatDirectorBridge;
+
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Text.Json;
+using Keen.Game2.Simulation.GameSystems.AI;
+using Keen.Game2.Simulation.GameSystems.AI.Definitions;
+using Keen.Game2.Simulation.GameSystems.AI.NPC;
+using Keen.Game2.Simulation.GameSystems.AI.NPC.Dialog;
+using Keen.Game2.Simulation.GameSystems.Identities;
+using Keen.Game2.Simulation.WorldObjects.Characters;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
+using Keen.VRage.AI.BehaviorTree.Components;
+using Keen.VRage.AI.BehaviorTree.Definitions;
+using Keen.VRage.AI.Perception;
+using Keen.VRage.Core;
+using Keen.VRage.Core.Game.Components;
+using Keen.VRage.Core.Game.Definitions;
+using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.DCS;
+using Keen.VRage.DCS.Components;
+using Keen.VRage.Library.Definitions;
+using Keen.VRage.Library.Mathematics;
+using Keen.VRage.Library.Utils;
+using SE2CombatDirector.Contracts.Audio;
+using SE2CombatDirector.Contracts.Profiles;
+
+/// <summary>
+/// Implements Friendly SPERA Wingman/Wingwoman companions (Decision D7-8):
+/// - Deploys immediately when enabled in-world and starts connected in tight <c>Follow &amp; Assist</c> formation
+/// - Clones 360° 180 m perception + <c>BoatmanTargeting</c> scaled by <see cref="WingmanSettings.AccuracyMultiplier"/>
+/// - Locks live hostile targets into <see cref="PerceptionState.PrimaryThreat"/> without <c>HasAudioThreat</c> erasure so companions fire immediately
+/// - Uses a 33 ms Jetpack Thruster Boost arc + long-range regroup so companions keep up with player jetpack flight, cliffs, and rooftops
+/// - Automatically boards open passenger <see cref="SeatComponent"/>s and performs Last-Stand Emergency Revive
+/// </summary>
+internal sealed class WingmanCompanionController
+{
+    private static readonly TimeSpan JetpackTickInterval = TimeSpan.FromMilliseconds(33);
+    private static readonly Vector2 HumanSilhouette = new(0.6f, 1.8f);
+
+    private static readonly FieldInfo? CosPrimaryFovField =
+        typeof(PerceptionProfileDefinition).GetField("_cosPrimaryFOVHalf", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? CosSecondaryFovField =
+        typeof(PerceptionProfileDefinition).GetField("_cosSecondaryFOVHalf", BindingFlags.NonPublic | BindingFlags.Instance);
+
+    private readonly VirtualEffectiveHpController _virtualHp;
+    private readonly NpcDefinitionPatcher _npcPatcher;
+    private readonly SmokeAndWeatherDirector _smokeAndWeather;
+    private readonly Func<Action, TimeSpan, bool> _tryEnqueueDelayed;
+    private readonly List<ActiveWingman> _wingmen = new();
+    private readonly List<WingmanJetpackArc> _activeJetpackArcs = new();
+
+    private WingmanSettings _settings = new();
+    private DateTime? _respawnAllowedAtUtc;
+    private DateTime _nextReviveAllowedAtUtc = DateTime.MinValue;
+    private DateTime _nextMedicPulseAtUtc = DateTime.MinValue;
+    private DateTime _nextContactCalloutAtUtc = DateTime.MinValue;
+    private DateTime _nextSixCheckAtUtc = DateTime.MinValue;
+    private DateTime _nextTangoDownAtUtc = DateTime.MinValue;
+    private int _previousEngagedHostileCount;
+    private bool _jetpackLoopScheduled;
+    private Session? _lastClientSession;
+    private Session? _lastServerSession;
+
+    public WingmanCompanionController(
+        VirtualEffectiveHpController virtualHp,
+        NpcDefinitionPatcher npcPatcher,
+        SmokeAndWeatherDirector smokeAndWeather,
+        Func<Action, TimeSpan, bool> tryEnqueueDelayed)
+    {
+        _virtualHp = virtualHp ?? throw new ArgumentNullException(nameof(virtualHp));
+        _npcPatcher = npcPatcher ?? throw new ArgumentNullException(nameof(npcPatcher));
+        _smokeAndWeather = smokeAndWeather ?? throw new ArgumentNullException(nameof(smokeAndWeather));
+        _tryEnqueueDelayed = tryEnqueueDelayed ?? throw new ArgumentNullException(nameof(tryEnqueueDelayed));
+    }
+
+    public int ActiveWingmenCount
+    {
+        get
+        {
+            PruneDeadWingmen(null);
+            return _wingmen.Count;
+        }
+    }
+
+    public string? WingmanStatusText
+    {
+        get
+        {
+            PruneDeadWingmen(null);
+            if (_wingmen.Count == 0)
+            {
+                if (!_settings.Enabled) return null;
+                if (_respawnAllowedAtUtc.HasValue)
+                {
+                    var rem = Math.Max(0, (int)Math.Ceiling((_respawnAllowedAtUtc.Value - DateTime.UtcNow).TotalSeconds));
+                    if (rem > 0) return $"Respawning ({rem}s)";
+                }
+
+                return "Deploying...";
+            }
+
+            if (_activeJetpackArcs.Count > 0)
+            {
+                return $"{_wingmen[0].Callsign} · Jetpack Boost";
+            }
+
+            if (_previousEngagedHostileCount > 0)
+            {
+                return $"{_wingmen[0].Callsign} · Engaging ({_previousEngagedHostileCount})";
+            }
+
+            return $"{_wingmen.Count} Active ({_settings.Order})";
+        }
+    }
+
+    public event Action<string>? WingmanCueRaised;
+
+    public event Action<string, TacticalVoicePersona, double>? WingmanTacticalCueRaised;
+
+    public bool IsFriendlyWingman(Entity? entity)
+    {
+        if (entity is null) return false;
+        for (var i = 0; i < _wingmen.Count; i++)
+        {
+            if (ReferenceEquals(_wingmen[i].Entity, entity)) return true;
+        }
+
+        return false;
+    }
+
+    public void Apply(
+        WingmanSettings settings,
+        Session? serverSession = null,
+        Session? clientSession = null,
+        Se2WorldContextScanner.PlayerContextInfo? player = null,
+        Random? rng = null)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var random = rng ?? Random.Shared;
+        var wasEnabled = _settings.Enabled;
+        _settings = settings;
+        _lastServerSession = serverSession ?? _lastServerSession;
+        _lastClientSession = clientSession ?? _lastClientSession;
+
+        PruneDeadWingmen(random);
+
+        if (!settings.Enabled)
+        {
+            DespawnAllWingmen(serverSession ?? _lastServerSession);
+            _respawnAllowedAtUtc = null;
+            return;
+        }
+
+        if (!wasEnabled)
+        {
+            _respawnAllowedAtUtc = null;
+        }
+
+        var targetCount = settings.GenderMode == WingmanGenderMode.DuoMaleAndFemale ? 2 : 1;
+        while (_wingmen.Count > targetCount)
+        {
+            var lastIdx = _wingmen.Count - 1;
+            CloseSingleWingman(_wingmen[lastIdx], serverSession ?? _lastServerSession);
+            _wingmen.RemoveAt(lastIdx);
+        }
+
+        for (var i = 0; i < _wingmen.Count; i++)
+        {
+            ConfigureWingmanStatsAndCombat(_wingmen[i], serverSession ?? _lastServerSession, random);
+        }
+
+        if (_wingmen.Count < targetCount &&
+            serverSession is { IsUnloading: false } &&
+            player is { PlayerPosition: not null } resolvedPlayer)
+        {
+            _respawnAllowedAtUtc = null;
+            SpawnWingmanNow(serverSession, clientSession, resolvedPlayer, settings, random);
+        }
+    }
+
+    public void PromoteRescuedVip(Entity vipEntity)
+    {
+        if (!Se2DefinitionHelper.IsEntityActive(vipEntity)) return;
+        for (var i = 0; i < _wingmen.Count; i++)
+        {
+            if (ReferenceEquals(_wingmen[i].Entity, vipEntity)) return;
+        }
+
+        var vipWingman = new ActiveWingman(vipEntity, $"{_settings.Callsign}-VIP", isFemale: true, null, null);
+        ConfigureWingmanStatsAndCombat(vipWingman, _lastServerSession, Random.Shared);
+        _wingmen.Add(vipWingman);
+        RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanDeployed, isFemale: true, stereoPan: 0.0);
+    }
+
+    public void ProcessRuntimeTick(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            return;
+        }
+
+        _lastServerSession = serverSession;
+        _lastClientSession = clientSession;
+
+        PruneDeadWingmen(rng);
+
+        var now = DateTime.UtcNow;
+        var targetCount = _settings.GenderMode == WingmanGenderMode.DuoMaleAndFemale ? 2 : 1;
+        if (_settings.Enabled && _wingmen.Count < targetCount)
+        {
+            if (!_respawnAllowedAtUtc.HasValue || now >= _respawnAllowedAtUtc.Value)
+            {
+                SpawnWingmanNow(serverSession, clientSession, player, _settings, rng);
+            }
+        }
+
+        if (_wingmen.Count == 0) return;
+
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        var hostiles = identities is not null ? Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities) : [];
+        var playerEntity = player.CharacterEntity is not null && Se2DefinitionHelper.IsEntityActive(player.CharacterEntity)
+            ? Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, player.PlayerPosition)
+            : Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, player.PlayerPosition);
+        var playerPos = player.PlayerPosition.Value;
+
+        TickLastStandRevive(serverSession, clientSession, playerEntity, playerPos, now);
+        TickWingmenBehavior(serverSession, clientSession, player, playerEntity, playerPos, hostiles, now);
+    }
+
+    public (bool Ok, string Message) SpawnWingmanNow(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        WingmanSettings settings,
+        Random rng)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            return (false, "Cannot deploy Wingman: no active server session or player position.");
+        }
+
+        _lastServerSession = serverSession;
+        _lastClientSession = clientSession;
+        PruneDeadWingmen(rng);
+
+        var targetCount = settings.GenderMode == WingmanGenderMode.DuoMaleAndFemale ? 2 : 1;
+        if (_wingmen.Count >= targetCount)
+        {
+            return (true, $"{_wingmen.Count} SPERA Wingman unit(s) already active.");
+        }
+
+        var dm = Singleton<DefinitionManager>.Instance;
+        var spawner = Se2WorldContextScanner.TryFindComponent<NPCSpawnerSessionComponent>(serverSession);
+        if (dm is null || spawner is null)
+        {
+            return (false, "NPCSpawner unavailable.");
+        }
+
+        var riflePrefab = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RifleServerPrefab);
+        // Prefer StandardFightBt over PatrolAndRestBt so idle patrol nodes never pull the Wingman away from player formation.
+        var bt = Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.StandardFightBt)
+                 ?? Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.PatrolAndRestBt);
+        if (riflePrefab is null || bt is null)
+        {
+            return (false, "Wingman behavior tree or weapon prefab unavailable.");
+        }
+
+        var playerPos = player.PlayerPosition.Value;
+        var spawnedCount = 0;
+        var toSpawn = targetCount - _wingmen.Count;
+        for (var i = 0; i < toSpawn; i++)
+        {
+            var slotIndex = _wingmen.Count;
+            var useFemale = settings.GenderMode switch
+            {
+                WingmanGenderMode.Female => true,
+                WingmanGenderMode.Male => false,
+                WingmanGenderMode.DuoMaleAndFemale => slotIndex % 2 == 0,
+                _ => rng.Next(2) == 0
+            };
+
+            var prefabGuid = useFemale ? Se2DefinitionHelper.VanillaGuids.SperaFemaleNpcPrefab : Se2DefinitionHelper.VanillaGuids.SperaMaleNpcPrefab;
+            var prefab = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, prefabGuid);
+            if (prefab is null) continue;
+
+            var callsign = targetCount > 1 ? $"{settings.Callsign}-{slotIndex + 1}" : settings.Callsign;
+            var wt = ComputeWingmanFormationSlot(serverSession, player, playerPos, slotIndex);
+            var spawned = spawner.SpawnNPC(prefab, in wt, hostile: false, bt, $"CD_Wingman_{callsign}", riflePrefab);
+            if (!Se2DefinitionHelper.IsEntityActive(spawned.Character)) continue;
+
+            var marker = Se2GpsHelper.TryCreateMarker(
+                serverSession,
+                $"★ {callsign}",
+                $"Allied SPERA Wingman ({settings.Order})",
+                wt.Position,
+                new ColorSRGB(0.25f, 0.85f, 1f, 1f),
+                spawned.Character,
+                new Vector3(0, 2.2f, 0));
+
+            var wingman = new ActiveWingman(spawned.Character, callsign, useFemale, marker, null)
+            {
+                LastSamplePos = wt.Position
+            };
+            ConfigureWingmanStatsAndCombat(wingman, serverSession, rng);
+
+            // Connect to follow player immediately on spawn.
+            if (settings.Order is WingmanOrderMode.FollowAndAssist or WingmanOrderMode.FieldMedic)
+            {
+                var aiMove = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(spawned.Character);
+                aiMove?.ClearPatrol();
+                aiMove?.MoveTo(wt.Position, true, true, MoveSpeed.Walk, 0f, 1.8f);
+            }
+
+            _wingmen.Add(wingman);
+            _smokeAndWeather.SpawnFlashBurst(clientSession, wt.Position, wt.Orientation);
+            spawnedCount++;
+        }
+
+        if (spawnedCount > 0)
+        {
+            _respawnAllowedAtUtc = null;
+            var leadFemale = _wingmen.Count == 0 || _wingmen[0].IsFemale;
+            RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanDeployed, leadFemale, stereoPan: 0.0);
+        }
+
+        return (spawnedCount > 0, spawnedCount > 0
+            ? $"Deployed {spawnedCount} friendly SPERA Wingman unit(s) [{settings.Callsign}] in {settings.Order} mode."
+            : "Failed to spawn SPERA Wingman.");
+    }
+
+    public (bool Ok, string Message) DespawnWingmenNow(Session? serverSession)
+    {
+        var count = _wingmen.Count;
+        DespawnAllWingmen(serverSession ?? _lastServerSession);
+        _respawnAllowedAtUtc = null;
+        return (true, count > 0
+            ? $"Dismissed {count} SPERA Wingman unit(s)."
+            : "No active SPERA Wingman units to dismiss.");
+    }
+
+    public (bool Ok, string Message) IssueOrder(JsonElement? parameters)
+    {
+        var order = Se2DefinitionHelper.TryReadEnum<WingmanOrderMode>(parameters, "order");
+        if (order.HasValue)
+        {
+            _settings = _settings with { Order = order.Value };
+        }
+        else
+        {
+            var next = (WingmanOrderMode)(((int)_settings.Order + 1) % Enum.GetValues<WingmanOrderMode>().Length);
+            _settings = _settings with { Order = next };
+        }
+
+        foreach (var w in _wingmen)
+        {
+            if (_settings.Order == WingmanOrderMode.HoldPosition &&
+                Se2WorldContextScanner.TryReadWorldTransform(w.Entity, out var wt))
+            {
+                w.AnchorPos = wt.Position;
+                Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(w.Entity)?.Stop();
+            }
+            else
+            {
+                w.AnchorPos = null;
+            }
+        }
+
+        var orderCue = _settings.Order switch
+        {
+            WingmanOrderMode.HoldPosition => TacticalVocalCatalog.CueKeys.WingmanOrderHold,
+            WingmanOrderMode.GuardBase => TacticalVocalCatalog.CueKeys.WingmanOrderGuard,
+            WingmanOrderMode.FieldMedic => TacticalVocalCatalog.CueKeys.WingmanOrderMedic,
+            _ => TacticalVocalCatalog.CueKeys.WingmanOrderFollow
+        };
+        if (_wingmen.Count > 0)
+        {
+            RaiseSwatCue(orderCue, _wingmen[0].IsFemale, stereoPan: 0.0);
+        }
+
+        return (true, $"Wingman order set to {_settings.Order}.");
+    }
+
+    public void Reset(Session? serverSession)
+    {
+        DespawnAllWingmen(serverSession ?? _lastServerSession);
+        _respawnAllowedAtUtc = null;
+        _previousEngagedHostileCount = 0;
+    }
+
+    private void DespawnAllWingmen(Session? serverSession)
+    {
+        _activeJetpackArcs.Clear();
+        for (var i = _wingmen.Count - 1; i >= 0; i--)
+        {
+            CloseSingleWingman(_wingmen[i], serverSession);
+        }
+
+        _wingmen.Clear();
+    }
+
+    private void CloseSingleWingman(ActiveWingman w, Session? serverSession)
+    {
+        Se2GpsHelper.TryRemoveMarker(w.Marker);
+        if (w.BoardedSeat is not null && w.BoardedSeat.HasPilot)
+        {
+            try { _ = w.BoardedSeat.TryClearPilotAsync(); } catch { }
+        }
+
+        if (serverSession is not null && Se2DefinitionHelper.IsEntityActive(w.Entity))
+        {
+            _virtualHp.UnregisterNpc(w.Entity);
+            try { serverSession.MarkEntityForClose(w.Entity, moveToStaging: false); } catch { }
+        }
+    }
+
+    private void ConfigureWingmanStatsAndCombat(ActiveWingman w, Session? serverSession, Random rng)
+    {
+        if (!Se2DefinitionHelper.IsEntityActive(w.Entity)) return;
+
+        // 1. Virtual HP (re-applied cleanly even after Coordinator RestorePreviousMutationsInternal).
+        var hpMult = (float)Math.Clamp(_settings.HealthMultiplier.Resolve(rng), 0.5, 50.0);
+        _virtualHp.RegisterOrUpdateNpc(w.Entity, hpMult);
+
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (dm is null) return;
+
+        // 2. Cloned 360-degree long-range PerceptionProfileDefinition so the Wingman spots & locks threats immediately.
+        var perception = serverSession is not null
+            ? Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession)
+            : null;
+        var percState = perception?.GetPerceptionState(w.Entity);
+        var basePerc = percState?.Profile ?? Se2DefinitionHelper.TryGetDef<PerceptionProfileDefinition>(dm, Se2DefinitionHelper.VanillaGuids.PerceptionProfile);
+        if (percState is not null && basePerc is not null)
+        {
+            try
+            {
+                var percClone = BridgeReflectionHelpers.CloneViaMemberwise(basePerc);
+                BridgeReflectionHelpers.SetMemberValue(percClone, nameof(PerceptionProfileDefinition.VisionMaxDistance), 185f);
+                BridgeReflectionHelpers.SetMemberValue(percClone, nameof(PerceptionProfileDefinition.PrimaryFOVDegrees), 360f);
+                BridgeReflectionHelpers.SetMemberValue(percClone, nameof(PerceptionProfileDefinition.SecondaryFOVDegrees), 360f);
+                BridgeReflectionHelpers.SetMemberValue(percClone, nameof(PerceptionProfileDefinition.HearingMaxDistance), 165f);
+                BridgeReflectionHelpers.SetMemberValue(percClone, nameof(PerceptionProfileDefinition.RaycastInterval), 0.08f);
+                try { CosPrimaryFovField?.SetValue(percClone, null); } catch { }
+                try { CosSecondaryFovField?.SetValue(percClone, null); } catch { }
+                percState.Profile = percClone;
+            }
+            catch (Exception ex)
+            {
+                BridgeDiagnosticsLogger.Warn("Wingman", "Could not clone Wingman perception profile.", ex);
+            }
+        }
+
+        // 3. Cloned NPCDefinition + BoatmanTargeting scaled by WingmanSettings.AccuracyMultiplier (replaces GenericNPC MaxTargetRadius=4).
+        var npcComp = Se2DefinitionHelper.FindComponentOnEntity<NPCComponent>(w.Entity);
+        var baseTargeting = Se2DefinitionHelper.TryGetDef<AITargetingDefinition>(dm, Se2DefinitionHelper.VanillaGuids.BoatmanTargeting)
+                            ?? npcComp?.Definition?.Targeting;
+        if (npcComp?.Definition is { } origNpcDef && baseTargeting is not null)
+        {
+            try
+            {
+                var clonedNpc = BridgeReflectionHelpers.CloneViaMemberwise(origNpcDef);
+                var clonedTargeting = BridgeReflectionHelpers.CloneViaMemberwise(baseTargeting);
+                var accMult = Math.Clamp((float)_settings.AccuracyMultiplier.Resolve(rng), 0.25f, 3.0f);
+                var newAcc = Math.Clamp(0.80f * accMult, 0.25f, 1.0f);
+                var newMaxErr = Math.Clamp(0.055f / Math.Max(0.35f, accMult), 0.008f, 0.35f);
+                var rifleDev = Math.Max(0.002f, _npcPatcher.CurrentRifleMinDev);
+                var engageMeters = Math.Max(110f, Math.Min(180f, _npcPatcher.CurrentRifleMaxRange));
+                var aimScale = AITargetingDefinition.GetAimErrorScale(newAcc);
+                var prefHit = Math.Clamp(
+                    AITargetingDefinition.EstimateHitChance(engageMeters, HumanSilhouette, rifleDev, aimScale, newMaxErr),
+                    0.001f,
+                    0.85f);
+                var minOpen = Math.Clamp(prefHit * 0.20f, 0f, 0.35f);
+
+                BridgeReflectionHelpers.SetMemberValue(clonedTargeting, nameof(AITargetingDefinition.ShootingAccuracy), newAcc);
+                BridgeReflectionHelpers.SetMemberValue(clonedTargeting, nameof(AITargetingDefinition.MaxAimError), newMaxErr);
+                BridgeReflectionHelpers.SetMemberValue(clonedTargeting, nameof(AITargetingDefinition.PreferredHitChance), prefHit);
+                BridgeReflectionHelpers.SetMemberValue(clonedTargeting, nameof(AITargetingDefinition.MinOpenFireHitChance), minOpen);
+                BridgeReflectionHelpers.SetMemberValue(clonedTargeting, "MaxTargetRadius", 50f);
+                BridgeReflectionHelpers.SetMemberValue(clonedNpc, nameof(NPCDefinition.Targeting), clonedTargeting);
+                BridgeReflectionHelpers.SetMemberValue(npcComp, nameof(NPCComponent.Definition), clonedNpc);
+            }
+            catch (Exception ex)
+            {
+                BridgeDiagnosticsLogger.Warn("Wingman", "Could not configure Wingman combat targeting.", ex);
+            }
+        }
+
+        // 4. Companion movement responsiveness so the Wingman keeps pace with a sprinting player on foot.
+        var aiMove = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(w.Entity);
+        if (aiMove is not null)
+        {
+            aiMove.ClearPatrol();
+            if (w.OriginalSpeeds is null)
+            {
+                w.OriginalSpeeds = (aiMove.WalkSpeedMultiplier, aiMove.RunSpeedMultiplier, aiMove.Acceleration, aiMove.Deceleration);
+            }
+
+            var baseSpeed = w.OriginalSpeeds.Value;
+            var sharedComp = Math.Max(0.25f, _npcPatcher.SharedPlayerMoveScale);
+            aiMove.WalkSpeedMultiplier = Math.Clamp((baseSpeed.Walk * 1.25f) / sharedComp, 0.5f, 6.0f);
+            aiMove.RunSpeedMultiplier = Math.Clamp((baseSpeed.Run * 1.48f) / sharedComp, 0.8f, 8.0f);
+            aiMove.Acceleration = Math.Clamp((baseSpeed.Acc * 1.65f) / sharedComp, 2.0f, 40.0f);
+            aiMove.Deceleration = Math.Clamp((baseSpeed.Dec * 1.55f) / sharedComp, 2.0f, 40.0f);
+        }
+    }
+
+    private void TickLastStandRevive(
+        Session serverSession,
+        Session? clientSession,
+        Entity? playerEntity,
+        Vector3D playerPos,
+        DateTime now)
+    {
+        if (!_settings.EnableLastStandPlayerRevive || playerEntity is null || now < _nextReviveAllowedAtUtc)
+        {
+            return;
+        }
+
+        var playerLife = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(playerEntity);
+        if (playerLife is null || !playerLife.IsAlive || playerLife.Health > 12f)
+        {
+            return;
+        }
+
+        foreach (var w in _wingmen)
+        {
+            if (Se2WorldContextScanner.TryReadWorldTransform(w.Entity, out var wWt) &&
+                Se2DefinitionHelper.DistanceBetween(wWt.Position, playerPos) <= 35.0)
+            {
+                _nextReviveAllowedAtUtc = now.AddSeconds(90.0);
+                playerLife.Heal(65f);
+                _smokeAndWeather.SpawnSmokeCloud(clientSession, playerPos, Quaternion.Identity, 8.0, 12.0, 2.0f, "CD_WingmanRevive");
+                RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanRevive, w.IsFemale, stereoPan: 0.0);
+                BridgeDiagnosticsLogger.Info("Wingman", $"{w.Callsign} performed Last-Stand Emergency Revive (+65 HP + tactical smoke)!");
+                break;
+            }
+        }
+    }
+
+    private void TickWingmenBehavior(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Entity? playerEntity,
+        Vector3D playerPos,
+        IReadOnlyList<CharacterLifeComponent> hostiles,
+        DateTime now)
+    {
+        var baseCenter = _npcPatcher.ResolvedBaseCenterPosition ?? playerPos;
+        var perception = Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession);
+        var percElapsed = Se2DefinitionHelper.GetPerceptionElapsedTime(perception);
+
+        for (var i = 0; i < _wingmen.Count; i++)
+        {
+            var w = _wingmen[i];
+            if (!Se2DefinitionHelper.IsEntityActive(w.Entity)) continue;
+
+            // Skip ground steering while mid-air on a 33 ms Jetpack Thruster Boost arc.
+            if (IsWingmanMidJetpackArc(w.Entity))
+            {
+                continue;
+            }
+
+            // 1. Handle vehicle passenger-seat boarding/dismount
+            if (_settings.AutoBoardPlayerVehicle && player.PilotedGrid is not null)
+            {
+                if (w.BoardedSeat is null && Se2WorldContextScanner.TryReadWorldTransform(w.Entity, out var wWt) &&
+                    Se2DefinitionHelper.DistanceBetween(wWt.Position, playerPos) <= 40.0)
+                {
+                    var seats = ProceduralEncounterGridFactory.FindComponentsOnGrid<SeatComponent>(serverSession, player.PilotedGrid.Entity);
+                    foreach (var seat in seats)
+                    {
+                        if (!seat.HasPilot && seat.IsFunctional && seat.CanSeat(w.Entity))
+                        {
+                            _ = seat.TrySetPilotAsync(w.Entity);
+                            w.BoardedSeat = seat;
+                            RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanVehicleBoard, w.IsFemale, ComputeStereoPan(player, wWt.Position));
+                            break;
+                        }
+                    }
+                }
+
+                if (w.BoardedSeat is not null) continue;
+            }
+            else if (w.BoardedSeat is not null)
+            {
+                try { _ = w.BoardedSeat.TryClearPilotAsync(); } catch { }
+                w.BoardedSeat = null;
+                var wtComp = Se2DefinitionHelper.FindComponentOnEntity<WorldTransformComponent>(w.Entity);
+                if (wtComp is not null)
+                {
+                    wtComp.WorldTransform = ComputeWingmanFormationSlot(serverSession, player, playerPos, i);
+                }
+            }
+
+            if (!Se2WorldContextScanner.TryReadWorldTransform(w.Entity, out var curWt)) continue;
+
+            var pan = ComputeStereoPan(player, curWt.Position);
+
+            // Track Wingman taking heavy fire
+            var wLife = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(w.Entity);
+            if (wLife is not null && wLife.IsAlive && wLife.MaxHealth > 1f)
+            {
+                if (w.LastKnownHealth > 0f && (w.LastKnownHealth - wLife.Health) >= (wLife.MaxHealth * 0.15f) && now >= w.NextTakingFireCueUtc)
+                {
+                    w.NextTakingFireCueUtc = now.AddSeconds(25.0);
+                    RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanTakingFire, w.IsFemale, pan);
+                }
+
+                w.LastKnownHealth = wLife.Health;
+            }
+
+            // 2. Select highest-priority living hostile (favoring threats close to the player or Wingman)
+            Entity? nearestHostile = null;
+            var bestScore = double.MaxValue;
+            var bestHostileDistToWingman = double.MaxValue;
+            Vector3D nearestHostilePos = Vector3D.Zero;
+            var nearbyHostilesCount = 0;
+
+            foreach (var h in hostiles)
+            {
+                if (h.Entity is null || !h.IsAlive || !Se2WorldContextScanner.TryReadWorldTransform(h.Entity, out var hWt)) continue;
+                var dWingman = Se2DefinitionHelper.DistanceBetween(curWt.Position, hWt.Position);
+                var dPlayer = Se2DefinitionHelper.DistanceBetween(playerPos, hWt.Position);
+                if (dWingman <= 95.0 || dPlayer <= 95.0)
+                {
+                    nearbyHostilesCount++;
+                }
+
+                if (dWingman <= 145.0 || dPlayer <= 125.0)
+                {
+                    var score = (dWingman * 0.65) + (dPlayer * 0.35);
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        bestHostileDistToWingman = dWingman;
+                        nearestHostile = h.Entity;
+                        nearestHostilePos = hWt.Position;
+                    }
+                }
+            }
+
+            if (i == 0)
+            {
+                if (nearbyHostilesCount > 0 && _previousEngagedHostileCount == 0 && now >= _nextContactCalloutAtUtc)
+                {
+                    _nextContactCalloutAtUtc = now.AddSeconds(35.0);
+                    RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanContactIncoming, w.IsFemale, pan);
+                }
+                else if (nearbyHostilesCount < _previousEngagedHostileCount && _previousEngagedHostileCount > 0 && now >= _nextTangoDownAtUtc)
+                {
+                    _nextTangoDownAtUtc = now.AddSeconds(10.0);
+                    RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanTangoDown, w.IsFemale, pan);
+                }
+                else if (nearbyHostilesCount == 0 && _settings.Order == WingmanOrderMode.FollowAndAssist && now >= _nextSixCheckAtUtc)
+                {
+                    _nextSixCheckAtUtc = now.AddSeconds(85.0);
+                    RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanSixCheck, w.IsFemale, pan);
+                }
+
+                _previousEngagedHostileCount = nearbyHostilesCount;
+            }
+
+            var aiMove = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(w.Entity);
+            var percState = perception?.GetPerceptionState(w.Entity);
+            var btComp = Se2DefinitionHelper.FindComponentOnEntity<BehaviorTreeComponent>(w.Entity);
+
+            // 3. Direct PrimaryThreat combat lock (without HasAudioThreat so SyncToBlackboard never deletes ThreatEntity!)
+            if (nearestHostile is not null)
+            {
+                LockPrimaryHostileTarget(percState, btComp, aiMove, nearestHostile, nearestHostilePos, bestHostileDistToWingman, percElapsed);
+            }
+            else
+            {
+                ClearHostileTargetLock(percState, btComp, aiMove);
+            }
+
+            // 4. Field Medic periodic top-up out of combat
+            if (_settings.Order == WingmanOrderMode.FieldMedic &&
+                nearestHostile is null &&
+                playerEntity is not null &&
+                now >= _nextMedicPulseAtUtc &&
+                Se2DefinitionHelper.DistanceBetween(curWt.Position, playerPos) <= 10.0)
+            {
+                var playerLife = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(playerEntity);
+                if (playerLife is not null && playerLife.IsAlive && playerLife.Health < playerLife.MaxHealth)
+                {
+                    playerLife.Heal(15f);
+                    _nextMedicPulseAtUtc = now.AddSeconds(8.0);
+                }
+            }
+
+            // 5. Tight player formation follow + Jetpack Thruster Boost catch-up
+            var anchor = _settings.Order switch
+            {
+                WingmanOrderMode.GuardBase => baseCenter,
+                WingmanOrderMode.HoldPosition => w.AnchorPos ?? curWt.Position,
+                _ => playerPos
+            };
+
+            if (_settings.Order == WingmanOrderMode.HoldPosition)
+            {
+                var holdDist = Se2DefinitionHelper.DistanceBetween(curWt.Position, anchor);
+                if (holdDist > 4.5)
+                {
+                    aiMove?.MoveTo(anchor, true, true, MoveSpeed.Sprint, 0f, 2.0f);
+                }
+
+                w.LastSamplePos = curWt.Position;
+                w.StalledTicks = 0;
+                continue;
+            }
+
+            var desiredSlot = _settings.Order == WingmanOrderMode.GuardBase
+                ? Se2DefinitionHelper.ComputeSurfaceAlignedTransform(serverSession, player, anchor, anchor, 4.0 * (i + 1), -2.5, 0.35)
+                : ComputeWingmanFormationSlot(serverSession, player, anchor, i);
+
+            var distToAnchor = Se2DefinitionHelper.DistanceBetween(curWt.Position, anchor);
+            var distToSlot = Se2DefinitionHelper.DistanceBetween(curWt.Position, desiredSlot.Position);
+            var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, anchor, player);
+            var verticalDelta = Vector3D.Dot(anchor - curWt.Position, localUp);
+
+            // Detect navmesh / terrain stall when trying to reach player
+            if (distToSlot > 10.0)
+            {
+                var movedSinceLastTick = w.LastSamplePos.HasValue
+                    ? Se2DefinitionHelper.DistanceBetween(curWt.Position, w.LastSamplePos.Value)
+                    : 10.0;
+                w.StalledTicks = movedSinceLastTick < 0.45 ? w.StalledTicks + 1 : 0;
+            }
+            else
+            {
+                w.StalledTicks = 0;
+            }
+
+            w.LastSamplePos = curWt.Position;
+
+            // Check Jetpack Catch-Up / Orbital Regroup for FollowAndAssist & FieldMedic
+            // Reserve aerial boost for genuinely long distances, tall vertical climbs, or true stalls
+            // so the Wingman runs naturally on foot instead of feeling like an invisible leash.
+            if (_settings.Order is WingmanOrderMode.FollowAndAssist or WingmanOrderMode.FieldMedic)
+            {
+                // Long-range anti-strand regroup before AISleepSessionComponent can freeze the companion
+                if (distToAnchor > 85.0)
+                {
+                    var dropStart = desiredSlot.Position + (localUp * 16.0);
+                    LaunchWingmanJetpackArc(w, i, dropStart, desiredSlot.Position, localUp, durationSeconds: 0.95, arcApexMeters: 2.0, clientSession, now);
+                    continue;
+                }
+
+                var needsJetpackBoost =
+                    now >= w.NextJetpackAllowedUtc &&
+                    ((verticalDelta > 4.5 && distToAnchor > 10.0) ||
+                     distToAnchor > 42.0 ||
+                     (distToSlot > 12.0 && w.StalledTicks >= 8));
+
+                if (needsJetpackBoost)
+                {
+                    var duration = Math.Clamp(0.85 + (distToSlot * 0.022), 0.90, 1.70);
+                    var apex = Math.Clamp(4.5 + Math.Max(0.0, verticalDelta * 0.35) + (distToSlot * 0.14), 4.5, 16.0);
+                    LaunchWingmanJetpackArc(w, i, curWt.Position, desiredSlot.Position, localUp, duration, apex, clientSession, now);
+                    continue;
+                }
+            }
+
+            // Ground locomotion with hysteresis: stand calmly in formation near the player instead of pacing
+            // or wandering back toward old smoke/explosion sites; sprint naturally on foot to catch up.
+            if (nearestHostile is null)
+            {
+                if (distToSlot > 5.0 || distToAnchor > 6.5)
+                {
+                    var speed = distToSlot > 12.0 ? MoveSpeed.Sprint : MoveSpeed.Walk;
+                    aiMove?.MoveTo(desiredSlot.Position, true, true, speed, 0f, 2.5f);
+                }
+                else if (distToSlot <= 4.0)
+                {
+                    aiMove?.ClearPatrol();
+                    aiMove?.Stop();
+                }
+            }
+            else if (distToAnchor > 28.0)
+            {
+                // Pull companion back toward player's flank if combat pulls them too far away
+                aiMove?.MoveTo(desiredSlot.Position, true, true, MoveSpeed.Sprint, 0f, 4.0f);
+            }
+        }
+    }
+
+    private static void LockPrimaryHostileTarget(
+        PerceptionState? percState,
+        BehaviorTreeComponent? btComp,
+        AIMovementComponent? aiMove,
+        Entity hostileEntity,
+        Vector3D hostilePos,
+        double distMeters,
+        double percElapsed)
+    {
+        try
+        {
+            if (percState is not null)
+            {
+                // Crucial: HasAudioThreat MUST stay false while locking ThreatEntity, otherwise
+                // PerceptionSessionComponent.SyncToBlackboard erases ThreatEntity whenever LOS momentarily breaks!
+                percState.HasAudioThreat = false;
+                percState.RestoreAlertness(AlertnessState.Alert, 1.0f);
+                percState.AlertnessDecayDelayMultiplier = Math.Max(percState.AlertnessDecayDelayMultiplier, 4.0f);
+
+                var target = percState.GetOrCreateTarget(hostileEntity);
+                target.Relationship = Relationship.Hostile;
+                target.IsDead = false;
+                target.PerceivedPosition = hostilePos;
+                target.PositionUncertaintyRadius = 0f;
+                target.PerceivedAmount = 1.0f;
+                target.HasLineOfSight = true;
+                target.IsInPrimaryFOV = true;
+                target.IsInSecondaryFOV = true;
+                target.LastPerceivedTime = percElapsed;
+                if (target.FirstPerceivedTime <= 0.0)
+                {
+                    target.FirstPerceivedTime = percElapsed;
+                }
+
+                target.MemoryDuration = Math.Max(target.MemoryDuration, 25.0);
+                percState.PrimaryThreat = target;
+            }
+
+            var bb = btComp?.EntityBlackboard;
+            if (bb is not null)
+            {
+                bb.Set(PerceptionBlackboardKeys.AlertnessState, (int)AlertnessState.Alert);
+                bb.Set(PerceptionBlackboardKeys.AlertnessLevel, 1.0f);
+                bb.Set(PerceptionBlackboardKeys.HasThreat, true);
+                bb.Set(PerceptionBlackboardKeys.ThreatEntity, hostileEntity);
+                bb.Set(PerceptionBlackboardKeys.ThreatPosition, hostilePos);
+            }
+
+            if (distMeters <= 135.0)
+            {
+                aiMove?.SetFacingOverride(hostileEntity, hostilePos, 360f);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static void ClearHostileTargetLock(
+        PerceptionState? percState,
+        BehaviorTreeComponent? btComp,
+        AIMovementComponent? aiMove)
+    {
+        try
+        {
+            aiMove?.ClearFacingOverride();
+
+            if (percState is not null)
+            {
+                percState.HasAudioThreat = false;
+                if (percState.PrimaryThreat is { } pt &&
+                    (pt.IsDead || !Se2DefinitionHelper.IsEntityActive(pt.Entity)))
+                {
+                    percState.PrimaryThreat = null;
+                }
+
+                if (percState.PrimaryThreat is null && percState.Alertness != AlertnessState.Idle)
+                {
+                    percState.RestoreAlertness(AlertnessState.Idle, 0f);
+                }
+            }
+
+            var bb = btComp?.EntityBlackboard;
+            if (bb is not null)
+            {
+                bb.Set(PerceptionBlackboardKeys.AlertnessState, (int)AlertnessState.Idle);
+                bb.Set(PerceptionBlackboardKeys.AlertnessLevel, 0f);
+                bb.Set(PerceptionBlackboardKeys.HasThreat, false);
+                bb.Remove(PerceptionBlackboardKeys.ThreatEntity);
+                bb.Remove(PerceptionBlackboardKeys.ThreatPosition);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static WorldTransform ComputeWingmanFormationSlot(
+        Session? serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Vector3D anchorPos,
+        int slotIndex)
+    {
+        var sideSign = (slotIndex % 2 == 0) ? 1.0 : -1.0;
+        var lateralMeters = sideSign * (3.2 + ((slotIndex / 2) * 1.8));
+        var foreAftMeters = -1.6 - ((slotIndex / 2) * 1.5);
+        var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, anchorPos, player);
+        var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
+        var candidatePos = anchorPos + (fwd * foreAftMeters) + (right * lateralMeters);
+
+        // Only snap to planet surface if the player is near the ground (within 4.5 m of terrain);
+        // if the player is standing on an elevated roof/deck or flying with a jetpack, keep the slot at player elevation!
+        var finalPos = candidatePos;
+        if (Se2DefinitionHelper.TrySnapToPlanetSurface(
+                serverSession,
+                candidatePos,
+                anchorPos,
+                localUp,
+                maxVerticalDeltaMeters: 4.5,
+                out var groundSurface))
+        {
+            finalPos = groundSurface + (localUp * 0.35);
+        }
+
+        return Se2DefinitionHelper.CreateOrientedTransform(finalPos, finalPos + fwd * 5.0, localUp);
+    }
+
+    private bool IsWingmanMidJetpackArc(Entity wingmanEntity)
+    {
+        for (var i = 0; i < _activeJetpackArcs.Count; i++)
+        {
+            if (ReferenceEquals(_activeJetpackArcs[i].Wingman.Entity, wingmanEntity))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void LaunchWingmanJetpackArc(
+        ActiveWingman w,
+        int slotIndex,
+        Vector3D startPos,
+        Vector3D initialTargetPos,
+        Vector3D localUp,
+        double durationSeconds,
+        double arcApexMeters,
+        Session? clientSession,
+        DateTime now)
+    {
+        w.NextJetpackAllowedUtc = now.AddSeconds(durationSeconds + 6.0);
+        w.StalledTicks = 0;
+
+        Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(w.Entity)?.Stop();
+        _smokeAndWeather.SpawnFlashBurst(clientSession, startPos + (localUp * 0.6), Quaternion.Identity);
+        _smokeAndWeather.SpawnSmokeCloud(clientSession, startPos + (localUp * 0.5), Quaternion.Identity, 2.0, 2.0, 0.55f, "CD_WingmanJetpackIgnite");
+
+        _activeJetpackArcs.Add(new WingmanJetpackArc(
+            w,
+            slotIndex,
+            startPos,
+            initialTargetPos,
+            localUp,
+            now,
+            durationSeconds,
+            arcApexMeters));
+        EnsureJetpackLoopScheduled();
+    }
+
+    private void EnsureJetpackLoopScheduled()
+    {
+        if (_jetpackLoopScheduled || _activeJetpackArcs.Count == 0) return;
+        _jetpackLoopScheduled = true;
+        if (!_tryEnqueueDelayed(TickJetpackArcsOnGameThread, JetpackTickInterval))
+        {
+            _jetpackLoopScheduled = false;
+        }
+    }
+
+    private void TickJetpackArcsOnGameThread()
+    {
+        _jetpackLoopScheduled = false;
+        if (_activeJetpackArcs.Count == 0) return;
+
+        var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+        var clientSession = _lastClientSession is { IsUnloading: false } ? _lastClientSession : Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
+        var serverSession = _lastServerSession is { IsUnloading: false } ? _lastServerSession : Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
+        var livePlayer = serverSession is not null
+            ? Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession)
+            : default;
+
+        var now = DateTime.UtcNow;
+        for (var i = _activeJetpackArcs.Count - 1; i >= 0; i--)
+        {
+            var arc = _activeJetpackArcs[i];
+            if (!Se2DefinitionHelper.IsEntityActive(arc.Wingman.Entity) ||
+                Se2DefinitionHelper.IsNpcRagdolledOrMalfunctioning(arc.Wingman.Entity))
+            {
+                _activeJetpackArcs.RemoveAt(i);
+                continue;
+            }
+
+            // Track moving/jetpacking player dynamically during flight so the Wingman lands right beside them!
+            if (serverSession is not null &&
+                livePlayer?.PlayerPosition is { } livePlayerPos &&
+                _settings.Order is WingmanOrderMode.FollowAndAssist or WingmanOrderMode.FieldMedic)
+            {
+                arc.TargetPos = ComputeWingmanFormationSlot(serverSession, livePlayer, livePlayerPos, arc.SlotIndex).Position;
+            }
+
+            var t = Math.Clamp((now - arc.StartUtc).TotalSeconds / arc.DurationSeconds, 0.0, 1.0);
+            var smoothT = t * t * (3.0 - (2.0 * t));
+            var pos = Vector3D.Lerp(arc.StartPos, arc.TargetPos, smoothT)
+                      + (arc.LocalUp * (Math.Sin(t * Math.PI) * arc.ArcApexMeters));
+
+            var wtComp = Se2DefinitionHelper.FindComponentOnEntity<WorldTransformComponent>(arc.Wingman.Entity);
+            if (wtComp is not null)
+            {
+                var facePos = livePlayer?.PlayerPosition is { } pPos && livePlayer.CameraForward is { } camFwd
+                    ? arc.TargetPos + (camFwd * 5.0)
+                    : arc.TargetPos;
+                wtComp.WorldTransform = Se2DefinitionHelper.CreateOrientedTransform(pos, facePos, arc.LocalUp);
+            }
+
+            if (!arc.MidFlightPuffSpawned && t >= 0.48)
+            {
+                arc.MidFlightPuffSpawned = true;
+                _smokeAndWeather.SpawnSmokeCloud(clientSession, pos, Quaternion.Identity, 1.5, 1.8, 0.45f, "CD_WingmanJetpackTrail");
+            }
+
+            if (t >= 1.0)
+            {
+                arc.Wingman.LastSamplePos = arc.TargetPos;
+                var aiMove = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(arc.Wingman.Entity);
+                aiMove?.MoveTo(arc.TargetPos, true, true, MoveSpeed.Walk, 0f, 1.8f);
+                _activeJetpackArcs.RemoveAt(i);
+            }
+        }
+
+        if (_activeJetpackArcs.Count > 0)
+        {
+            EnsureJetpackLoopScheduled();
+        }
+    }
+
+    private void PruneDeadWingmen(Random? rng)
+    {
+        var anyDied = false;
+        for (var i = _wingmen.Count - 1; i >= 0; i--)
+        {
+            var w = _wingmen[i];
+            var alive = Se2DefinitionHelper.IsEntityActive(w.Entity) &&
+                        (Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(w.Entity)?.IsAlive ?? false);
+            if (!alive)
+            {
+                Se2GpsHelper.TryRemoveMarker(w.Marker);
+                _wingmen.RemoveAt(i);
+                anyDied = true;
+            }
+        }
+
+        // Only start respawn cooldown when an active Wingman actually dies (never on initial spawn!).
+        if (anyDied && _settings.Enabled)
+        {
+            var cd = Math.Clamp(_settings.RespawnCooldownSeconds.Resolve(rng ?? Random.Shared), 5.0, 600.0);
+            _respawnAllowedAtUtc = DateTime.UtcNow.AddSeconds(cd);
+        }
+    }
+
+    private void RaiseSwatCue(string cueKey, bool isFemale, double stereoPan)
+    {
+        var persona = isFemale ? TacticalVoicePersona.ValkyrieFemaleSwat : TacticalVoicePersona.ReaperMaleSwat;
+        WingmanTacticalCueRaised?.Invoke(cueKey, persona, Math.Clamp(stereoPan, -0.55, 0.55));
+        WingmanCueRaised?.Invoke(cueKey);
+    }
+
+    private static double ComputeStereoPan(Se2WorldContextScanner.PlayerContextInfo player, Vector3D allyPos)
+    {
+        if (!player.PlayerPosition.HasValue || !player.CameraForward.HasValue) return 0.0;
+        var toAlly = allyPos - player.PlayerPosition.Value;
+        var len = toAlly.Length();
+        if (len < 1.0) return 0.0;
+        var dir = toAlly / len;
+        var up = Se2DefinitionHelper.ResolveLocalUp(player);
+        var (_, right) = Se2DefinitionHelper.BuildTangentFrame(up, player.CameraForward);
+        return Math.Clamp(Vector3D.Dot(dir, right) * 0.55, -0.55, 0.55);
+    }
+
+    private sealed class ActiveWingman(Entity entity, string callsign, bool isFemale, Se2GpsHelper.MarkerHandle? marker, SeatComponent? boardedSeat)
+    {
+        public Entity Entity { get; } = entity;
+        public string Callsign { get; } = callsign;
+        public bool IsFemale { get; } = isFemale;
+        public Se2GpsHelper.MarkerHandle? Marker { get; } = marker;
+        public SeatComponent? BoardedSeat { get; set; } = boardedSeat;
+        public Vector3D? AnchorPos { get; set; }
+        public Vector3D? LastSamplePos { get; set; }
+        public int StalledTicks { get; set; }
+        public DateTime NextJetpackAllowedUtc { get; set; } = DateTime.MinValue;
+        public (float Walk, float Run, float Acc, float Dec)? OriginalSpeeds { get; set; }
+        public float LastKnownHealth { get; set; } = -1f;
+        public DateTime NextTakingFireCueUtc { get; set; } = DateTime.MinValue;
+    }
+
+    private sealed class WingmanJetpackArc(
+        ActiveWingman wingman,
+        int slotIndex,
+        Vector3D startPos,
+        Vector3D targetPos,
+        Vector3D localUp,
+        DateTime startUtc,
+        double durationSeconds,
+        double arcApexMeters)
+    {
+        public ActiveWingman Wingman { get; } = wingman;
+        public int SlotIndex { get; } = slotIndex;
+        public Vector3D StartPos { get; } = startPos;
+        public Vector3D TargetPos { get; set; } = targetPos;
+        public Vector3D LocalUp { get; } = localUp;
+        public DateTime StartUtc { get; } = startUtc;
+        public double DurationSeconds { get; } = durationSeconds;
+        public double ArcApexMeters { get; } = arcApexMeters;
+        public bool MidFlightPuffSpawned { get; set; }
+    }
+}

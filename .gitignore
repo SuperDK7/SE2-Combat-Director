@@ -1,0 +1,26 @@
+## Ignore Visual Studio / .NET build outputs
+bin/
+obj/
+artifacts/
+.vs/
+*.user
+*.suo
+*.cache
+*.log
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+
+## Ignore local secrets / runtime dumps
+*.local.json
+.env
+
+## Never commit vendored Keen / SE2 binaries
+VRage*.dll
+Game2*.dll
+SpaceEngineers2*.exe
+
+## Keep local planning notes untracked
+Plans/
+docs/*_Plan.md

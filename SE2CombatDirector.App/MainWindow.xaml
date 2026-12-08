@@ -1,0 +1,1127 @@
+<Window x:Class="SE2CombatDirector.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:SE2CombatDirector.App.ViewModels"
+        xmlns:views="clr-namespace:SE2CombatDirector.App.Views"
+        xmlns:validation="clr-namespace:SE2CombatDirector.App.Validation"
+        Title="{Binding Title}"
+        Width="1260"
+        Height="820"
+        MinWidth="860"
+        MinHeight="540"
+        WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <DataTemplate DataType="{x:Type vm:EnemiesTabViewModel}">
+            <views:EnemiesTabView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:SquadsAndModesTabViewModel}">
+            <views:SquadsAndModesTabView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:PlayerAndLoadoutTabViewModel}">
+            <views:PlayerAndLoadoutTabView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:LootTabViewModel}">
+            <views:LootTabView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:SmokeWeatherGrenadesTabViewModel}">
+            <views:SmokeWeatherGrenadesTabView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:BossTabViewModel}">
+            <views:BossTabView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:OperationsTabViewModel}">
+            <views:OperationsTabView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:CampaignAndAlliesTabViewModel}">
+            <views:CampaignAndAlliesTabView />
+        </DataTemplate>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="52" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="28" />
+        </Grid.RowDefinitions>
+
+        <!-- Row 0: Single 52 DIP Top Command Bar -->
+        <Border Grid.Row="0"
+                Background="{StaticResource SurfaceHeaderBrush}"
+                BorderBrush="{StaticResource BorderSubtleBrush}"
+                BorderThickness="0,0,0,1"
+                Padding="12,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Left: Emblem + Wordmark + Preset Picker + Save As Flyout + Delete + Unsaved Badge -->
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="26"
+                            Height="26"
+                            CornerRadius="6"
+                            Background="{StaticResource SelectionBgBrush}"
+                            BorderBrush="{StaticResource AccentBlueBrush}"
+                            BorderThickness="1"
+                            Margin="0,0,8,0">
+                        <Viewbox Width="15" Height="15">
+                            <Path Width="24"
+                                  Height="24"
+                                  Stretch="Uniform"
+                                  Fill="{StaticResource AccentSkyBlueBrush}"
+                                  Data="{StaticResource IconCrosshair}" />
+                        </Viewbox>
+                    </Border>
+
+                    <TextBlock Text="COMBAT DIRECTOR"
+                               FontSize="13"
+                               FontWeight="Bold"
+                               Foreground="{StaticResource PureWhiteBrush}"
+                               VerticalAlignment="Center"
+                               Margin="0,0,12,0" />
+
+                    <ComboBox x:Name="PresetComboBox"
+                              Width="185"
+                              ItemsSource="{Binding Presets}"
+                              SelectedItem="{Binding SelectedPreset, Mode=TwoWay}"
+                              DisplayMemberPath="PickerLabel"
+                              ToolTip="{Binding SelectedPreset.Description}" />
+
+                    <!-- Save As Flyout Trigger -->
+                    <ToggleButton x:Name="SavePresetFlyoutToggle"
+                                  IsChecked="{Binding IsSavePresetFlyoutOpen, Mode=TwoWay}"
+                                  Margin="6,0,4,0"
+                                  Padding="8,4"
+                                  MinHeight="28"
+                                  ToolTip="Save current configuration as a reusable custom preset.">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Viewbox Width="13" Height="13" Margin="0,0,5,0">
+                                <Path Width="24"
+                                      Height="24"
+                                      Stretch="Uniform"
+                                      Fill="{StaticResource AccentLightBlueBrush}"
+                                      Data="{StaticResource IconSave}" />
+                            </Viewbox>
+                            <TextBlock Text="Save As" FontSize="11.5" />
+                        </StackPanel>
+                    </ToggleButton>
+
+                    <Popup x:Name="SavePresetPopup"
+                           IsOpen="{Binding IsSavePresetFlyoutOpen, Mode=TwoWay}"
+                           PlacementTarget="{Binding ElementName=SavePresetFlyoutToggle}"
+                           Placement="Bottom"
+                           VerticalOffset="4"
+                           StaysOpen="False"
+                           AllowsTransparency="True"
+                           PopupAnimation="Fade">
+                        <Border Style="{StaticResource FlyoutCardBorderStyle}" Width="268">
+                            <StackPanel>
+                                <TextBlock Text="Save Custom Preset"
+                                           Style="{StaticResource SectionHeaderStyle}"
+                                           Margin="0,0,0,4" />
+                                <TextBlock Text="Store your current tuning as a reusable profile."
+                                           Style="{StaticResource MutedLabelStyle}"
+                                           Margin="0,0,0,8" />
+                                <TextBox x:Name="CustomPresetNameTextBox"
+                                         Text="{Binding CustomPresetNameInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                         Margin="0,0,0,8"
+                                         ToolTip="Enter a name for this custom preset." />
+                                <Button Content="Save Preset"
+                                        Style="{StaticResource PrimaryAccentButtonStyle}"
+                                        Command="{Binding SaveCustomPresetCommand}"
+                                        HorizontalAlignment="Right"
+                                        Padding="14,5" />
+                            </StackPanel>
+                        </Border>
+                    </Popup>
+
+                    <!-- Delete Custom Preset Icon Button -->
+                    <Button x:Name="DeletePresetButton"
+                            Style="{StaticResource SubtleIconButtonStyle}"
+                            Command="{Binding DeleteSelectedCustomPresetCommand}"
+                            Width="28"
+                            Height="28"
+                            Padding="0"
+                            ToolTip="Delete the currently selected custom preset.">
+                        <Viewbox Width="13" Height="13">
+                            <Path Width="24"
+                                  Height="24"
+                                  Stretch="Uniform"
+                                  Fill="{StaticResource DangerLightBrush}"
+                                  Data="{StaticResource IconTrash}" />
+                        </Viewbox>
+                    </Button>
+
+                    <!-- Unsaved Indicator -->
+                    <Border Visibility="{Binding HasUnsavedEdits, Converter={StaticResource BoolToVis}}"
+                            Background="{StaticResource WarningSurfaceBrush}"
+                            BorderBrush="{StaticResource AccentAmberBrush}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="7,2"
+                            Margin="8,0,0,0"
+                            VerticalAlignment="Center">
+                        <TextBlock Text="● Unsaved"
+                                   Foreground="{StaticResource WarningBrush}"
+                                   FontSize="10.5"
+                                   FontWeight="SemiBold" />
+                    </Border>
+                </StackPanel>
+
+                <!-- Right: Threat Pill + Chaos + Reset Standard + Apply Live + Live Drawer Toggle -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                    <!-- Threat Assessment Pill -->
+                    <Border x:Name="ThreatBadgeBorder"
+                            BorderThickness="1"
+                            CornerRadius="5"
+                            Padding="9,4"
+                            Margin="0,0,8,0"
+                            ToolTip="{Binding ThreatBreakdownText}">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="{StaticResource SuccessSurfaceBrush}" />
+                                <Setter Property="BorderBrush" Value="{StaticResource SuccessBrush}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding ThreatSeverityKind}" Value="Medium">
+                                        <Setter Property="Background" Value="{StaticResource SelectionBgBrush}" />
+                                        <Setter Property="BorderBrush" Value="{StaticResource AccentBlueBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding ThreatSeverityKind}" Value="High">
+                                        <Setter Property="Background" Value="{StaticResource WarningSurfaceBrush}" />
+                                        <Setter Property="BorderBrush" Value="{StaticResource AccentAmberBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding ThreatSeverityKind}" Value="Omega">
+                                        <Setter Property="Background" Value="{StaticResource DangerSurfaceBrush}" />
+                                        <Setter Property="BorderBrush" Value="{StaticResource DangerBrush}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding ThreatScore, StringFormat='THREAT {0}/100'}"
+                                       Style="{StaticResource TabularTextStyle}"
+                                       FontSize="11"
+                                       FontWeight="Bold"
+                                       Foreground="{StaticResource PureWhiteBrush}"
+                                       Margin="0,0,7,0" />
+                            <TextBlock Text="{Binding ThreatCodename}"
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                       MaxWidth="170"
+                                       TextTrimming="CharacterEllipsis" />
+                            <Border Visibility="{Binding HasChaosArchetype, Converter={StaticResource BoolToVis}}"
+                                    Background="{StaticResource PurpleSurfaceBrush}"
+                                    BorderBrush="{StaticResource PurpleBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="3"
+                                    Padding="5,1"
+                                    Margin="6,0,0,0">
+                                <TextBlock Text="{Binding ChaosArchetypeLabel}"
+                                           FontSize="10"
+                                           Foreground="{StaticResource PurpleAccentBrush}"
+                                           FontWeight="SemiBold" />
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <Button x:Name="ChaosRollButton"
+                            Style="{StaticResource PurpleButtonStyle}"
+                            Command="{Binding ChaosRollCommand}"
+                            Margin="0,0,6,0"
+                            Padding="9,5"
+                            ToolTip="Randomly roll one of the 5 Complete Chaos doctrines and sync live if SE2 is connected.">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Viewbox Width="13" Height="13" Margin="0,0,5,0">
+                                <Path Width="24"
+                                      Height="24"
+                                      Stretch="Uniform"
+                                      Fill="{StaticResource PurpleAccentBrush}"
+                                      Data="{StaticResource IconDiceRandom}" />
+                            </Viewbox>
+                            <TextBlock Text="Chaos" FontSize="11.5" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button x:Name="ResetButton"
+                            Style="{StaticResource DangerOutlineButtonStyle}"
+                            Command="{Binding ResetBackToStandardCommand}"
+                            Margin="0,0,6,0"
+                            Padding="9,5"
+                            ToolTip="Restore all snapshotted vanilla definitions, despawn plugin NPCs, and reset to Vanilla Standard. Already-spawned vanilla NPCs keep their spawn-time stats.">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Viewbox Width="12" Height="12" Margin="0,0,5,0">
+                                <Path Width="24"
+                                      Height="24"
+                                      Stretch="Uniform"
+                                      Fill="{StaticResource DangerLightBrush}"
+                                      Data="{StaticResource IconRotateReset}" />
+                            </Viewbox>
+                            <TextBlock Text="Reset Standard" FontSize="11.5" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button x:Name="ApplyLiveButton"
+                            Command="{Binding ApplyLiveCommand}"
+                            Margin="0,0,4,0"
+                            Padding="10,5"
+                            ToolTip="Save active-profile.json and push settings live to running Space Engineers 2.">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource PrimaryAccentButtonStyle}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsApplyCountdownRunning}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Viewbox Width="13" Height="13" Margin="0,0,5,0">
+                                <Path Width="24"
+                                      Height="24"
+                                      Stretch="Uniform"
+                                      Fill="{StaticResource PureWhiteBrush}"
+                                      Data="{StaticResource IconBoltApply}" />
+                            </Viewbox>
+                            <TextBlock Text="{Binding ApplyLiveButtonText}"
+                                       Style="{StaticResource TabularTextStyle}"
+                                       FontSize="11.5" />
+                        </StackPanel>
+                    </Button>
+
+                    <!-- Active High-Contrast Countdown Badge while 30s Timer is Running -->
+                    <Border x:Name="ActiveApplyCountdownBadge"
+                            Visibility="{Binding IsApplyCountdownRunning, Converter={StaticResource BoolToVis}}"
+                            Background="{StaticResource SelectionBgBrush}"
+                            BorderBrush="{StaticResource WarningBrush}"
+                            BorderThickness="1"
+                            CornerRadius="5"
+                            Margin="0,0,4,0"
+                            Padding="9,4"
+                            MinHeight="28"
+                            VerticalAlignment="Center"
+                            ToolTip="Countdown active — Alt+Tab into Space Engineers 2, or click Now / Cancel.">
+                        <TextBlock Text="{Binding ApplyLiveButtonText, StringFormat='⏱ {0}'}"
+                                   Style="{StaticResource TabularTextStyle}"
+                                   Foreground="{StaticResource WarningBrush}"
+                                   FontWeight="Bold"
+                                   FontSize="11.5"
+                                   VerticalAlignment="Center" />
+                    </Border>
+
+                    <!-- Compact Apply Live Delay Timer Pill + Flyout -->
+                    <ToggleButton x:Name="ApplyTimerFlyoutToggle"
+                                  IsChecked="{Binding IsApplyTimerFlyoutOpen, Mode=TwoWay}"
+                                  Margin="0,0,4,0"
+                                  Padding="7,4"
+                                  MinHeight="28"
+                                  ToolTip="Configure Apply Live countdown delay (gives time to Alt+Tab into Space Engineers 2).">
+                        <TextBlock Text="{Binding ApplyTimerBadgeText, StringFormat='⏱ {0}'}"
+                                   Style="{StaticResource TabularTextStyle}"
+                                   FontSize="11"
+                                   FontWeight="SemiBold" />
+                    </ToggleButton>
+
+                    <Popup x:Name="ApplyTimerPopup"
+                           IsOpen="{Binding IsApplyTimerFlyoutOpen, Mode=TwoWay}"
+                           PlacementTarget="{Binding ElementName=ApplyTimerFlyoutToggle}"
+                           Placement="Bottom"
+                           VerticalOffset="4"
+                           StaysOpen="False"
+                           AllowsTransparency="True"
+                           PopupAnimation="Fade">
+                        <Border Style="{StaticResource FlyoutCardBorderStyle}" Width="280">
+                            <StackPanel>
+                                <TextBlock Text="Apply Live Countdown"
+                                           Style="{StaticResource SectionHeaderStyle}"
+                                           Margin="0,0,0,4" />
+                                <TextBlock Text="Delay live push when SE2 is running so you can switch back into the game."
+                                           Style="{StaticResource MutedLabelStyle}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,0,10" />
+                                <CheckBox x:Name="ApplyCountdownEnabledCheckBox"
+                                          Style="{StaticResource ToggleSwitchStyle}"
+                                          Content="Delay Apply (Alt+Tab into SE2)"
+                                          IsChecked="{Binding IsApplyCountdownEnabled, Mode=TwoWay}"
+                                          Margin="0,0,0,10" />
+                                <Grid IsEnabled="{Binding IsApplyCountdownEnabled}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="74" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0"
+                                               Text="Countdown Delay (0–120 s)"
+                                               Style="{StaticResource SecondaryLabelStyle}"
+                                               VerticalAlignment="Center" />
+                                    <TextBox x:Name="ApplyCountdownSecondsTextBox"
+                                             Grid.Column="1"
+                                             Style="{StaticResource NumericTextBoxStyle}">
+                                        <TextBox.Text>
+                                            <Binding Path="ApplyCountdownSeconds" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged">
+                                                <Binding.ValidationRules>
+                                                    <validation:NumericRangeValidationRule Kind="Int32" MinValue="0" MaxValue="120" FieldLabel="Apply Countdown Seconds" />
+                                                </Binding.ValidationRules>
+                                            </Binding>
+                                        </TextBox.Text>
+                                    </TextBox>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </Popup>
+
+                    <!-- Inline Countdown Controls (Now / Cancel) -->
+                    <Button x:Name="ApplyNowButton"
+                            Content="Now"
+                            Style="{StaticResource SuccessButtonStyle}"
+                            Command="{Binding ApplyImmediatelyCommand}"
+                            Visibility="{Binding IsApplyCountdownRunning, Converter={StaticResource BoolToVis}}"
+                            Margin="0,0,4,0"
+                            Padding="8,4"
+                            MinHeight="28"
+                            FontSize="11"
+                            ToolTip="Skip remaining countdown and apply immediately to Space Engineers 2." />
+
+                    <Button x:Name="CancelApplyCountdownButton"
+                            Content="✕"
+                            Style="{StaticResource DangerOutlineButtonStyle}"
+                            Command="{Binding CancelApplyCountdownCommand}"
+                            Visibility="{Binding IsApplyCountdownRunning, Converter={StaticResource BoolToVis}}"
+                            Margin="0,0,6,0"
+                            Padding="7,4"
+                            MinHeight="28"
+                            FontSize="11"
+                            ToolTip="Cancel the pending Apply Live countdown." />
+
+                    <ToggleButton x:Name="LiveDirectorToggleButton"
+                                  IsChecked="{Binding IsLiveDrawerOpen, Mode=TwoWay}"
+                                  Padding="8,4"
+                                  MinHeight="28"
+                                  ToolTip="Show or hide the Live Director telemetry and tactical trigger drawer.">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Viewbox Width="13" Height="13" Margin="0,0,5,0">
+                                <Path Width="24"
+                                      Height="24"
+                                      Stretch="Uniform"
+                                      Fill="{StaticResource AccentSkyBlueBrush}"
+                                      Data="{StaticResource IconPanelRight}" />
+                            </Viewbox>
+                            <TextBlock Text="Live" FontSize="11.5" FontWeight="SemiBold" />
+                            <Border Visibility="{Binding Bridge.IsConnected, Converter={StaticResource BoolToVis}}"
+                                    Background="{StaticResource DangerSurfaceBrush}"
+                                    BorderBrush="{StaticResource DangerBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Padding="5,0"
+                                    Margin="5,0,0,0">
+                                <TextBlock Text="{Binding Bridge.HostilesAlive}"
+                                           Style="{StaticResource TabularTextStyle}"
+                                           Foreground="{StaticResource DangerLightBrush}"
+                                           FontSize="10"
+                                           FontWeight="Bold" />
+                            </Border>
+                        </StackPanel>
+                    </ToggleButton>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Row 1: Main 3-Column Workspace (220 DIP Sidebar Rail | Center Section Canvas | Collapsible 280 DIP Live Drawer) -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="220" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Col 0: Left Sidebar Navigation Rail -->
+            <Border Grid.Column="0"
+                    Background="{StaticResource SidebarSurfaceBrush}"
+                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                    BorderThickness="0,0,1,0"
+                    Padding="10,12">
+                <DockPanel LastChildFill="True">
+                    <!-- SE2 Bridge Connection & Launch Card -->
+                    <Border DockPanel.Dock="Top"
+                            Background="{StaticResource BgCardBrush}"
+                            BorderBrush="{StaticResource BorderCardInnerBrush}"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="10"
+                            Margin="0,0,0,12">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <Ellipse Grid.Column="0"
+                                         Width="8"
+                                         Height="8"
+                                         Margin="0,0,7,0"
+                                         VerticalAlignment="Center">
+                                    <Ellipse.Style>
+                                        <Style TargetType="Ellipse">
+                                            <Setter Property="Fill" Value="{StaticResource TextMutedBrush}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Bridge.ConnectionStateKind}" Value="Connected">
+                                                    <Setter Property="Fill" Value="{StaticResource SuccessBrush}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Bridge.ConnectionStateKind}" Value="Warning">
+                                                    <Setter Property="Fill" Value="{StaticResource WarningBrush}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Bridge.ConnectionStateKind}" Value="Checking">
+                                                    <Setter Property="Fill" Value="{StaticResource InfoCyanBrush}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Ellipse.Style>
+                                </Ellipse>
+
+                                <TextBlock Grid.Column="1"
+                                           Text="{Binding Bridge.ConnectionBadgeText}"
+                                           FontSize="11.5"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                           VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" />
+
+                                <ToggleButton x:Name="ConnectionPillToggle"
+                                              Grid.Column="2"
+                                              Style="{StaticResource CompactIconToggleButtonStyle}"
+                                              IsChecked="{Binding Bridge.IsConnectionSettingsExpanded, Mode=TwoWay}"
+                                              Width="24"
+                                              Height="24"
+                                              ToolTip="Configure loopback bridge port/token, Space Engineers 2 path, and logs.">
+                                    <Viewbox Width="13" Height="13">
+                                        <Path Width="24"
+                                              Height="24"
+                                              Stretch="Uniform"
+                                              Fill="{StaticResource TextSubtleBrush}"
+                                              Data="{StaticResource IconGear}" />
+                                    </Viewbox>
+                                </ToggleButton>
+                            </Grid>
+
+                            <Button x:Name="LaunchSe2Button"
+                                    Style="{StaticResource SuccessButtonStyle}"
+                                    Command="{Binding Bridge.LaunchSe2Command}"
+                                    HorizontalAlignment="Stretch"
+                                    Padding="8,6"
+                                    ToolTip="Launch SpaceEngineers2.exe with the Combat Director bridge plugin and a per-launch loopback Bearer token.">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Viewbox Width="13" Height="13" Margin="0,0,6,0">
+                                        <Path Width="24"
+                                              Height="24"
+                                              Stretch="Uniform"
+                                              Fill="{StaticResource PureWhiteBrush}"
+                                              Data="{StaticResource IconRocketLaunch}" />
+                                    </Viewbox>
+                                    <TextBlock Text="Launch SE2" FontSize="12" />
+                                </StackPanel>
+                            </Button>
+
+                            <!-- Connection Settings Popover -->
+                            <Popup x:Name="ConnectionSettingsPopup"
+                                   IsOpen="{Binding Bridge.IsConnectionSettingsExpanded, Mode=TwoWay}"
+                                   PlacementTarget="{Binding ElementName=ConnectionPillToggle}"
+                                   Placement="Right"
+                                   HorizontalOffset="8"
+                                   StaysOpen="False"
+                                   AllowsTransparency="True"
+                                   PopupAnimation="Fade">
+                                <Border Style="{StaticResource FlyoutCardBorderStyle}" Width="350">
+                                    <StackPanel>
+                                        <TextBlock Text="Bridge &amp; Launch Settings"
+                                                   Style="{StaticResource SectionHeaderStyle}"
+                                                   Margin="0,0,0,8" />
+
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="92" />
+                                                <ColumnDefinition Width="10" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Loopback Port" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,3" />
+                                                <TextBox Style="{StaticResource NumericTextBoxStyle}">
+                                                    <TextBox.Text>
+                                                        <Binding Path="Bridge.Port" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                                            <Binding.ValidationRules>
+                                                                <validation:NumericRangeValidationRule Kind="Int32" MinValue="1" MaxValue="65535" FieldLabel="Bridge Port" />
+                                                            </Binding.ValidationRules>
+                                                        </Binding>
+                                                    </TextBox.Text>
+                                                </TextBox>
+                                            </StackPanel>
+
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="Bearer Token (Optional)" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,3" />
+                                                <TextBox Text="{Binding Bridge.BearerToken, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                         ToolTip="Leave blank on launch to generate a secure 64-char random token automatically." />
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <StackPanel Margin="0,0,0,8">
+                                            <TextBlock Text="SE2 Install Directory Override" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,3" />
+                                            <TextBox Text="{Binding Bridge.Se2InstallDirOverride, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                     ToolTip="Defaults to C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers2" />
+                                        </StackPanel>
+
+                                        <StackPanel Margin="0,0,0,10">
+                                            <TextBlock Text="Plugin DLL Path Override" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,3" />
+                                            <TextBox Text="{Binding Bridge.PluginDllPathOverride, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                     ToolTip="Auto-resolves beside app executable or under companion\SE2CombatDirectorBridge\bin." />
+                                        </StackPanel>
+
+                                        <CheckBox Content="Auto-poll live telemetry (2.5 s)"
+                                                  IsChecked="{Binding Bridge.AutoPollTelemetry, Mode=TwoWay}"
+                                                  Margin="0,0,0,10" />
+
+                                        <UniformGrid Columns="3" Margin="0,0,0,10">
+                                            <Button Content="Probe Health" Command="{Binding Bridge.ProbeHealthCommand}" Margin="0,0,4,0" Padding="6,4" FontSize="11" />
+                                            <Button Content="Refresh" Command="{Binding Bridge.RefreshTelemetryCommand}" Margin="2,0,2,0" Padding="6,4" FontSize="11" />
+                                            <Button Content="Open Logs" Command="{Binding Bridge.OpenLogsFolderCommand}" Margin="4,0,0,0" Padding="6,4" FontSize="11" />
+                                        </UniformGrid>
+
+                                        <Border Background="{StaticResource InsetStripBgBrush}"
+                                                BorderBrush="{StaticResource BorderCardInnerBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="4"
+                                                Padding="8,6">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Bridge.BridgeSummaryText}"
+                                                           Style="{StaticResource MutedLabelStyle}"
+                                                           TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding Bridge.LastCheckedText}"
+                                                           Foreground="{StaticResource TextDimBrush}"
+                                                           FontSize="10.5"
+                                                           Margin="0,3,0,0" />
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
+                            </Popup>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Navigation Header -->
+                    <TextBlock DockPanel.Dock="Top"
+                               Text="CONFIGURATION"
+                               Foreground="{StaticResource TextDimBrush}"
+                               FontSize="10"
+                               FontWeight="Bold"
+                               Margin="8,0,0,6" />
+
+                    <!-- Section Navigation Rail -->
+                    <ListBox x:Name="SectionNavList"
+                             Style="{StaticResource SidebarNavListBoxStyle}"
+                             ItemContainerStyle="{StaticResource SidebarNavItemStyle}"
+                             ItemsSource="{Binding Sections}"
+                             SelectedIndex="{Binding SelectedTabIndex, Mode=TwoWay}">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:ISectionPageViewModel}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <Viewbox Grid.Column="0" Width="15" Height="15" Margin="0,0,9,0" VerticalAlignment="Center">
+                                        <Path Width="24"
+                                              Height="24"
+                                              Stretch="Uniform"
+                                              Fill="{StaticResource AccentSkyBlueBrush}"
+                                              Data="{Binding IconKey, Converter={StaticResource ResourceKeyToGeometry}}" />
+                                    </Viewbox>
+
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding NavigationTitle}"
+                                               VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"
+                                               FontSize="12" />
+
+                                    <Border Grid.Column="2"
+                                            Visibility="{Binding IsStatusBadgeActive, Converter={StaticResource BoolToVis}}"
+                                            Background="{StaticResource SurfaceSlateBrush}"
+                                            BorderBrush="{StaticResource AccentBlueBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="6,1"
+                                            Margin="6,0,0,0"
+                                            VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding StatusBadgeText}"
+                                                   Foreground="{StaticResource AccentLightBlueBrush}"
+                                                   FontSize="9.5"
+                                                   FontWeight="SemiBold" />
+                                    </Border>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+            </Border>
+
+            <!-- Col 1: Centered 2-Column Adaptive Section Workspace -->
+            <ScrollViewer Grid.Column="1"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          Background="{StaticResource BgCanvasBrush}">
+                <Grid MaxWidth="1160" Margin="20,16,20,24">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Active Page Header -->
+                    <Grid Grid.Row="0" Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="{Binding SelectedSection.NavigationTitle}"
+                                       Style="{StaticResource PageTitleStyle}" />
+                            <TextBlock Text="{Binding SelectedSection.PageSubtitle}"
+                                       Style="{StaticResource PageSubtitleStyle}"
+                                       Margin="0,3,0,0" />
+                        </StackPanel>
+
+                        <Border Grid.Column="1"
+                                Background="{StaticResource SurfaceSlateBrush}"
+                                BorderBrush="{StaticResource BorderSlateBrush}"
+                                BorderThickness="1"
+                                CornerRadius="4"
+                                Padding="9,4"
+                                VerticalAlignment="Center"
+                                Margin="12,0,0,0">
+                            <TextBlock Text="{Binding ActiveProfileSummaryText}"
+                                       FontSize="11.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource AccentLightBlueBrush}" />
+                        </Border>
+                    </Grid>
+
+                    <!-- Active Section View -->
+                    <ContentControl Grid.Row="1"
+                                    Content="{Binding SelectedSection}"
+                                    Focusable="False" />
+                </Grid>
+            </ScrollViewer>
+
+            <!-- Col 2: Collapsible Right-Hand Live Director Drawer (280 DIP) -->
+            <Border x:Name="LiveDirectorDrawer"
+                    Grid.Column="2"
+                    Width="280"
+                    Background="{StaticResource DrawerSurfaceBrush}"
+                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                    BorderThickness="1,0,0,0"
+                    Padding="12"
+                    Visibility="{Binding IsLiveDrawerOpen, Converter={StaticResource BoolToVis}}">
+                <DockPanel LastChildFill="True">
+                    <!-- Drawer Header -->
+                    <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                            <TextBlock Text="LIVE DIRECTOR"
+                                       Foreground="{StaticResource PureWhiteBrush}"
+                                       FontSize="11.5"
+                                       FontWeight="Bold" />
+                            <TextBlock Text="{Binding Bridge.ConnectionBadgeText}"
+                                       Style="{StaticResource MutedLabelStyle}" />
+                        </StackPanel>
+                        <Button Grid.Column="1"
+                                Content="Refresh"
+                                Style="{StaticResource SubtleIconButtonStyle}"
+                                Command="{Binding Bridge.RefreshTelemetryCommand}"
+                                FontSize="11"
+                                Padding="8,3"
+                                MinHeight="24" />
+                    </Grid>
+
+                    <!-- 2x3 KPI Telemetry Grid -->
+                    <UniformGrid DockPanel.Dock="Top" Columns="2" Margin="0,0,0,10">
+                        <Border Style="{StaticResource KpiTileBorderStyle}" Margin="0,0,4,6">
+                            <StackPanel>
+                                <TextBlock Text="HOSTILES" Foreground="{StaticResource TextDimBrush}" FontSize="9.5" FontWeight="Bold" />
+                                <TextBlock Text="{Binding Bridge.HostilesAlive}"
+                                           Style="{StaticResource TabularTextStyle}"
+                                           Foreground="{StaticResource DangerLightBrush}"
+                                           FontSize="16"
+                                           FontWeight="Bold"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource KpiTileBorderStyle}" Margin="4,0,0,6">
+                            <StackPanel>
+                                <TextBlock Text="BOATMEN / JETPACK" Foreground="{StaticResource TextDimBrush}" FontSize="9.5" FontWeight="Bold" />
+                                <TextBlock Style="{StaticResource TabularTextStyle}" FontSize="15" FontWeight="Bold" Margin="0,2,0,0">
+                                    <Run Text="{Binding Bridge.BoatmenAlive, Mode=OneWay}" Foreground="{StaticResource WarningBrush}" />
+                                    <Run Text=" / " Foreground="{StaticResource TextDimBrush}" />
+                                    <Run Text="{Binding Bridge.JetpackHostilesAlive, Mode=OneWay}" Foreground="{StaticResource InfoCyanBrush}" />
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource KpiTileBorderStyle}" Margin="0,0,4,6">
+                            <StackPanel>
+                                <TextBlock Text="PLUGIN NPCS" Foreground="{StaticResource TextDimBrush}" FontSize="9.5" FontWeight="Bold" />
+                                <TextBlock Style="{StaticResource TabularTextStyle}" FontSize="14" FontWeight="Bold" Margin="0,2,0,0">
+                                    <Run Text="{Binding Bridge.TrackedPluginNpcs, Mode=OneWay}" Foreground="{StaticResource TextPrimaryBrush}" />
+                                    <Run Text=" / " Foreground="{StaticResource TextDimBrush}" />
+                                    <Run Text="{Binding Bridge.MaxActivePluginNpcs, Mode=OneWay}" Foreground="{StaticResource TextMutedBrush}" />
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource KpiTileBorderStyle}" Margin="4,0,0,6">
+                            <StackPanel>
+                                <TextBlock Text="WAVE / NEXT" Foreground="{StaticResource TextDimBrush}" FontSize="9.5" FontWeight="Bold" />
+                                <TextBlock Style="{StaticResource TabularTextStyle}" FontSize="12.5" FontWeight="SemiBold" Margin="0,3,0,0" TextTrimming="CharacterEllipsis">
+                                    <Run Text="#" Foreground="{StaticResource TextDimBrush}" />
+                                    <Run Text="{Binding Bridge.CurrentWaveNumber, Mode=OneWay}" Foreground="{StaticResource AccentLightBlueBrush}" FontWeight="Bold" />
+                                    <Run Text=" · " Foreground="{StaticResource TextDimBrush}" />
+                                    <Run Text="{Binding Bridge.NextWaveCountdownText, Mode=OneWay}" Foreground="{StaticResource TextPrimaryBrush}" />
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource KpiTileBorderStyle}" Margin="0,0,4,6">
+                            <StackPanel>
+                                <TextBlock Text="BASE ANCHOR" Foreground="{StaticResource TextDimBrush}" FontSize="9.5" FontWeight="Bold" />
+                                <TextBlock Text="{Binding Bridge.NearestGridSummaryText}"
+                                           Style="{StaticResource TabularTextStyle}"
+                                           Foreground="{StaticResource SuccessBrush}"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Bridge.NearestGridSummaryText}"
+                                           Margin="0,3,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource KpiTileBorderStyle}" Margin="4,0,0,6">
+                            <StackPanel>
+                                <TextBlock Text="SMOKE / PARA" Foreground="{StaticResource TextDimBrush}" FontSize="9.5" FontWeight="Bold" />
+                                <TextBlock Style="{StaticResource TabularTextStyle}" FontSize="13.5" FontWeight="SemiBold" Margin="0,2,0,0">
+                                    <Run Text="{Binding Bridge.ActiveSmokeEffects, Mode=OneWay}" Foreground="{StaticResource TextPrimaryBrush}" />
+                                    <Run Text=" / " Foreground="{StaticResource TextDimBrush}" />
+                                    <Run Text="{Binding Bridge.ActiveParatroopers, Mode=OneWay}" Foreground="{StaticResource AccentSkyBlueBrush}" />
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource KpiTileBorderStyle}" Margin="0,0,4,0">
+                            <StackPanel>
+                                <TextBlock Text="SUPPLY DROPS" Foreground="{StaticResource TextDimBrush}" FontSize="9.5" FontWeight="Bold" />
+                                <TextBlock Text="{Binding Bridge.ActiveSupplyDrops}"
+                                           Style="{StaticResource TabularTextStyle}"
+                                           Foreground="{StaticResource WarningBrush}"
+                                           FontSize="14"
+                                           FontWeight="Bold"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource KpiTileBorderStyle}" Margin="4,0,0,6">
+                            <StackPanel>
+                                <TextBlock Text="ANTENNAS" Foreground="{StaticResource TextDimBrush}" FontSize="9.5" FontWeight="Bold" />
+                                <TextBlock Text="{Binding Bridge.DetectedPlayerAntennas}"
+                                           Style="{StaticResource TabularTextStyle}"
+                                           Foreground="{StaticResource InfoCyanBrush}"
+                                           FontSize="14"
+                                           FontWeight="Bold"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource KpiTileBorderStyle}" Margin="0,0,4,6">
+                            <StackPanel>
+                                <TextBlock Text="BASE TIER" Foreground="{StaticResource TextDimBrush}" FontSize="9.5" FontWeight="Bold" />
+                                <TextBlock Text="{Binding Bridge.BaseThreatTierText}"
+                                           Style="{StaticResource TabularTextStyle}"
+                                           Foreground="{StaticResource AccentLightBlueBrush}"
+                                           FontSize="10.5"
+                                           FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Bridge.BaseThreatTierText}"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource KpiTileBorderStyle}" Margin="4,0,0,6">
+                            <StackPanel>
+                                <TextBlock Text="TIME / AUDIO" Foreground="{StaticResource TextDimBrush}" FontSize="9.5" FontWeight="Bold" />
+                                <TextBlock Style="{StaticResource TabularTextStyle}" FontSize="10.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0">
+                                    <Run Text="{Binding Bridge.DayNightDisplayText, Mode=OneWay}" Foreground="{StaticResource TextPrimaryBrush}" />
+                                    <Run Text=" · " Foreground="{StaticResource TextDimBrush}" />
+                                    <Run Text="{Binding Bridge.NightVisionStatusText, Mode=OneWay}" Foreground="{StaticResource SuccessBrush}" />
+                                    <Run Text=" · " Foreground="{StaticResource TextDimBrush}" />
+                                    <Run Text="{Binding Bridge.InCombatMusicState, Mode=OneWay}" Foreground="{StaticResource InfoCyanBrush}" />
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource KpiTileBorderStyle}" Margin="0,0,4,0">
+                            <StackPanel>
+                                <TextBlock Text="WINGMAN / RP" Foreground="{StaticResource TextDimBrush}" FontSize="9.5" FontWeight="Bold" />
+                                <TextBlock Style="{StaticResource TabularTextStyle}" FontSize="10.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0">
+                                    <Run Text="{Binding Bridge.WingmanStatusText, Mode=OneWay}" Foreground="{StaticResource SuccessBrush}" />
+                                    <Run Text=" · " Foreground="{StaticResource TextDimBrush}" />
+                                    <Run Text="{Binding Bridge.RequisitionPoints, Mode=OneWay}" Foreground="{StaticResource WarningBrush}" />
+                                    <Run Text="RP" Foreground="{StaticResource WarningBrush}" />
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource KpiTileBorderStyle}" Margin="4,0,0,0">
+                            <StackPanel>
+                                <TextBlock Text="NEMESIS / EVAC" Foreground="{StaticResource TextDimBrush}" FontSize="9.5" FontWeight="Bold" />
+                                <TextBlock Style="{StaticResource TabularTextStyle}" FontSize="10.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0">
+                                    <Run Text="{Binding Bridge.ActiveNemesisName, Mode=OneWay}" Foreground="{StaticResource DangerLightBrush}" />
+                                    <Run Text=" · " Foreground="{StaticResource TextDimBrush}" />
+                                    <Run Text="{Binding Bridge.EvacuationCountdownText, Mode=OneWay}" Foreground="{StaticResource WarningBrush}" />
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+                    </UniformGrid>
+
+                    <Border DockPanel.Dock="Top"
+                            Background="{StaticResource InsetStripBgBrush}"
+                            BorderBrush="{StaticResource BorderCardInnerBrush}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="7,4"
+                            Margin="0,0,0,8">
+                        <TextBlock Text="{Binding Bridge.ActiveObjectiveSummary}"
+                                   Style="{StaticResource MutedLabelStyle}"
+                                   FontSize="10.5"
+                                   TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding Bridge.ActiveObjectiveSummary}" />
+                    </Border>
+
+                    <!-- Tactical Trigger Buttons -->
+                    <TextBlock DockPanel.Dock="Top"
+                               Text="TACTICAL TRIGGERS"
+                               Foreground="{StaticResource TextDimBrush}"
+                               FontSize="10"
+                               FontWeight="Bold"
+                               Margin="0,4,0,6" />
+
+                    <UniformGrid DockPanel.Dock="Top" Columns="2" Margin="0,0,0,12">
+                        <Button x:Name="SpawnWaveButton"
+                                Content="Spawn Wave"
+                                Command="{Binding Bridge.SpawnWaveNowCommand}"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="{Binding Bridge.SpawnWaveToolTip}"
+                                FontSize="11"
+                                Padding="6,5"
+                                Margin="0,0,4,6" />
+                        <Button x:Name="SpawnParatroopersButton"
+                                Content="Paratroopers"
+                                Command="{Binding Bridge.SpawnParatroopersNowCommand}"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="{Binding Bridge.SpawnParatroopersToolTip}"
+                                FontSize="11"
+                                Padding="6,5"
+                                Margin="4,0,0,6" />
+                        <Button x:Name="UnleashRamboButton"
+                                Content="Unleash Rambo"
+                                Command="{Binding Bridge.UnleashRamboNowCommand}"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="{Binding Bridge.UnleashRamboToolTip}"
+                                FontSize="11"
+                                Padding="6,5"
+                                Margin="0,0,4,6" />
+                        <Button x:Name="FlashbangButton"
+                                Content="Flashbang"
+                                Command="{Binding Bridge.TriggerFlashbangCommand}"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="{Binding Bridge.TriggerFlashbangToolTip}"
+                                FontSize="11"
+                                Padding="6,5"
+                                Margin="4,0,0,6" />
+                        <Button x:Name="SupplyDropButton"
+                                Content="Supply Drop"
+                                Command="{Binding Bridge.SpawnSupplyDropNowCommand}"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="{Binding Bridge.SpawnSupplyDropToolTip}"
+                                FontSize="11"
+                                Padding="6,5"
+                                Margin="0,0,4,6" />
+                        <Button x:Name="GrenadeTestButton"
+                                Content="Grenade Test"
+                                Command="{Binding Bridge.TriggerGrenadeExplosionCommand}"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="{Binding Bridge.TriggerGrenadeExplosionToolTip}"
+                                FontSize="11"
+                                Padding="6,5"
+                                Margin="4,0,0,6" />
+                        <Button x:Name="ClearPluginNpcsButton"
+                                Content="Clear NPCs"
+                                Command="{Binding Bridge.ClearPluginNpcsCommand}"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="{Binding Bridge.ClearPluginNpcsToolTip}"
+                                FontSize="11"
+                                Padding="6,5"
+                                Margin="0,0,4,6" />
+                        <Button x:Name="ClearWeatherButton"
+                                Content="Clear Weather"
+                                Command="{Binding Bridge.ClearWeatherCommand}"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="{Binding Bridge.ClearWeatherToolTip}"
+                                FontSize="11"
+                                Padding="6,5"
+                                Margin="4,0,0,6" />
+                        <Button x:Name="ToggleNightVisionButton"
+                                Content="Night Vision"
+                                Command="{Binding Bridge.ToggleNightVisionCommand}"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="{Binding Bridge.ToggleNightVisionToolTip}"
+                                FontSize="11"
+                                Padding="6,5"
+                                Margin="0,0,4,0" />
+                    </UniformGrid>
+
+                    <!-- Live Definitions Footer -->
+                    <Border DockPanel.Dock="Bottom"
+                            Background="{StaticResource InsetStripBgBrush}"
+                            BorderBrush="{StaticResource BorderCardInnerBrush}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="8,6"
+                            Margin="0,10,0,0">
+                        <TextBlock Text="{Binding Bridge.LiveDefinitionsSummaryText}"
+                                   Style="{StaticResource MutedLabelStyle}"
+                                   FontSize="10.5"
+                                   TextWrapping="Wrap" />
+                    </Border>
+
+                    <!-- Active Tracked Entities Feed -->
+                    <DockPanel LastChildFill="True">
+                        <Grid DockPanel.Dock="Top" Margin="0,0,0,6">
+                            <TextBlock Text="ACTIVE TRACKED NPCS"
+                                       Foreground="{StaticResource TextDimBrush}"
+                                       FontSize="10"
+                                       FontWeight="Bold"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding Bridge.ActiveNpcs.Count}"
+                                       Style="{StaticResource TabularTextStyle}"
+                                       Foreground="{StaticResource TextMutedBrush}"
+                                       FontSize="10.5"
+                                       HorizontalAlignment="Right" />
+                        </Grid>
+
+                        <Border Background="{StaticResource InsetStripBgBrush}"
+                                BorderBrush="{StaticResource BorderCardInnerBrush}"
+                                BorderThickness="1"
+                                CornerRadius="5"
+                                Padding="6">
+                            <Grid>
+                                <TextBlock Text="No tracked entities yet. Connect to a live SE2 world to stream active hostiles."
+                                           Style="{StaticResource MutedLabelStyle}"
+                                           TextWrapping="Wrap"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           TextAlignment="Center"
+                                           Margin="8"
+                                           Visibility="{Binding Bridge.HasActiveNpcs, Converter={StaticResource InverseBoolToVis}}" />
+
+                                <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                              HorizontalScrollBarVisibility="Disabled"
+                                              Visibility="{Binding Bridge.HasActiveNpcs, Converter={StaticResource BoolToVis}}">
+                                    <ItemsControl ItemsSource="{Binding Bridge.ActiveNpcs}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border BorderBrush="{StaticResource RowDividerBrush}"
+                                                        BorderThickness="0,0,0,1"
+                                                        Padding="4,5">
+                                                    <Grid>
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto" />
+                                                            <RowDefinition Height="Auto" />
+                                                        </Grid.RowDefinitions>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+
+                                                        <TextBlock Grid.Row="0"
+                                                                   Grid.Column="0"
+                                                                   Text="{Binding Alertness, TargetNullValue='Hostile'}"
+                                                                   FontSize="11.5"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                                                   TextTrimming="CharacterEllipsis" />
+
+                                                        <TextBlock Grid.Row="0"
+                                                                   Grid.Column="1"
+                                                                   Text="{Binding DistanceMeters, StringFormat='{}{0:0} m', TargetNullValue='--'}"
+                                                                   Style="{StaticResource TabularTextStyle}"
+                                                                   Foreground="{StaticResource AccentLightBlueBrush}"
+                                                                   FontSize="11" />
+
+                                                        <TextBlock Grid.Row="1"
+                                                                   Grid.Column="0"
+                                                                   Grid.ColumnSpan="2"
+                                                                   Text="{Binding Converter={StaticResource ActiveNpcHealthSummary}}"
+                                                                   Style="{StaticResource TabularTextStyle}"
+                                                                   Foreground="{StaticResource TextMutedBrush}"
+                                                                   FontSize="10.5"
+                                                                   Margin="0,2,0,0" />
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </Grid>
+                        </Border>
+                    </DockPanel>
+                </DockPanel>
+            </Border>
+        </Grid>
+
+        <!-- Row 2: Slim 28 DIP Footer Status Bar -->
+        <Border Grid.Row="2"
+                Background="{StaticResource SurfaceStatusBarBrush}"
+                BorderBrush="{StaticResource BorderSubtleBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="12,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Column="0"
+                           Text="{Binding StatusMessage}"
+                           Foreground="{StaticResource TextSecondaryBrush}"
+                           FontSize="11"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" />
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <TextBlock Text="{Binding CurrentDpiScaleText}"
+                               Style="{StaticResource TabularTextStyle}"
+                               Foreground="{StaticResource TextDimBrush}"
+                               FontSize="10.5"
+                               Margin="0,0,10,0" />
+                    <TextBlock Text="In-memory edits only · Save-safe"
+                               Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="10.5"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

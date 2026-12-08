@@ -1,0 +1,236 @@
+<UserControl x:Class="SE2CombatDirector.App.Views.SquadsAndModesTabView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SE2CombatDirector.App.Controls"
+             xmlns:validation="clr-namespace:SE2CombatDirector.App.Validation">
+    <controls:ResponsiveTwoColumnPanel>
+        <!-- Card 1: Periodic Siege Waves -->
+        <controls:SectionCardControl Title="Periodic Siege Waves"
+                                     Subtitle="Timed hostile assaults targeting your base or position."
+                                     IconKey="IconSquads">
+            <controls:SectionCardControl.HeaderRightContent>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Enabled"
+                          IsChecked="{Binding WavesEnabled, Mode=TwoWay}" />
+            </controls:SectionCardControl.HeaderRightContent>
+
+            <StackPanel IsEnabled="{Binding WavesEnabled}">
+                <controls:StatRowControl DataContext="{Binding WaveIntervalMinutes}" />
+
+                <Grid Margin="0,10,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="10" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="Formation Geometry" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,4" />
+                        <ComboBox ItemsSource="{Binding WaveFormations}"
+                                  SelectedValue="{Binding WaveFormation, Mode=TwoWay}"
+                                  SelectedValuePath="Value"
+                                  DisplayMemberPath="DisplayName" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="Primary Target Anchor"
+                                   Style="{StaticResource MutedLabelStyle}"
+                                   Margin="0,0,0,4"
+                                   ToolTip="Resolves the nearest player-owned base grid with fallback to your character." />
+                        <ComboBox ItemsSource="{Binding WaveTargets}"
+                                  SelectedValue="{Binding WaveTarget, Mode=TwoWay}"
+                                  SelectedValuePath="Value"
+                                  DisplayMemberPath="DisplayName" />
+                    </StackPanel>
+                </Grid>
+
+                <Grid Margin="0,4,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="10" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="10" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="Spawn Min Radius (m)" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Style="{StaticResource NumericTextBoxStyle}">
+                            <TextBox.Text>
+                                <Binding Path="WaveSpawnMinRadiusMeters" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                    <Binding.ValidationRules>
+                                        <validation:NumericRangeValidationRule Kind="Double" MinValue="10" FieldLabel="Wave Min Radius" />
+                                    </Binding.ValidationRules>
+                                </Binding>
+                            </TextBox.Text>
+                        </TextBox>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="Spawn Max Radius (m)" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Style="{StaticResource NumericTextBoxStyle}">
+                            <TextBox.Text>
+                                <Binding Path="WaveSpawnMaxRadiusMeters" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                    <Binding.ValidationRules>
+                                        <validation:NumericRangeValidationRule Kind="Double" MinValue="10" FieldLabel="Wave Max Radius" />
+                                    </Binding.ValidationRules>
+                                </Binding>
+                            </TextBox.Text>
+                        </TextBox>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="4">
+                        <TextBlock Text="Escalation % / Wave" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Style="{StaticResource NumericTextBoxStyle}" IsEnabled="{Binding WaveEscalateOverTime}">
+                            <TextBox.Text>
+                                <Binding Path="WaveEscalationPercentPerWave" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                    <Binding.ValidationRules>
+                                        <validation:NumericRangeValidationRule Kind="Double" MinValue="0" FieldLabel="Wave Escalation %" />
+                                    </Binding.ValidationRules>
+                                </Binding>
+                            </TextBox.Text>
+                        </TextBox>
+                    </StackPanel>
+                </Grid>
+
+                <CheckBox Content="Escalate squad size with each wave"
+                          IsChecked="{Binding WaveEscalateOverTime, Mode=TwoWay}"
+                          Margin="0,4,0,0" />
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 2: Orbital Paratroopers -->
+        <controls:SectionCardControl Title="Orbital Paratroopers"
+                                     Subtitle="Airborne drop squads with controlled descent and flares."
+                                     IconKey="IconRocketLaunch">
+            <controls:SectionCardControl.HeaderRightContent>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Enabled"
+                          IsChecked="{Binding ParatroopersEnabled, Mode=TwoWay}" />
+            </controls:SectionCardControl.HeaderRightContent>
+
+            <StackPanel IsEnabled="{Binding ParatroopersEnabled}">
+                <Grid Margin="0,2,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="10" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="Drop Target" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,4" />
+                        <ComboBox ItemsSource="{Binding DropTargets}"
+                                  SelectedValue="{Binding ParatrooperDropTarget, Mode=TwoWay}"
+                                  SelectedValuePath="Value"
+                                  DisplayMemberPath="DisplayName" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="Drop-Zone Dispersion" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,4" />
+                        <ComboBox ItemsSource="{Binding DropPatterns}"
+                                  SelectedValue="{Binding ParatrooperDropPattern, Mode=TwoWay}"
+                                  SelectedValuePath="Value"
+                                  DisplayMemberPath="DisplayName" />
+                    </StackPanel>
+                </Grid>
+
+                <controls:StatRowControl DataContext="{Binding ParatrooperDropHeightMeters}" />
+                <controls:StatRowControl DataContext="{Binding ParatrooperSquadSize}" />
+                <CheckBox Content="Deploy Native SE2 4.1.1 Jetpack Troopers in Drop Squads"
+                          IsChecked="{Binding UseJetpackAirborneTroopers, Mode=TwoWay}"
+                          Margin="0,8,0,2" />
+                <StackPanel IsEnabled="{Binding UseJetpackAirborneTroopers}">
+                    <controls:StatRowControl DataContext="{Binding JetpackTrooperSharePercentStat}" />
+                </StackPanel>
+                <CheckBox Content="Spawn arrival smoke &amp; orange flare at drop zone"
+                          IsChecked="{Binding SpawnArrivalSmokeAndFlare, Mode=TwoWay}"
+                          Margin="0,8,0,0" />
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 3: False-Safety Ambush -->
+        <controls:SectionCardControl Title="False-Safety Ambush"
+                                     Subtitle="Counter-attack squads triggered when lingering at cleared grids."
+                                     IconKey="IconAlert">
+            <controls:SectionCardControl.HeaderRightContent>
+                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                          Content="Enabled"
+                          IsChecked="{Binding AmbushEnabled, Mode=TwoWay}" />
+            </controls:SectionCardControl.HeaderRightContent>
+
+            <StackPanel IsEnabled="{Binding AmbushEnabled}">
+                <controls:StatRowControl DataContext="{Binding AmbushLingerMinutes}" />
+                <controls:StatRowControl DataContext="{Binding AmbushSquadSize}" />
+            </StackPanel>
+        </controls:SectionCardControl>
+
+        <!-- Card 4: Complete Chaos & Performance Guardrails -->
+        <controls:SectionCardControl Title="Complete Chaos &amp; Performance Guardrails"
+                                     Subtitle="Dynamic doctrine rolls and simulation safety caps."
+                                     IconKey="IconDiceRandom">
+            <StackPanel>
+                <StackPanel Margin="0,2,0,8">
+                    <CheckBox Content="Complete Chaos Mode"
+                              IsChecked="{Binding ChaosEnabled, Mode=TwoWay}"
+                              Margin="0,3" />
+                    <CheckBox Content="Randomize Doctrine Per Encounter"
+                              IsChecked="{Binding RandomizeDoctrinePerEncounter, Mode=TwoWay}"
+                              IsEnabled="{Binding ChaosEnabled}"
+                              Margin="0,3" />
+                    <CheckBox Content="Despawn Plugin NPCs on World Save / Unload"
+                              IsChecked="{Binding DespawnPluginNpcsOnSaveOrUnload, Mode=TwoWay}"
+                              Margin="0,3"
+                              ToolTip="Ensures clean vanilla saves with zero lingering plugin entities." />
+                </StackPanel>
+
+                <controls:StatRowControl DataContext="{Binding MaxActivePluginNpcsStat}" />
+                <controls:StatRowControl DataContext="{Binding AutoDespawnDistanceStat}" />
+
+                <StackPanel Margin="0,10,0,0">
+                    <TextBlock Text="Dead NPC Corpse Cleanup (Preserves Living NPCs &amp; Loot Backpacks)"
+                               Style="{StaticResource MutedLabelStyle}"
+                               Margin="0,0,0,4" />
+                    <ComboBox ItemsSource="{Binding DeadNpcCleanupModes}"
+                              SelectedValue="{Binding DeadNpcCleanup, Mode=TwoWay}"
+                              SelectedValuePath="Value"
+                              DisplayMemberPath="DisplayName"
+                              ToolTip="Automatically clears only dead NPC ragdolls while leaving all living NPCs and dropped loot backpacks intact." />
+                </StackPanel>
+
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="Max Spawns / Frame (1–2)" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Style="{StaticResource NumericTextBoxStyle}">
+                            <TextBox.Text>
+                                <Binding Path="MaxSpawnsPerFrame" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                    <Binding.ValidationRules>
+                                        <validation:NumericRangeValidationRule Kind="Int32" MinValue="1" MaxValue="2" FieldLabel="Max Spawns / Frame" />
+                                    </Binding.ValidationRules>
+                                </Binding>
+                            </TextBox.Text>
+                        </TextBox>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="Base Detection Radius (m)" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Style="{StaticResource NumericTextBoxStyle}">
+                            <TextBox.Text>
+                                <Binding Path="BaseDetectionRadiusMeters" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                    <Binding.ValidationRules>
+                                        <validation:NumericRangeValidationRule Kind="Double" MinValue="50" FieldLabel="Base Detection Radius" />
+                                    </Binding.ValidationRules>
+                                </Binding>
+                            </TextBox.Text>
+                        </TextBox>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </controls:SectionCardControl>
+    </controls:ResponsiveTwoColumnPanel>
+</UserControl>

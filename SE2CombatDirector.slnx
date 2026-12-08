@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path="AGENTS.md" />
+    <File Path="docs/SE2_Combat_Director_Master_Plan.md" />
+    <File Path="Launch-SE2-WithCombatDirector.ps1" />
+    <File Path="LICENSE" />
+    <File Path="Package-CombatDirector.ps1" />
+    <File Path="README.md" />
+  </Folder>
+  <Project Path="SE2CombatDirector.App/SE2CombatDirector.App.csproj" />
+  <Project Path="SE2CombatDirector.Contracts/SE2CombatDirector.Contracts.csproj" />
+  <Project Path="SE2CombatDirector.Core/SE2CombatDirector.Core.csproj" />
+  <Project Path="SE2CombatDirector.Tests/SE2CombatDirector.Tests.csproj" />
+</Solution>
