@@ -81,6 +81,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish SE2CombatDirector.App (self-contained win-x64) failed (exit code $LASTEXITCODE)."
 }
 
+# Re-restore RID-less solution assets so Visual Studio MSBuild (Ctrl+Shift+B / F5) never hits NETSDK1047 after win-x64 publish
+& dotnet restore $slnxPath --verbosity quiet | Out-Null
+
 # Remove any leftover .pdb or xml docs emitted into stageDir
 Get-ChildItem -Path $stageDir -Recurse -File -Include "*.pdb","*.xml" | Remove-Item -Force
 

@@ -463,7 +463,6 @@ public sealed class WpfStaBindingTests : IDisposable
             },
             window =>
             {
-                var expectedColumns = (clamped.Width - 220.0 - 40.0) >= 880.0 ? 2 : 1;
                 var totalSlidersChecked = 0;
 
                 for (var i = 0; i < mainVm.Sections.Count; i++)
@@ -471,6 +470,11 @@ public sealed class WpfStaBindingTests : IDisposable
                     mainVm.SelectedTabIndex = i;
                     window.UpdateLayout();
                     WpfStaBindingHarness.FlushDispatcher();
+
+                    // Win32 WM_GETMINMAXINFO clamps top-level windows to the monitor resolution (e.g. 1024x768 on headless CI VMs),
+                    // so evaluate responsive column expectations against the actual laid-out window width.
+                    var effectiveWindowWidth = window.ActualWidth > 0 ? window.ActualWidth : clamped.Width;
+                    var expectedColumns = (effectiveWindowWidth - 220.0 - 40.0) >= 880.0 ? 2 : 1;
 
                     var panels = FindVisualChildren<ResponsiveTwoColumnPanel>(window).ToArray();
                     Assert.NotEmpty(panels);
@@ -480,11 +484,11 @@ public sealed class WpfStaBindingTests : IDisposable
                         Assert.Equal(panelExpected, panel.ActiveColumnCount);
                     }
 
-                    if (clamped.Width >= 1200.0)
+                    if (effectiveWindowWidth >= 1200.0)
                     {
                         Assert.Equal(expectedColumns, panels[0].ActiveColumnCount);
                     }
-                    else if (clamped.Width <= 1050.0)
+                    else if (effectiveWindowWidth <= 1050.0)
                     {
                         Assert.Equal(1, panels[0].ActiveColumnCount);
                     }
