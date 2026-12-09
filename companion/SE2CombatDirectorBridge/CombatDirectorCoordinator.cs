@@ -84,7 +84,7 @@ internal sealed class CombatDirectorCoordinator
         _snapshots = new VanillaDefinitionSnapshotStore();
         _virtualHp = new VirtualEffectiveHpController(tryEnqueueDelayed);
         _playerPatcher = new PlayerDefinitionPatcher(_snapshots, _virtualHp);
-        _npcPatcher = new NpcDefinitionPatcher(_snapshots, _virtualHp);
+        _npcPatcher = new NpcDefinitionPatcher(_snapshots, _virtualHp, tryEnqueueDelayed);
         _lootPatcher = new LootDropPatcher(_snapshots);
         _smokeAndWeatherDirector = new SmokeAndWeatherDirector(_snapshots, _npcPatcher);
         _grenadeSupport = new GrenadeSupport(_snapshots, _npcPatcher, _smokeAndWeatherDirector, tryEnqueueDelayed);
@@ -92,8 +92,8 @@ internal sealed class CombatDirectorCoordinator
         _ambushDirector = new AmbushDirector(_npcPatcher);
         _paratrooperController = new ParatrooperController(_npcPatcher, _smokeAndWeatherDirector, tryEnqueueDelayed);
         _bossController = new BossController(_snapshots, _virtualHp, _npcPatcher);
-        _supplyDropController = new SupplyDropController(_npcPatcher, _smokeAndWeatherDirector, _virtualHp);
         _gridFactory = new ProceduralEncounterGridFactory();
+        _supplyDropController = new SupplyDropController(_npcPatcher, _smokeAndWeatherDirector, _virtualHp, _gridFactory, tryEnqueueDelayed);
         _gridCaptureController = new GridCaptureController(_gridFactory);
         _worldOperationsDirector = new WorldOperationsDirector(_gridFactory, _gridCaptureController, _npcPatcher, _smokeAndWeatherDirector, _virtualHp, tryEnqueueDelayed);
         _baseEscalationDirector = new BaseEscalationAndSabotageDirector(_npcPatcher, _smokeAndWeatherDirector, _worldOperationsDirector, tryEnqueueDelayed);

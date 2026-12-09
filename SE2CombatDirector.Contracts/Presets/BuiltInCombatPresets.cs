@@ -125,7 +125,7 @@ public static class BuiltInCombatPresets
             ScopeZoomMultiplier = StatSetting.Fixed(2.5)
         },
         Loot = CreateLootPreset(LootPresetMode.Generous),
-        Grenades = CreateProtectedCombatGrenades(enableFlashbangSub: true, frequencySeconds: 22.0),
+        Grenades = CreateProtectedCombatGrenades(enableNpcGrenades: true, enableFlashbangSub: true, frequencySeconds: 22.0),
         Modes = new CombatModesSettings
         {
             Ambush = new AmbushSettings
@@ -453,7 +453,7 @@ public static class BuiltInCombatPresets
         },
         SniperRifle = GhostReconOverwatch.SniperRifle,
         Loot = CreateLootPreset(LootPresetMode.Generous),
-        Grenades = CreateProtectedCombatGrenades(enableFlashbangSub: true, frequencySeconds: 22.0),
+        Grenades = CreateProtectedCombatGrenades(enableNpcGrenades: true, enableFlashbangSub: true, frequencySeconds: 22.0),
         Operations = new WorldOperationsSettings
         {
             EnemyBunkers = new EnemyBunkerSettings
@@ -487,7 +487,7 @@ public static class BuiltInCombatPresets
             BoatmanRatioPercent = StatSetting.Fixed(30.0)
         },
         Loot = CreateLootPreset(LootPresetMode.Generous),
-        Grenades = CreateProtectedCombatGrenades(enableFlashbangSub: true, frequencySeconds: 22.0),
+        Grenades = CreateProtectedCombatGrenades(enableNpcGrenades: true, enableFlashbangSub: true, frequencySeconds: 22.0),
         Modes = new CombatModesSettings
         {
             Waves = new WaveDirectorSettings { Enabled = true, IntervalMinutes = StatSetting.Fixed(7.0) },
@@ -625,8 +625,8 @@ public static class BuiltInCombatPresets
             EngagementRangeMeters = StatSetting.Random(62.0, 92.0),
             FieldOfViewDegrees = StatSetting.Fixed(125.0),
             HearingRangeMeters = StatSetting.Fixed(140.0),
-            ReactionTimeSeconds = StatSetting.Random(0.18, 0.35),
-            AccuracyMultiplier = StatSetting.Random(0.9, 1.45),
+            ReactionTimeSeconds = StatSetting.Random(0.22, 0.42),
+            AccuracyMultiplier = StatSetting.Random(0.70, 0.96),
             HealthMultiplier = StatSetting.Random(0.8, 2.1),
             MoveSpeedMultiplier = StatSetting.Random(0.95, 1.3),
             SquadAlertRadiusMeters = StatSetting.Fixed(95.0),
@@ -643,7 +643,7 @@ public static class BuiltInCombatPresets
                 SniperSharePercent = StatSetting.Fixed(20.0),
                 SightRangeMeters = StatSetting.Fixed(175.0),
                 EngagementRangeMeters = StatSetting.Fixed(130.0),
-                AccuracyMultiplier = StatSetting.Fixed(1.55),
+                AccuracyMultiplier = StatSetting.Fixed(1.18),
                 PrioritizeCover = true
             }
         },
@@ -995,8 +995,10 @@ public static class BuiltInCombatPresets
         EnableNativeKeenGrenadesWhenDetected = true,
         EnableNpcGrenades = enableNpcGrenades,
         EnableNpcFlashbangSubstitute = enableFlashbangSub,
+        EnableSimulatedGrenadeExplosions = enableNpcGrenades,
         GrenadeFrequencySeconds = StatSetting.Fixed(frequencySeconds),
         DisableGrenadeVoxelDamage = true,
+        DisableVoxelCraterDamage = true,
         GrenadeMaxVoxelHardness = 4,
         DisableJetpackExplosionVoxelDamage = true
     };

@@ -337,54 +337,21 @@ internal sealed class GrenadeSupport
         var playerPos = player.PlayerPosition.Value;
         var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
         var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
-        var impactPos = ResolveSafeExplosionImpactPoint(serverSession, profile, player, playerPos, localUp, fwd, right, minDist: 13.0, maxDist: 18.0, rng);
+        var impactPos = ResolveSafeExplosionImpactPoint(serverSession, profile, player, playerPos, localUp, fwd, right, minDist: 11.0, maxDist: 17.0, rng);
 
-        if (_settings.EnableSimulatedGrenadeExplosions)
-        {
-            var simOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
-            _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), simOrient);
-
-            var simFired = DetonateSimulatedGrenadeOnGameThread(
-                preferredSource: null,
-                impactPos: impactPos,
-                localUp: localUp,
-                tangentFwd: fwd,
-                clientSession: clientSession,
-                clearPendingFlag: false);
-            if (simFired)
-            {
-                GrenadeCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.GrenadeInbound);
-                return (true, "Triggered rocket-simulated grenade ground explosion ahead of player.");
-            }
-        }
-
+        // Prefer real SE2 4.1.1 armed FragGrenadeItem_Server detonation first so the client always renders full 3D FMOD explosion SFX + shrapnel VFX.
         if (_nativeGrenadesDetected && _settings.EnableNativeKeenGrenadesWhenDetected)
         {
-            var spawnPos = playerPos + (localUp * 1.55) + (fwd * 1.2);
-            var delta = impactPos + (localUp * 0.5) - spawnPos;
-            var dist = Math.Max(1.0, delta.Length());
-            var dir = delta / dist;
-            var launchVec = (dir * 15.0) + (localUp * 4.2);
-            var launchVel = new Vector3((float)launchVec.X, (float)launchVec.Y, (float)launchVec.Z);
-            var fuse = Math.Clamp(_settings.GrenadeFuseSeconds.Resolve(rng), 0.35, 6.0);
-            if (TrySpawnNativeThrownGrenade(
-                    serverSession,
-                    spawnPos,
-                    impactPos,
-                    localUp,
-                    launchVel,
-                    Se2DefinitionHelper.VanillaGuids.FragGrenadeItemServer,
-                    TimeSpan.FromSeconds(Math.Min(fuse, 1.35)),
-                    "CD_NativeFragGrenade"))
+            if (TryLaunchArcingBattlefieldFrag(serverSession, playerPos, impactPos, localUp, fwd, sourcePos: null, rng))
             {
                 GrenadeCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.GrenadeInbound);
-                SpatialGrenadeBarkRequested?.Invoke(Se2DefinitionHelper.CreateOrientedTransform(spawnPos, impactPos, localUp), false);
-                return (true, "Spawned armed SE2 4.1.1 FragGrenadeItem_Server throw ahead of player.");
+                SpatialGrenadeBarkRequested?.Invoke(Se2DefinitionHelper.CreateOrientedTransform(impactPos + (localUp * 4.0), impactPos, localUp), false);
+                return (true, "Spawned armed SE2 4.1.1 FragGrenadeItem_Server explosion ahead of player.");
             }
         }
 
-        var orient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
-        _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), orient);
+        var simOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
+        _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), simOrient);
 
         var fired = DetonateSimulatedGrenadeOnGameThread(
             preferredSource: null,
@@ -393,10 +360,13 @@ internal sealed class GrenadeSupport
             tangentFwd: fwd,
             clientSession: clientSession,
             clearPendingFlag: false);
+        if (fired)
+        {
+            GrenadeCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.GrenadeInbound);
+            return (true, "Triggered rocket-simulated grenade ground explosion ahead of player.");
+        }
 
-        return fired
-            ? (true, "Triggered simulated downward grenade ground explosion ahead of player.")
-            : (true, "Triggered simulated grenade visual burst (no active projectile source entity in range).");
+        return (true, "Triggered simulated grenade visual burst (no active projectile source entity in range).");
     }
 
     public void ClearTrackedState(Session? serverSession)
@@ -461,7 +431,7 @@ internal sealed class GrenadeSupport
             var entity = life.Entity;
             if (entity is null || !Se2WorldContextScanner.TryReadWorldTransform(entity, out var wt)) continue;
             var dist = Se2DefinitionHelper.DistanceBetween(playerPos, wt.Position);
-            if (dist < 10.0 || dist > 85.0) continue;
+            if (dist < 9.0 || dist > 105.0) continue;
 
             if (!_remainingGrenadesByNpc.TryGetValue(entity, out var remaining))
             {
@@ -507,6 +477,31 @@ internal sealed class GrenadeSupport
         }
 
         var orient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
+        var hasThrowerWt = Se2WorldContextScanner.TryReadWorldTransform(thrower, out var throwerWt);
+        Vector3D? throwerOrigin = hasThrowerWt ? throwerWt.Position : null;
+
+        // In SE2 4.1.1+, launch a real physical FragGrenadeItem_Server onto impactPos so Keen's server+client explosion
+        // pipeline plays full 3D FMOD explosion SFX, shrapnel, and blast shockwave (with voxel craters disabled when configured).
+        if (_nativeGrenadesDetected &&
+            _settings.EnableNativeKeenGrenadesWhenDetected &&
+            TryLaunchArcingBattlefieldFrag(serverSession, playerPos, impactPos, localUp, fwd, throwerOrigin, rng))
+        {
+            _lastExplosionTriggerUtc = nowUtc;
+            _lastGrenadeThrowByNpcUtc[thrower] = nowUtc;
+            var remAfterNative = Math.Max(0, _remainingGrenadesByNpc.GetValueOrDefault(thrower, maxPerNpc) - 1);
+            _remainingGrenadesByNpc[thrower] = remAfterNative;
+            BridgeDiagnosticsLogger.Info(
+                "Explosions",
+                $"NativeBattlefieldFrag launched by npc={thrower.DebugName ?? Se2WorldContextScanner.TryReadEntityPackedId(thrower, thrower)} (remaining={remAfterNative}/{maxPerNpc}, dist={bestDist:0.0}m).");
+            GrenadeCueRaised?.Invoke("GrenadeInbound");
+            if (hasThrowerWt)
+            {
+                SpatialGrenadeBarkRequested?.Invoke(throwerWt, false);
+            }
+
+            return;
+        }
+
         _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), orient);
 
         var fuseSeconds = Math.Clamp(_settings.GrenadeFuseSeconds.Resolve(rng), 0.5, 8.0);
@@ -523,7 +518,7 @@ internal sealed class GrenadeSupport
             "Explosions",
             $"SimulatedGrenade queued by npc={thrower.DebugName ?? Se2WorldContextScanner.TryReadEntityPackedId(thrower, thrower)} (remaining={updatedRemaining}/{maxPerNpc}, dist={bestDist:0.0}m, radius={grenadeRadius:0.00}m, disableVoxel={disableVoxel}, maxHardness={maxHardness}).");
         GrenadeCueRaised?.Invoke("GrenadeInbound");
-        if (Se2WorldContextScanner.TryReadWorldTransform(thrower, out var throwerWt))
+        if (hasThrowerWt)
         {
             SpatialGrenadeBarkRequested?.Invoke(throwerWt, false);
         }
@@ -598,14 +593,40 @@ internal sealed class GrenadeSupport
                     "Explosions",
                     $"SimulatedGrenade detonated via source={sourceEntity.DebugName ?? Se2WorldContextScanner.TryReadEntityPackedId(sourceEntity, sourceEntity)} at ({impactPos.X:0.0},{impactPos.Y:0.0},{impactPos.Z:0.0}).");
 
-                projectileSystem.ShootProjectile(
-                    rocketProj,
-                    relTransform,
-                    sourceEntity,
-                    sourceEntity,
-                    sourceEntity.DEntity,
-                    null,
-                    null);
+                var serverTimer = Se2WorldContextScanner.TryFindComponent<TimerSessionComponent>(serverSession);
+                if (serverTimer is not null)
+                {
+                    var capturedSrc = sourceEntity;
+                    var capturedRel = relTransform;
+                    var capturedProj = rocketProj;
+                    serverTimer.InvokeOnce(
+                        TimeSpan.Zero,
+                        () =>
+                        {
+                            try
+                            {
+                                if (!serverSession.IsUnloading && Se2DefinitionHelper.IsEntityActive(capturedSrc))
+                                {
+                                    projectileSystem.ShootProjectile(capturedProj, capturedRel, capturedSrc, capturedSrc, capturedSrc.DEntity, null, null);
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        },
+                        Keen.VRage.Core.Game.GameSystems.GameTimes.TimeSource.GameTime);
+                }
+                else
+                {
+                    projectileSystem.ShootProjectile(
+                        rocketProj,
+                        relTransform,
+                        sourceEntity,
+                        sourceEntity,
+                        sourceEntity.DEntity,
+                        null,
+                        null);
+                }
 
                 scheduledRestore = _tryEnqueueDelayed(() =>
                 {
@@ -731,10 +752,10 @@ internal sealed class GrenadeSupport
             ? ((rng.NextDouble() - 0.5) * 1.1)
             : (rng.NextDouble() * 2.0 * Math.PI);
 
-        for (var attempt = 0; attempt < 8; attempt++)
+        for (var attempt = 0; attempt < 14; attempt++)
         {
-            var angle = startAngle + (attempt * (Math.PI * 0.25));
-            var dist = attempt < 4 ? baseScatterMeters : Math.Max(baseScatterMeters, 18.0 + (attempt * 2.0));
+            var angle = startAngle + (attempt * (Math.PI / 6.0));
+            var dist = attempt < 4 ? baseScatterMeters : Math.Min(34.0, Math.Max(baseScatterMeters, 15.0 + (attempt * 1.6)));
             var candidate = playerPos + (fwd * (Math.Cos(angle) * dist)) + (right * (Math.Sin(angle) * dist));
             var snappedPos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, playerPos, localUp, 45.0, out var snapped)
                 ? snapped
@@ -750,7 +771,7 @@ internal sealed class GrenadeSupport
             var tooCloseToOwnedGrid = false;
             foreach (var g in grids)
             {
-                if (g.IsOwnedByLocalPlayer && (g.DistanceMeters ?? double.PositiveInfinity) <= 15.0)
+                if (g.IsOwnedByLocalPlayer && (g.DistanceMeters ?? double.PositiveInfinity) <= 13.5)
                 {
                     tooCloseToOwnedGrid = true;
                     break;
@@ -766,6 +787,61 @@ internal sealed class GrenadeSupport
 
         resolvedImpactPos = default;
         return false;
+    }
+
+    private bool TryLaunchArcingBattlefieldFrag(
+        Session serverSession,
+        Vector3D playerPos,
+        Vector3D impactPos,
+        Vector3D localUp,
+        Vector3D fallbackFwd,
+        Vector3D? sourcePos,
+        Random rng)
+    {
+        // Spawn the armed grenade along an unobstructed ballistic trajectory into impactPos (~6.5 m back toward thrower, ~7.5 m up)
+        // so trees/hills 60 m away never swallow the throw before it reaches the firefight around the player.
+        var incomingDir = sourcePos.HasValue
+            ? (impactPos - sourcePos.Value)
+            : (impactPos - playerPos);
+        var planarIncoming = incomingDir - (localUp * Vector3D.Dot(incomingDir, localUp));
+        if (planarIncoming.Normalize() < 1e-4)
+        {
+            planarIncoming = fallbackFwd;
+        }
+
+        var spawnPos = impactPos - (planarIncoming * 6.5) + (localUp * 7.5);
+        var flightTime = 1.05;
+        var gravitySession = Se2WorldContextScanner.TryFindComponent<Keen.Game2.Simulation.GameSystems.RangedAffectGenerators.Gravity.GravitySessionComponent>(serverSession);
+        var gravAccel = 9.81;
+        if (gravitySession is not null)
+        {
+            try
+            {
+                var gSum = gravitySession.GetGravityAtPoint(default, impactPos).GravitySum;
+                var gLen = gSum.Length();
+                if (gLen > 0.2f) gravAccel = gLen;
+            }
+            catch
+            {
+            }
+        }
+
+        // Solve v0 so p(t) = spawnPos + v0*t - 0.5*g*localUp*t^2 lands right on impactPos + 0.35m, then detonates ~0.25s later!
+        var targetLanding = impactPos + (localUp * 0.35);
+        var displacement = targetLanding - spawnPos;
+        var launchVec = (displacement / flightTime) + (localUp * (0.5 * gravAccel * flightTime));
+        var launchVel = new Vector3((float)launchVec.X, (float)launchVec.Y, (float)launchVec.Z);
+        var desiredFuse = Math.Clamp(flightTime + 0.22 + (rng.NextDouble() * 0.18), 1.15, 1.65);
+
+        return TrySpawnNativeThrownGrenade(
+            serverSession,
+            spawnPos,
+            targetLanding,
+            localUp,
+            launchVel,
+            Se2DefinitionHelper.VanillaGuids.FragGrenadeItemServer,
+            TimeSpan.FromSeconds(desiredFuse),
+            "CD_BattlefieldFrag");
     }
 
     private static bool IsPlayerHighAirborne(

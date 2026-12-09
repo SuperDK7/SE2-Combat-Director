@@ -56,7 +56,7 @@ internal sealed class WarDemoDirector
     private int _previewAnnouncedForWave;
     private int _weatherEvaluatedForWave;
     private int _cooldownEnteredAfterWave;
-    private int _midWaveExplosionFiredForWave;
+    private double _nextWaveExplosionAtOffsetSec = 16.0;
     private bool _activeWaveHasWeather;
     private int? _countdownSecondsRemaining;
     private string? _statusText;
@@ -138,7 +138,7 @@ internal sealed class WarDemoDirector
         _previewAnnouncedForWave = 0;
         _weatherEvaluatedForWave = 0;
         _cooldownEnteredAfterWave = 0;
-        _midWaveExplosionFiredForWave = 0;
+        _nextWaveExplosionAtOffsetSec = 16.0;
         _activeWaveHasWeather = false;
         _countdownSecondsRemaining = clampedCountdown;
         _statusText = $"WAR DEMO T-{clampedCountdown}s — Rifle & Medkits ready! Equip weapon!";
@@ -161,6 +161,7 @@ internal sealed class WarDemoDirector
 
         _smokeAndWeather.ClearWeather(serverSession);
         _smokeAndWeather.RemoveAllSmokeAndEffects(serverSession);
+        _supplyDropController.ClearActiveDrops(serverSession);
         _npcPatcher.DespawnPluginNpcs(serverSession);
         CloseStarterCrate(serverSession);
         Reset();
@@ -176,7 +177,7 @@ internal sealed class WarDemoDirector
         _previewAnnouncedForWave = 0;
         _weatherEvaluatedForWave = 0;
         _cooldownEnteredAfterWave = 0;
-        _midWaveExplosionFiredForWave = 0;
+        _nextWaveExplosionAtOffsetSec = 16.0;
         _activeWaveHasWeather = false;
         _countdownSecondsRemaining = null;
         _statusText = null;
@@ -240,14 +241,15 @@ internal sealed class WarDemoDirector
             if (_activeWaveNumber < currentWave)
             {
                 _activeWaveNumber = currentWave;
+                _nextWaveExplosionAtOffsetSec = 15.0 + (rng.NextDouble() * 6.0);
                 LaunchShowcaseWave(currentWave, serverSession, clientSession, player, activeProfile, rng);
             }
 
-            // Fire a dramatic mid-wave rocket-simulated explosion (~24s in, right as Wave 2 paratroopers touch down,
-            // and mid-firefight in every other showcase wave) alongside GrenadeSupport's periodic simulated grenade throws.
-            if (_midWaveExplosionFiredForWave < currentWave && offsetInCycle >= 24.0)
+            // Fire periodic random battlefield frag/mortar explosions every ~16-24s throughout each active showcase wave
+            // so the firefight features live 3D FMOD explosion audio and shrapnel bursts without damaging terrain or player grids.
+            if (offsetInCycle >= _nextWaveExplosionAtOffsetSec && offsetInCycle <= WaveActiveDurationSeconds - 8.0)
             {
-                _midWaveExplosionFiredForWave = currentWave;
+                _nextWaveExplosionAtOffsetSec = offsetInCycle + 16.0 + (rng.NextDouble() * 8.0);
                 _grenadeSupport.TriggerGrenadeExplosionAction(serverSession, clientSession, player, activeProfile, rng);
             }
 
@@ -338,8 +340,8 @@ internal sealed class WarDemoDirector
             }
             case 3:
             {
-                // Wave 3 (Later wave, random storm/fog, 8 NPCs total): Close Contested Supply Air-Drop (26..40m) + 8 Close Raiders (34..52m) + Rocket-Simulated Grenades
-                var supplyArgs = BuildJsonArgs(new { minDistanceMeters = 26.0, maxDistanceMeters = 40.0 });
+                // Wave 3 (Later wave, random storm/fog, 8 NPCs total): Close Contested Supply Air-Drop (22..34m ahead) + 8 Close Raiders (34..52m) + Battlefield Grenades
+                var supplyArgs = BuildJsonArgs(new { minDistanceMeters = 22.0, maxDistanceMeters = 34.0 });
                 _supplyDropController.SpawnSupplyDropNow(serverSession, clientSession, player, activeProfile, supplyArgs, rng);
                 var waveArgs = BuildJsonArgs(new
                 {
@@ -391,6 +393,7 @@ internal sealed class WarDemoDirector
         Se2WorldContextScanner.PlayerContextInfo player)
     {
         var clearedNpcs = _npcPatcher.DespawnPluginNpcs(serverSession);
+        _supplyDropController.ClearActiveDrops(serverSession);
         _smokeAndWeather.ClearWeather(serverSession);
         _smokeAndWeather.RemoveAllSmokeAndEffects(serverSession);
         _activeWaveHasWeather = false;
@@ -454,6 +457,7 @@ internal sealed class WarDemoDirector
     private void CompleteDemo(Session serverSession)
     {
         var clearedNpcs = _npcPatcher.DespawnPluginNpcs(serverSession);
+        _supplyDropController.ClearActiveDrops(serverSession);
         _smokeAndWeather.ClearWeather(serverSession);
         _smokeAndWeather.RemoveAllSmokeAndEffects(serverSession);
         CloseStarterCrate(serverSession);

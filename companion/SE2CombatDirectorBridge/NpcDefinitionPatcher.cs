@@ -34,6 +34,8 @@ using Keen.VRage.Library.Collections;
 using Keen.VRage.Library.Definitions;
 using Keen.VRage.Library.Mathematics;
 using Keen.VRage.Library.Utils;
+using Keen.VRage.Physics.Character;
+using Keen.VRage.Physics.Components;
 using SE2CombatDirector.Contracts;
 using SE2CombatDirector.Contracts.Calculations;
 using SE2CombatDirector.Contracts.Presets;
@@ -48,8 +50,10 @@ using SE2CombatDirector.Contracts.Profiles;
 internal sealed class NpcDefinitionPatcher
 {
     private const int MaxActiveGhostSnipers = 2;
-    private static readonly TimeSpan GhostSniperShotCooldown = TimeSpan.FromSeconds(1.65);
-    private static readonly TimeSpan GhostSniperReloadTime = TimeSpan.FromSeconds(2.8);
+    private const string JetpackFlightHoldFireReason = "jetpack-flight";
+    private static readonly TimeSpan JetpackFireLockTickInterval = TimeSpan.FromMilliseconds(33);
+    private static readonly TimeSpan GhostSniperShotCooldown = TimeSpan.FromSeconds(1.85);
+    private static readonly TimeSpan GhostSniperReloadTime = TimeSpan.FromSeconds(3.0);
     private const int GhostSniperMagazineCapacity = 3;
     private static readonly Vector2 HumanSilhouette = new(0.6f, 1.8f);
     private static readonly FieldInfo? GunToolDefinitionField =
@@ -70,11 +74,18 @@ internal sealed class NpcDefinitionPatcher
 
     private readonly VanillaDefinitionSnapshotStore _snapshots;
     private readonly VirtualEffectiveHpController _virtualHp;
+    private readonly Func<Action, TimeSpan, bool>? _tryEnqueueDelayed;
 
     private readonly HashSet<Entity> _configuredNpcs = new();
+    private readonly HashSet<Entity> _rifleSpreadConfiguredNpcs = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Entity> _customBossNpcs = new();
     private readonly HashSet<Entity> _activeGhostSnipers = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Entity> _clonedSniperGunTools = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Entity, GunToolDefinition> _clonedNpcRifleOriginals = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Entity, HashSet<string>> _weaponSuppressionReasons = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Entity, (int Ammo, bool HasUnlimitedAmmo, TimeSpan CooldownTime)> _savedWeaponSuppressionState = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Entity, float> _npcAccuracyMultipliers = new(ReferenceEqualityComparer.Instance);
+    private bool _jetpackFireLockLoopScheduled;
     private readonly HashSet<Entity> _malfunctionShieldedNpcs = new();
     private readonly HashSet<Entity> _announcedMalfunctionNpcs = new();
     private readonly Dictionary<NPCComponent, NPCDefinition> _originalNpcDefinitions = new();
@@ -111,10 +122,12 @@ internal sealed class NpcDefinitionPatcher
 
     public NpcDefinitionPatcher(
         VanillaDefinitionSnapshotStore snapshots,
-        VirtualEffectiveHpController virtualHp)
+        VirtualEffectiveHpController virtualHp,
+        Func<Action, TimeSpan, bool>? tryEnqueueDelayed = null)
     {
         _snapshots = snapshots ?? throw new ArgumentNullException(nameof(snapshots));
         _virtualHp = virtualHp ?? throw new ArgumentNullException(nameof(virtualHp));
+        _tryEnqueueDelayed = tryEnqueueDelayed;
     }
 
     public int TrackedPluginNpcCount
@@ -198,6 +211,8 @@ internal sealed class NpcDefinitionPatcher
 
         // Force live NPCs to re-evaluate random/role/virtual-HP overrides under the new profile.
         _configuredNpcs.Clear();
+        _rifleSpreadConfiguredNpcs.Clear();
+        _npcAccuracyMultipliers.Clear();
         _baselineEntityPerception.Clear();
         _nextGridTelemetryScanUtc = DateTime.MinValue;
         ProcessRuntimeTick(serverSession, player, rng);
@@ -318,6 +333,7 @@ internal sealed class NpcDefinitionPatcher
         RefreshPendingInitialThreats(serverSession);
         ProcessTacticalTargetPriorities(serverSession, player);
         MaintainGhostSnipersWeaponAndStandoff(serverSession, player);
+        MaintainAirborneJetpackFireLock(serverSession);
         MaintainBackpackMalfunctionShields();
     }
 
@@ -530,6 +546,209 @@ internal sealed class NpcDefinitionPatcher
         }
     }
 
+    public void SetWeaponFireSuppressed(
+        Entity entity,
+        string reasonKey,
+        bool suppressed,
+        Session? serverSession)
+    {
+        if (string.IsNullOrWhiteSpace(reasonKey)) return;
+
+        if (!Se2DefinitionHelper.IsEntityActive(entity))
+        {
+            _weaponSuppressionReasons.Remove(entity);
+            _savedWeaponSuppressionState.Remove(entity);
+            return;
+        }
+
+        if (suppressed)
+        {
+            if (!_weaponSuppressionReasons.TryGetValue(entity, out var set))
+            {
+                set = new HashSet<string>(StringComparer.Ordinal);
+                _weaponSuppressionReasons[entity] = set;
+            }
+
+            set.Add(reasonKey);
+            ApplyWeaponSuppressionState(entity, reasonKey, serverSession);
+            return;
+        }
+
+        if (!_weaponSuppressionReasons.TryGetValue(entity, out var existing) || !existing.Remove(reasonKey))
+        {
+            return;
+        }
+
+        if (existing.Count > 0)
+        {
+            return;
+        }
+
+        _weaponSuppressionReasons.Remove(entity);
+        RestoreUnsuppressedWeaponState(entity);
+    }
+
+    public void ClearAllWeaponFireSuppressions(string? reasonKey, Session? serverSession)
+    {
+        if (_weaponSuppressionReasons.Count == 0) return;
+        var entities = new List<Entity>(_weaponSuppressionReasons.Keys);
+        foreach (var entity in entities)
+        {
+            if (string.IsNullOrWhiteSpace(reasonKey))
+            {
+                _weaponSuppressionReasons.Remove(entity);
+                RestoreUnsuppressedWeaponState(entity);
+            }
+            else
+            {
+                SetWeaponFireSuppressed(entity, reasonKey, suppressed: false, serverSession);
+            }
+        }
+    }
+
+    private void ApplyWeaponSuppressionState(Entity npcEntity, string latestReason, Session? serverSession)
+    {
+        try
+        {
+            // Clear active target lock so ShootAtTargetNode immediately stops firing bursts while airborne on jetpacks or blinded by smoke.
+            if (serverSession is not null &&
+                Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession) is { } perception &&
+                perception.GetPerceptionState(npcEntity) is { } percState)
+            {
+                percState.ClearTargets();
+                if (string.Equals(latestReason, "smoke", StringComparison.Ordinal))
+                {
+                    percState.RestoreAlertness(AlertnessState.Cautious, 0.35f);
+                }
+            }
+
+            var tools = Se2DefinitionHelper.FindComponentOnEntity<ToolsComponent>(npcEntity);
+            var currentTool = tools?.CurrentTool;
+            if (!Se2DefinitionHelper.IsEntityActive(currentTool)) return;
+
+            var weapon = Se2DefinitionHelper.FindComponentOnEntity<ProjectileWeaponBaseComponent>(currentTool!);
+            if (weapon is null || !weapon.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var wData))
+            {
+                return;
+            }
+
+            if (!_savedWeaponSuppressionState.ContainsKey(npcEntity))
+            {
+                _savedWeaponSuppressionState[npcEntity] = (
+                    Ammo: wData.Ammo > 0 ? wData.Ammo : 15,
+                    HasUnlimitedAmmo: wData.HasUnlimitedAmmo,
+                    CooldownTime: wData.CooldownTime < TimeSpan.FromSeconds(8.0) ? wData.CooldownTime : TimeSpan.FromSeconds(0.12));
+            }
+
+            if (wData.Ammo != 0 || wData.HasUnlimitedAmmo || wData.CooldownTime < TimeSpan.FromSeconds(10.0))
+            {
+                wData.HasUnlimitedAmmo = false;
+                wData.Ammo = 0;
+                wData.CooldownTime = TimeSpan.FromSeconds(12.0);
+                weapon.Data.Set(wData);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void RestoreUnsuppressedWeaponState(Entity npcEntity)
+    {
+        if (!_savedWeaponSuppressionState.TryGetValue(npcEntity, out var saved))
+        {
+            return;
+        }
+
+        _savedWeaponSuppressionState.Remove(npcEntity);
+        if (!Se2DefinitionHelper.IsEntityActive(npcEntity)) return;
+
+        try
+        {
+            var tools = Se2DefinitionHelper.FindComponentOnEntity<ToolsComponent>(npcEntity);
+            var currentTool = tools?.CurrentTool;
+            if (!Se2DefinitionHelper.IsEntityActive(currentTool)) return;
+
+            var weapon = Se2DefinitionHelper.FindComponentOnEntity<ProjectileWeaponBaseComponent>(currentTool!);
+            if (weapon is not null && weapon.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var wData))
+            {
+                var isSniper = _activeGhostSnipers.Contains(npcEntity);
+                wData.HasUnlimitedAmmo = !isSniper && saved.HasUnlimitedAmmo;
+                wData.Ammo = isSniper ? Math.Min(GhostSniperMagazineCapacity, Math.Max(1, saved.Ammo)) : Math.Max(12, saved.Ammo);
+                wData.CooldownTime = isSniper ? GhostSniperShotCooldown : saved.CooldownTime;
+                weapon.Data.Set(wData);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void MaintainAirborneJetpackFireLock(Session serverSession)
+    {
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        if (identities is null) return;
+
+        var dm = Singleton<DefinitionManager>.Instance;
+        var anyJetpackHostileAlive = false;
+
+        foreach (var life in Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities))
+        {
+            var entity = life.Entity;
+            if (entity is null) continue;
+
+            var isJetpack = Se2DefinitionHelper.IsJetpackNpc(dm, entity);
+            if (isJetpack)
+            {
+                anyJetpackHostileAlive = true;
+            }
+
+            var charPhys = Se2DefinitionHelper.FindComponentOnEntity<CharacterPhysicsComponent>(entity);
+            var isUsingJetpackInAir = false;
+            if (charPhys is not null && charPhys.Data.TryGet<CharacterPhysicsState>(out var physState))
+            {
+                isUsingJetpackInAir = physState.State == CharacterState.Floating ||
+                                      (isJetpack && !physState.Supported && physState.State != CharacterState.OnGround);
+            }
+
+            if (isUsingJetpackInAir)
+            {
+                SetWeaponFireSuppressed(entity, JetpackFlightHoldFireReason, suppressed: true, serverSession);
+            }
+            else if (_weaponSuppressionReasons.TryGetValue(entity, out var reasons) &&
+                     reasons.Contains(JetpackFlightHoldFireReason))
+            {
+                SetWeaponFireSuppressed(entity, JetpackFlightHoldFireReason, suppressed: false, serverSession);
+            }
+        }
+
+        if (anyJetpackHostileAlive)
+        {
+            ScheduleJetpackFireLockLoopIfNeeded();
+        }
+    }
+
+    private void ScheduleJetpackFireLockLoopIfNeeded()
+    {
+        if (_jetpackFireLockLoopScheduled || _tryEnqueueDelayed is null) return;
+        if (_tryEnqueueDelayed(TickJetpackFireLockOnGameThread, JetpackFireLockTickInterval))
+        {
+            _jetpackFireLockLoopScheduled = true;
+        }
+    }
+
+    private void TickJetpackFireLockOnGameThread()
+    {
+        _jetpackFireLockLoopScheduled = false;
+        var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene());
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return;
+        }
+
+        MaintainAirborneJetpackFireLock(serverSession);
+    }
+
     public void RegisterCustomBossEntity(Entity bossEntity, PerceptionProfileDefinition? customBaselinePerception, float baseVisionMeters)
     {
         _customBossNpcs.Add(bossEntity);
@@ -627,6 +846,10 @@ internal sealed class NpcDefinitionPatcher
         _customBossNpcs.Clear();
         _activeGhostSnipers.Clear();
         _clonedSniperGunTools.Clear();
+        _rifleSpreadConfiguredNpcs.Clear();
+        _npcAccuracyMultipliers.Clear();
+        _weaponSuppressionReasons.Clear();
+        _savedWeaponSuppressionState.Clear();
         _malfunctionShieldedNpcs.Clear();
         _activeSaboteurNpc = null;
         _pendingInitialThreats.Clear();
@@ -776,6 +999,38 @@ internal sealed class NpcDefinitionPatcher
         }
 
         _originalAiMovement.Clear();
+
+        foreach (var (toolEntity, origGunDef) in _clonedNpcRifleOriginals)
+        {
+            try
+            {
+                if (!Se2DefinitionHelper.IsEntityActive(toolEntity)) continue;
+                var weapon = Se2DefinitionHelper.FindComponentOnEntity<ProjectileWeaponBaseComponent>(toolEntity);
+                if (weapon is not null)
+                {
+                    GunToolDefinitionField?.SetValue(weapon, origGunDef);
+                    BaseWeaponDefinitionField?.SetValue(weapon, origGunDef);
+                }
+
+                if (toolEntity.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var wData))
+                {
+                    wData.MinSpreadAngle = origGunDef.MinAngleDeviation;
+                    wData.MaxSpreadAngle = origGunDef.MaxAngleDeviation;
+                    wData.CooldownTime = origGunDef.CooldownTime;
+                    toolEntity.Data.Set(wData);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        _clonedNpcRifleOriginals.Clear();
+        ClearAllWeaponFireSuppressions(reasonKey: null, server);
+        _weaponSuppressionReasons.Clear();
+        _savedWeaponSuppressionState.Clear();
+        _rifleSpreadConfiguredNpcs.Clear();
+        _npcAccuracyMultipliers.Clear();
 
         RefreshSleepTriggers(server);
         ReloadLiveBehaviorTrees(server);
@@ -1098,6 +1353,16 @@ internal sealed class NpcDefinitionPatcher
             engageMeters = Math.Min(engageMeters, (float)Math.Clamp(npc.MaxVisibleEngagementMeters, 40.0, 1000.0));
         }
 
+        var isStrictlyVanillaProfile = string.Equals(_profile.PresetId, BuiltInCombatPresets.VanillaStandardId, StringComparison.OrdinalIgnoreCase) &&
+                                       Math.Abs(accMult - 1f) < 0.005f &&
+                                       Math.Abs(engageMeters - 60f) < 1.0f;
+        if (isStrictlyVanillaProfile)
+        {
+            return;
+        }
+
+        var effectiveTrooperMinSpread = ComputeHostileTrooperMinSpread(accMult);
+
         Guid[] targetingGuids =
         [
             Se2DefinitionHelper.VanillaGuids.RenegadeTargeting,
@@ -1126,28 +1391,26 @@ internal sealed class NpcDefinitionPatcher
             var origMinOpen = _snapshots.GetOriginalOrCurrent<float>(targeting, nameof(AITargetingDefinition.MinOpenFireHitChance));
             var origPrefHit = _snapshots.GetOriginalOrCurrent<float>(targeting, nameof(AITargetingDefinition.PreferredHitChance));
 
-            var isNearVanilla = Math.Abs(accMult - 1f) < 0.005f && Math.Abs(engageMeters - 60f) < 1.0f;
-            if (isNearVanilla) continue;
-
-            var newAcc = Math.Clamp(origAcc * accMult, 0.05f, 1.0f);
-            var newMaxErr = Math.Clamp(origMaxErr / Math.Max(0.25f, accMult), 0.01f, 0.75f);
+            // Keep NPC aim dodgeable (cap <= 0.72 so GetAimErrorScale never collapses to 0.0 aimbot, with >= 0.095 rad MaxAimError).
+            var newAcc = Math.Clamp(origAcc * 0.68f * accMult, 0.05f, 0.72f);
+            var newMaxErr = Math.Clamp((origMaxErr * 1.45f) / Math.Max(0.25f, accMult), 0.095f, 0.75f);
 
             var aimScale = AITargetingDefinition.GetAimErrorScale(newAcc);
             var solvedHitChance = AITargetingDefinition.EstimateHitChance(
                 engageMeters,
                 HumanSilhouette,
-                _currentRifleMinDev,
+                effectiveTrooperMinSpread,
                 aimScale,
                 newMaxErr);
 
-            // Solve engagement distance cleanly from Keen's spread+accuracy estimator instead of leaving 0.052f clamp.
+            // Solve engagement distance cleanly from Keen's spread+accuracy estimator so NPCs still open fire at range while missing a fair share of rounds.
             var newPreferred = engageMeters > 62f
-                ? Math.Clamp(solvedHitChance, 0.0005f, 0.90f)
-                : Math.Clamp(Math.Max(origPrefHit, solvedHitChance * 0.85f), 0.0005f, 0.90f);
+                ? Math.Clamp(solvedHitChance, 0.0004f, 0.85f)
+                : Math.Clamp(Math.Min(origPrefHit, Math.Max(0.002f, solvedHitChance * 0.85f)), 0.0004f, 0.85f);
 
             var newMinOpen = engageMeters > 62f
-                ? Math.Clamp(newPreferred * 0.25f, 0f, 0.50f)
-                : Math.Clamp(Math.Min(origMinOpen, newPreferred * 0.5f), 0f, 0.50f);
+                ? Math.Clamp(newPreferred * 0.25f, 0f, 0.45f)
+                : Math.Clamp(Math.Min(origMinOpen, newPreferred * 0.45f), 0f, 0.45f);
 
             _snapshots.SnapshotAndSet(targeting, nameof(AITargetingDefinition.ShootingAccuracy), newAcc);
             _snapshots.SnapshotAndSet(targeting, nameof(AITargetingDefinition.MaxAimError), newMaxErr);
@@ -1473,6 +1736,15 @@ internal sealed class NpcDefinitionPatcher
                     _configuredNpcs.Add(entity);
                 }
             }
+            else if (!_rifleSpreadConfiguredNpcs.Contains(entity) &&
+                     !_activeGhostSnipers.Contains(entity) &&
+                     !_customBossNpcs.Contains(entity) &&
+                     dm is not null)
+            {
+                // Apply trooper rifle dispersion once the NPC finishes equipping their Rifle tool entity.
+                var acc = _npcAccuracyMultipliers.GetValueOrDefault(entity, 1.0f);
+                ApplyHostileTrooperRifleDispersion(entity, dm, acc);
+            }
         }
 
         _announcedMalfunctionNpcs.RemoveWhere(e => !Se2DefinitionHelper.IsEntityActive(e));
@@ -1573,6 +1845,15 @@ internal sealed class NpcDefinitionPatcher
             }
         }
 
+        var resolvedAccMult = isSniper
+            ? Math.Clamp((float)ghost.AccuracyMultiplier.Resolve(rng), 0.1f, 3.0f)
+            : Math.Clamp((float)npc.AccuracyMultiplier.Resolve(rng), 0.1f, 3.0f);
+        _npcAccuracyMultipliers[entity] = resolvedAccMult;
+        if (!isSniper && !string.Equals(_profile.PresetId, BuiltInCombatPresets.VanillaStandardId, StringComparison.OrdinalIgnoreCase))
+        {
+            ApplyHostileTrooperRifleDispersion(entity, dm, resolvedAccMult);
+        }
+
         // 3. Per-NPC Targeting / Ghost Sniper cloning (clones NPCDefinition + AITargetingDefinition via MemberwiseClone).
         var hasRandomTargeting = npc.AccuracyMultiplier.Mode == StatSettingMode.Random ||
                                  npc.EngagementRangeMeters.Mode == StatSettingMode.Random;
@@ -1592,9 +1873,7 @@ internal sealed class NpcDefinitionPatcher
                 var clonedNpc = BridgeReflectionHelpers.CloneViaMemberwise(origNpcDef);
                 var clonedTargeting = BridgeReflectionHelpers.CloneViaMemberwise(origTargeting);
 
-                var accMult = isSniper
-                    ? Math.Clamp((float)ghost.AccuracyMultiplier.Resolve(rng), 0.1f, 3.0f)
-                    : Math.Clamp((float)npc.AccuracyMultiplier.Resolve(rng), 0.1f, 3.0f);
+                var accMult = resolvedAccMult;
                 var engageMeters = isSniper
                     ? Math.Clamp((float)ghost.EngagementRangeMeters.Resolve(rng), 30f, Math.Max(80f, _currentRifleMaxRange))
                     : Math.Clamp((float)npc.EngagementRangeMeters.Resolve(rng), 15f, Math.Max(60f, _currentRifleMaxRange));
@@ -1603,14 +1882,19 @@ internal sealed class NpcDefinitionPatcher
                     engageMeters = Math.Min(engageMeters, (float)Math.Clamp(npc.MaxVisibleEngagementMeters, 40.0, 1000.0));
                 }
 
-                var newAcc = Math.Clamp(origAcc * accMult, 0.05f, 1.0f);
-                var newMaxErr = Math.Clamp(origMaxErr / Math.Max(0.25f, accMult), 0.01f, 0.75f);
+                var newAcc = isSniper
+                    ? Math.Clamp(origAcc * 0.80f * accMult, 0.08f, 0.84f)
+                    : Math.Clamp(origAcc * 0.68f * accMult, 0.05f, 0.72f);
+                var newMaxErr = isSniper
+                    ? Math.Clamp((origMaxErr * 1.18f) / Math.Max(0.25f, accMult), 0.042f, 0.50f)
+                    : Math.Clamp((origMaxErr * 1.45f) / Math.Max(0.25f, accMult), 0.095f, 0.75f);
+                var spreadForEstimator = isSniper ? 0.0055f : ComputeHostileTrooperMinSpread(accMult);
                 var aimScale = AITargetingDefinition.GetAimErrorScale(newAcc);
                 var prefHit = Math.Clamp(
-                    AITargetingDefinition.EstimateHitChance(engageMeters, HumanSilhouette, _currentRifleMinDev, aimScale, newMaxErr),
-                    0.0005f,
-                    0.90f);
-                var minOpen = Math.Clamp(prefHit * 0.25f, 0f, 0.50f);
+                    AITargetingDefinition.EstimateHitChance(engageMeters, HumanSilhouette, spreadForEstimator, aimScale, newMaxErr),
+                    0.0004f,
+                    0.85f);
+                var minOpen = Math.Clamp(prefHit * 0.25f, 0f, 0.45f);
 
                 if (isSniper)
                 {
@@ -2673,13 +2957,18 @@ internal sealed class NpcDefinitionPatcher
                     BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.CooldownTime), GhostSniperShotCooldown);
                     BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.MaxCapacity), GhostSniperMagazineCapacity);
                     BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.ReloadTime), GhostSniperReloadTime);
-                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(GunToolDefinition.MinAngleDeviation), 0.002f);
-                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(GunToolDefinition.MaxADSAngleDeviation), 0.0018f);
-                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.MaxAngleDeviation), 0.0045f);
+                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(GunToolDefinition.MinAngleDeviation), 0.0055f);
+                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(GunToolDefinition.MaxADSAngleDeviation), 0.0045f);
+                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.MaxAngleDeviation), 0.012f);
 
                     GunToolDefinitionField?.SetValue(weapon, sniperGunClone);
                     BaseWeaponDefinitionField?.SetValue(weapon, sniperGunClone);
                 }
+            }
+
+            if (_weaponSuppressionReasons.TryGetValue(sniperEntity, out var activeReasons) && activeReasons.Count > 0)
+            {
+                return;
             }
 
             if (weapon.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var wData))
@@ -2700,8 +2989,8 @@ internal sealed class NpcDefinitionPatcher
                 if (wData.CooldownTime < GhostSniperShotCooldown)
                 {
                     wData.CooldownTime = GhostSniperShotCooldown;
-                    wData.MinSpreadAngle = 0.002f;
-                    wData.MaxSpreadAngle = 0.0045f;
+                    wData.MinSpreadAngle = 0.0055f;
+                    wData.MaxSpreadAngle = 0.012f;
                     changed = true;
                 }
 
@@ -2713,6 +3002,64 @@ internal sealed class NpcDefinitionPatcher
 
             // Ensure the Ghost Sniper carries spare rifle magazines so they perform real reload pauses after every 3 shots.
             _ = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(sniperEntity, dm, Se2DefinitionHelper.VanillaGuids.RifleAmmoItem, 3);
+        }
+        catch
+        {
+        }
+    }
+
+    private static float ComputeHostileTrooperMinSpread(float accMult) =>
+        Math.Clamp(0.052f / MathF.Sqrt(Math.Max(0.35f, accMult)), 0.026f, 0.14f);
+
+    private static float ComputeHostileTrooperMaxSpread(float accMult) =>
+        Math.Clamp(0.118f / MathF.Sqrt(Math.Max(0.35f, accMult)), 0.055f, 0.24f);
+
+    private void ApplyHostileTrooperRifleDispersion(Entity npcEntity, DefinitionManager dm, float accMult)
+    {
+        try
+        {
+            var tools = Se2DefinitionHelper.FindComponentOnEntity<ToolsComponent>(npcEntity);
+            var currentTool = tools?.CurrentTool;
+            if (!Se2DefinitionHelper.IsEntityActive(currentTool))
+            {
+                return;
+            }
+
+            var weapon = Se2DefinitionHelper.FindComponentOnEntity<ProjectileWeaponBaseComponent>(currentTool!);
+            if (weapon is null) return;
+
+            var minSpread = ComputeHostileTrooperMinSpread(accMult);
+            var maxSpread = ComputeHostileTrooperMaxSpread(accMult);
+
+            var sharedRifleDef = Se2DefinitionHelper.TryGetDef<GunToolDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RifleGunTool);
+            var curDef = GunToolDefinitionField?.GetValue(weapon) as GunToolDefinition;
+            if (!_clonedNpcRifleOriginals.TryGetValue(currentTool!, out var origDef))
+            {
+                if (curDef is null || (sharedRifleDef is not null && !ReferenceEquals(curDef, sharedRifleDef)))
+                {
+                    return; // Not a standard Rifle (e.g. Saboteur RocketLauncher).
+                }
+
+                origDef = curDef;
+                _clonedNpcRifleOriginals[currentTool!] = origDef;
+            }
+
+            var trooperClone = BridgeReflectionHelpers.CloneViaMemberwise(origDef!);
+            BridgeReflectionHelpers.SetMemberValue(trooperClone, nameof(GunToolDefinition.MinAngleDeviation), minSpread);
+            BridgeReflectionHelpers.SetMemberValue(trooperClone, nameof(GunToolDefinition.MaxADSAngleDeviation), minSpread);
+            BridgeReflectionHelpers.SetMemberValue(trooperClone, nameof(ProjectileWeaponBaseDefinition.MaxAngleDeviation), maxSpread);
+            GunToolDefinitionField?.SetValue(weapon, trooperClone);
+            BaseWeaponDefinitionField?.SetValue(weapon, trooperClone);
+
+            if (!(_weaponSuppressionReasons.TryGetValue(npcEntity, out var activeReasons) && activeReasons.Count > 0) &&
+                weapon.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var wData))
+            {
+                wData.MinSpreadAngle = minSpread;
+                wData.MaxSpreadAngle = maxSpread;
+                weapon.Data.Set(wData);
+            }
+
+            _rifleSpreadConfiguredNpcs.Add(npcEntity);
         }
         catch
         {

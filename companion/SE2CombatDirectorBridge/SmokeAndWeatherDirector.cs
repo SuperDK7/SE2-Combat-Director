@@ -245,10 +245,12 @@ internal sealed class SmokeAndWeatherDirector
             debugTag);
         if (handle is null) return false;
 
+        var clampedScale = Math.Clamp(particleScale, 0.25f, 12.0f);
         _activeSmokeClouds.Add(new TrackedSmokeCloud(
             handle,
             worldPos,
             Math.Clamp(radiusMeters, 1.0, 40.0),
+            clampedScale,
             DateTime.UtcNow.AddSeconds(Math.Clamp(durationSeconds, 1.0, 120.0))));
         return true;
     }
@@ -436,6 +438,7 @@ internal sealed class SmokeAndWeatherDirector
         _activeAuxiliaryEffects.Clear();
         _smokeOccludedNpcs.Clear();
         _npcPatcher.ClearAllTemporaryPerceptionOverrides("smoke", serverSession);
+        _npcPatcher.ClearAllWeaponFireSuppressions("smoke", serverSession);
         return removed;
     }
 
@@ -514,6 +517,7 @@ internal sealed class SmokeAndWeatherDirector
             {
                 _smokeOccludedNpcs.Clear();
                 _npcPatcher.ClearAllTemporaryPerceptionOverrides("smoke", serverSession);
+                _npcPatcher.ClearAllWeaponFireSuppressions("smoke", serverSession);
             }
 
             return;
@@ -522,8 +526,10 @@ internal sealed class SmokeAndWeatherDirector
         var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
         if (identities is null) return;
 
+        var playerPos = player.PlayerPosition.Value;
         var playerUp = Se2DefinitionHelper.ResolveLocalUp(player);
-        var playerEye = player.PlayerPosition.Value + playerUp * 1.4;
+        var playerEye = playerPos + playerUp * 1.4;
+        var playerInsideSmoke = IsPointInsideAnySmokePlume(playerEye, playerUp);
         var currentlyOccluded = new HashSet<Entity>();
 
         foreach (var life in Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities))
@@ -531,15 +537,21 @@ internal sealed class SmokeAndWeatherDirector
             var entity = life.Entity;
             if (entity is null || !Se2WorldContextScanner.TryReadWorldTransform(entity, out var wt)) continue;
 
-            var npcUp = Vector3.Transform(Vector3.Up, wt.Orientation);
-            var npcEye = wt.Position + new Vector3D(npcUp.X, npcUp.Y, npcUp.Z) * 1.5;
-            if (IsSegmentBlockedByAnySmoke(npcEye, playerEye))
+            // Within point-blank CQB (<= 5.5 m), silhouettes remain visible at melee/close range; beyond 5.5 m, black smoke breaks lock & stops fire.
+            if (Se2DefinitionHelper.DistanceBetween(wt.Position, playerPos) <= 5.5)
+            {
+                continue;
+            }
+
+            var npcUpVec = Vector3.Transform(Vector3.Up, wt.Orientation);
+            var npcUp = new Vector3D(npcUpVec.X, npcUpVec.Y, npcUpVec.Z);
+            var npcEye = wt.Position + npcUp * 1.5;
+            if (playerInsideSmoke || IsSegmentBlockedByAnySmoke(npcEye, playerEye, playerUp))
             {
                 currentlyOccluded.Add(entity);
-                if (_smokeOccludedNpcs.Add(entity))
-                {
-                    _npcPatcher.SetTemporaryPerceptionOverride(entity, "smoke", maxVisionMeters: 4.0f, maxHearingMeters: null, serverSession);
-                }
+                _smokeOccludedNpcs.Add(entity);
+                _npcPatcher.SetTemporaryPerceptionOverride(entity, "smoke", maxVisionMeters: 3.5f, maxHearingMeters: 6.0f, serverSession);
+                _npcPatcher.SetWeaponFireSuppressed(entity, "smoke", suppressed: true, serverSession);
             }
         }
 
@@ -548,6 +560,7 @@ internal sealed class SmokeAndWeatherDirector
             if (!currentlyOccluded.Contains(prev))
             {
                 _npcPatcher.ClearTemporaryPerceptionOverride(prev, "smoke", serverSession);
+                _npcPatcher.SetWeaponFireSuppressed(prev, "smoke", suppressed: false, serverSession);
             }
         }
 
@@ -558,29 +571,53 @@ internal sealed class SmokeAndWeatherDirector
         }
     }
 
-    private bool IsSegmentBlockedByAnySmoke(Vector3D a, Vector3D b)
+    private bool IsPointInsideAnySmokePlume(Vector3D point, Vector3D localUp)
     {
-        var ab = b - a;
-        var abLenSq = ab.LengthSquared();
-
         foreach (var cloud in _activeSmokeClouds)
         {
-            var rSq = cloud.RadiusMeters * cloud.RadiusMeters;
-            if (abLenSq <= 1e-6)
-            {
-                if ((a - cloud.Center).LengthSquared() <= rSq) return true;
-                continue;
-            }
-
-            var t = Math.Clamp(Vector3D.Dot(cloud.Center - a, ab) / abLenSq, 0.0, 1.0);
-            var closest = a + ab * t;
-            if ((cloud.Center - closest).LengthSquared() <= rSq)
+            var effRadius = Math.Max(cloud.RadiusMeters, cloud.VisualScale * 3.8);
+            var rSq = (effRadius * 1.12) * (effRadius * 1.12);
+            var lowCenter = cloud.Center + (localUp * 1.2);
+            var highCenter = cloud.Center + (localUp * 3.4);
+            if ((point - lowCenter).LengthSquared() <= rSq || (point - highCenter).LengthSquared() <= rSq)
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private bool IsSegmentBlockedByAnySmoke(Vector3D a, Vector3D b, Vector3D localUp)
+    {
+        var ab = b - a;
+        var abLenSq = ab.LengthSquared();
+
+        foreach (var cloud in _activeSmokeClouds)
+        {
+            // Match the billowing 3D black smoke plume volume (both lower base +1.2 m and upper billowing plume +3.4 m).
+            var effRadius = Math.Max(cloud.RadiusMeters, cloud.VisualScale * 3.8);
+            var rSq = effRadius * effRadius;
+            if (IsSegmentIntersectingSphere(a, ab, abLenSq, cloud.Center + (localUp * 1.2), rSq) ||
+                IsSegmentIntersectingSphere(a, ab, abLenSq, cloud.Center + (localUp * 3.4), rSq))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsSegmentIntersectingSphere(Vector3D a, Vector3D ab, double abLenSq, Vector3D center, double rSq)
+    {
+        if (abLenSq <= 1e-6)
+        {
+            return (a - center).LengthSquared() <= rSq;
+        }
+
+        var t = Math.Clamp(Vector3D.Dot(center - a, ab) / abLenSq, 0.0, 1.0);
+        var closest = a + (ab * t);
+        return (center - closest).LengthSquared() <= rSq;
     }
 
     private void ApplyFogMultiplierDefinitions(SmokeAndWeatherSettings settings, Random rng)
@@ -994,6 +1031,7 @@ internal sealed class SmokeAndWeatherDirector
         ParticleEffectHandle Handle,
         Vector3D Center,
         double RadiusMeters,
+        float VisualScale,
         DateTime ExpiresAtUtc);
 
     private sealed record TrackedEffect(

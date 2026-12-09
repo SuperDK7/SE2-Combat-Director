@@ -207,6 +207,34 @@ internal sealed class ProceduralEncounterGridFactory
         return BuildGrid(serverSession, name, airTransform, BodyArgs.Motion.Kinematic, hostileOwner, blocks, new ColorHSV(0.03f, 0.80f, 0.42f, 1f));
     }
 
+    public Entity? BuildSupplyAirDropPod(
+        Session serverSession,
+        WorldTransform airTransform,
+        IdentityId owner,
+        IReadOnlyList<ItemStack> loot,
+        string name = "Supply Air-Drop Pod")
+    {
+        var blocks = new List<BlockSpec>
+        {
+            new(new Vector3I(0, -1, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockMagneticPlate250, 1f),
+            new(new Vector3I(0, 0, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockArmorLightCube250, 1f),
+            new(new Vector3I(0, 1, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockCargoContainer150, 1f),
+            new(new Vector3I(0, 1, 1), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockBattery150, 1f),
+            new(new Vector3I(0, 1, -1), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockLightPanel150, 1f),
+            new(new Vector3I(1, 1, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockNeonTubeFlat250, 1f),
+            new(new Vector3I(-1, 1, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockNeonTubeFlat250, 1f),
+            new(new Vector3I(0, 2, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockAntenna150, 1f)
+        };
+
+        var pod = BuildGrid(serverSession, name, airTransform, BodyArgs.Motion.Kinematic, owner, blocks, new ColorHSV(0.08f, 0.90f, 0.95f, 1f));
+        if (pod is not null)
+        {
+            SeedGridCargo(serverSession, pod, loot);
+        }
+
+        return pod;
+    }
+
     public void MarkGridCapturedByPlayer(Entity grid)
     {
         _unclaimedGrids.Remove(grid);

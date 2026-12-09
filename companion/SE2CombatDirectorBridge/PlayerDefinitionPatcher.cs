@@ -13,10 +13,12 @@ using Keen.Game2.Simulation.WorldObjects.Characters.Consumables;
 using Keen.Game2.Simulation.WorldObjects.Characters.Stats;
 using Keen.Game2.Simulation.WorldObjects.Tools;
 using Keen.Game2.Simulation.WorldObjects.Weapons;
+using Keen.VRage.Core;
 using Keen.VRage.Core.Game.GameSystems.GameTimes;
 using Keen.VRage.Core.Game.GameSystems.Observers;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS;
+using Keen.VRage.DCS.Components;
 using Keen.VRage.Library.Collections;
 using Keen.VRage.Library.Collections.Readers;
 using Keen.VRage.Library.Definitions;
@@ -35,9 +37,17 @@ internal sealed class PlayerDefinitionPatcher
         typeof(CharacterLifeComponent).GetField("_time", BindingFlags.NonPublic | BindingFlags.Instance);
     private static readonly FieldInfo? GunDefinitionField =
         typeof(GunToolComponent).GetField("_definition", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? BaseWeaponDefinitionField =
+        typeof(ProjectileWeaponBaseComponent).GetField("_definition", BindingFlags.NonPublic | BindingFlags.Instance);
 
     private readonly VanillaDefinitionSnapshotStore _snapshots;
     private readonly VirtualEffectiveHpController _virtualHp;
+    private readonly Dictionary<Entity, GunToolDefinition> _playerSniperToolOriginals = new(ReferenceEqualityComparer.Instance);
+    private SniperRifleSettings _activeSniperSettings = new();
+    private float _resolvedSniperMinDev = 0.005f;
+    private float _resolvedSniperAdsDev = 0.003f;
+    private float _resolvedSniperMaxDev = 0.014f;
+    private float _resolvedSniperRpm = 600f;
     private DateTime? _lastRegenGameTime;
 
     public PlayerDefinitionPatcher(
@@ -78,28 +88,35 @@ internal sealed class PlayerDefinitionPatcher
         ApplyProjectileDamageScaling(dm, profile.Player, rng, warnings);
         ApplyConsumableSettings(dm, profile.Player, rng);
         ApplySharedPlayerMovement(dm, profile.Player, rng);
-        ApplySniperRifleOverrides(dm, profile.SniperRifle, serverSession, rng, warnings);
+        ApplySniperRifleOverrides(dm, profile.SniperRifle, serverSession, player, rng, warnings);
         ApplyCameraObserverRadius(dm, profile);
 
         _snapshots.RegisterPostRestoreAction(
             "PlayerDefinitionPatcher.LiveSync",
-            () => SyncAllLiveRiflesAndStats(null));
+            () => RestorePlayerSniperToolsAndStats(null));
     }
 
     public void ResetRuntimeState()
     {
         _lastRegenGameTime = null;
         AppliedSharedMoveSpeedScale = 1f;
+        _activeSniperSettings = new SniperRifleSettings();
     }
 
     /// <summary>
-    /// Applies out-of-combat health regeneration (> 8 seconds since last damage using <see cref="IGameTime.CurrentGameTime"/>).
+    /// Applies out-of-combat health regeneration (&gt; 8 seconds since last damage using <see cref="IGameTime.CurrentGameTime"/>)
+    /// and keeps the local player's equipped rifle synced with isolated <see cref="SniperRifleSettings"/> spread/RPM.
     /// </summary>
     public void TickHealthRegen(
         Session? serverSession,
         Se2WorldContextScanner.PlayerContextInfo player,
         PlayerCombatSettings settings)
     {
+        if (serverSession is not null && _activeSniperSettings.Enabled)
+        {
+            MaintainPlayerEquippedSniperRifle(serverSession, player);
+        }
+
         var rate = settings.HealthRegenPerSecond.RepresentativeValue;
         if (rate <= 0.001 || serverSession is null)
         {
@@ -447,10 +464,16 @@ internal sealed class PlayerDefinitionPatcher
         DefinitionManager dm,
         SniperRifleSettings sniper,
         Session? serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
         Random rng,
         List<string> warnings)
     {
-        if (!sniper.Enabled) return;
+        _activeSniperSettings = sniper;
+        if (!sniper.Enabled)
+        {
+            RestorePlayerSniperTools();
+            return;
+        }
 
         var proj = Se2DefinitionHelper.TryGetDef<ProjectileDefinition>(dm, Se2DefinitionHelper.VanillaGuids.ProjectileRifle);
         var gun = Se2DefinitionHelper.TryGetDef<GunToolDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RifleGunTool);
@@ -473,12 +496,14 @@ internal sealed class PlayerDefinitionPatcher
         var origMaxDev = Math.Max(0.0005f, _snapshots.GetOriginalOrCurrent<float>(gun, nameof(ProjectileWeaponBaseDefinition.MaxAngleDeviation)));
         var scaledMaxDev = Math.Clamp(origMaxDev * (minDev / origMinDev), 0.0001f, 0.25f);
 
+        _resolvedSniperAdsDev = adsDev;
+        _resolvedSniperMinDev = minDev;
+        _resolvedSniperMaxDev = scaledMaxDev;
+        _resolvedSniperRpm = rpm;
+
+        // Mutate shared ProjectileRifle.Range, HUD distance, and player ADS camera zoom,
+        // WITHOUT tightening the shared Rifle_GunToolDefinition spread for enemy NPCs!
         _snapshots.SnapshotAndSet(proj, nameof(ProjectileDefinition.Range), rangeMeters);
-        _snapshots.SnapshotAndSet(gun, nameof(GunToolDefinition.MaxADSAngleDeviation), adsDev);
-        _snapshots.SnapshotAndSet(gun, nameof(GunToolDefinition.MinAngleDeviation), minDev);
-        _snapshots.SnapshotAndSet(gun, nameof(ProjectileWeaponBaseDefinition.MaxAngleDeviation), scaledMaxDev);
-        _snapshots.SnapshotAndSet(gun, nameof(ProjectileWeaponBaseDefinition.RoundsPerMinute), rpm);
-        _snapshots.SnapshotAndSet(gun, nameof(ProjectileWeaponBaseDefinition.CooldownTime), TimeSpan.FromSeconds(60.0 / rpm));
 
         if (hud is not null && sniper.MatchHudHealthBarDistanceToRange)
         {
@@ -501,7 +526,10 @@ internal sealed class PlayerDefinitionPatcher
             }
         }
 
-        SyncLiveRiflesInSession(serverSession, gun);
+        if (serverSession is not null)
+        {
+            MaintainPlayerEquippedSniperRifle(serverSession, player);
+        }
     }
 
     private void ApplyCameraObserverRadius(DefinitionManager dm, CombatDirectorProfile profile)
@@ -525,8 +553,101 @@ internal sealed class PlayerDefinitionPatcher
         }
     }
 
-    private static void SyncAllLiveRiflesAndStats(Session? explicitServerSession)
+    private void MaintainPlayerEquippedSniperRifle(Session serverSession, Se2WorldContextScanner.PlayerContextInfo player)
     {
+        var dm = Singleton<DefinitionManager>.Instance;
+        var sharedRifleDef = Se2DefinitionHelper.TryGetDef<GunToolDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RifleGunTool);
+        if (sharedRifleDef is null) return;
+
+        var playerEntity = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, player.PlayerPosition)
+                           ?? player.CharacterEntity;
+        if (!Se2DefinitionHelper.IsEntityActive(playerEntity)) return;
+
+        var tools = Se2DefinitionHelper.FindComponentOnEntity<ToolsComponent>(playerEntity!);
+        var toolEntity = tools?.CurrentTool;
+        if (!Se2DefinitionHelper.IsEntityActive(toolEntity)) return;
+
+        var gunComp = Se2DefinitionHelper.FindComponentOnEntity<GunToolComponent>(toolEntity!);
+        if (gunComp is null) return;
+
+        var curDef = GunDefinitionField?.GetValue(gunComp) as GunToolDefinition;
+        var isAlreadyTracked = _playerSniperToolOriginals.TryGetValue(toolEntity!, out var origDef);
+        if (!isAlreadyTracked)
+        {
+            if (curDef is null || !ReferenceEquals(curDef, sharedRifleDef))
+            {
+                return; // Not a standard Rifle (e.g. Pistol, RocketLauncher, Grinder, Welder).
+            }
+
+            origDef = curDef;
+            _playerSniperToolOriginals[toolEntity!] = origDef;
+        }
+
+        var cooldown = TimeSpan.FromSeconds(60.0 / Math.Max(30f, _resolvedSniperRpm));
+        if (curDef is null || ReferenceEquals(curDef, origDef) ||
+            Math.Abs(curDef.MinAngleDeviation - _resolvedSniperMinDev) > 0.0001f ||
+            Math.Abs(curDef.RoundsPerMinute - _resolvedSniperRpm) > 0.1f)
+        {
+            var playerClone = BridgeReflectionHelpers.CloneViaMemberwise(origDef!);
+            BridgeReflectionHelpers.SetMemberValue(playerClone, nameof(GunToolDefinition.MaxADSAngleDeviation), _resolvedSniperAdsDev);
+            BridgeReflectionHelpers.SetMemberValue(playerClone, nameof(GunToolDefinition.MinAngleDeviation), _resolvedSniperMinDev);
+            BridgeReflectionHelpers.SetMemberValue(playerClone, nameof(ProjectileWeaponBaseDefinition.MaxAngleDeviation), _resolvedSniperMaxDev);
+            BridgeReflectionHelpers.SetMemberValue(playerClone, nameof(ProjectileWeaponBaseDefinition.RoundsPerMinute), _resolvedSniperRpm);
+            BridgeReflectionHelpers.SetMemberValue(playerClone, nameof(ProjectileWeaponBaseDefinition.CooldownTime), cooldown);
+
+            GunDefinitionField?.SetValue(gunComp, playerClone);
+            BaseWeaponDefinitionField?.SetValue(gunComp, playerClone);
+        }
+
+        if (toolEntity!.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var weaponData))
+        {
+            if (Math.Abs(weaponData.MinSpreadAngle - _resolvedSniperMinDev) > 0.0001f ||
+                Math.Abs(weaponData.MaxSpreadAngle - _resolvedSniperMaxDev) > 0.0001f ||
+                weaponData.CooldownTime != cooldown)
+            {
+                weaponData.MinSpreadAngle = _resolvedSniperMinDev;
+                weaponData.MaxSpreadAngle = _resolvedSniperMaxDev;
+                weaponData.CooldownTime = cooldown;
+                toolEntity.Data.Set(weaponData);
+            }
+        }
+    }
+
+    private void RestorePlayerSniperTools()
+    {
+        if (_playerSniperToolOriginals.Count == 0) return;
+
+        foreach (var (toolEntity, origDef) in _playerSniperToolOriginals)
+        {
+            try
+            {
+                if (!Se2DefinitionHelper.IsEntityActive(toolEntity)) continue;
+                var gunComp = Se2DefinitionHelper.FindComponentOnEntity<GunToolComponent>(toolEntity);
+                if (gunComp is not null)
+                {
+                    GunDefinitionField?.SetValue(gunComp, origDef);
+                    BaseWeaponDefinitionField?.SetValue(gunComp, origDef);
+                }
+
+                if (toolEntity.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var weaponData))
+                {
+                    weaponData.MinSpreadAngle = origDef.MinAngleDeviation;
+                    weaponData.MaxSpreadAngle = origDef.MaxAngleDeviation;
+                    weaponData.CooldownTime = origDef.CooldownTime;
+                    toolEntity.Data.Set(weaponData);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        _playerSniperToolOriginals.Clear();
+    }
+
+    private void RestorePlayerSniperToolsAndStats(Session? explicitServerSession)
+    {
+        RestorePlayerSniperTools();
         var server = explicitServerSession ?? Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene());
         var dm = Singleton<DefinitionManager>.Instance;
         var gun = Se2DefinitionHelper.TryGetDef<GunToolDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RifleGunTool);

@@ -28,6 +28,9 @@ using SE2CombatDirector.Contracts.Profiles;
 /// </summary>
 internal sealed class ParatrooperController
 {
+    private const string ParatrooperDescentHoldFireReason = "paratrooper-descent";
+    private const float CruiseDescentSpeedMetersPerSec = 5.4f; // 20% faster than 4.5 m/s
+    private const float RetroDescentSpeedMetersPerSec = 2.65f; // 20% faster than 2.2 m/s
     private static readonly TimeSpan DescentTickInterval = TimeSpan.FromMilliseconds(33);
     private const double InitialAutoDropDelaySeconds = 15.0;
     private const double AutoDropCooldownSeconds = 150.0;
@@ -171,11 +174,13 @@ internal sealed class ParatrooperController
 
     public void ClearTrackedState()
     {
+        _npcPatcher.ClearAllWeaponFireSuppressions(ParatrooperDescentHoldFireReason, null);
         _activeDrops.Clear();
     }
 
     public void Reset()
     {
+        _npcPatcher.ClearAllWeaponFireSuppressions(ParatrooperDescentHoldFireReason, null);
         _activeDrops.Clear();
         _settings = new ParatrooperSettings();
         _nextAutoDropAtUtc = null;
@@ -251,7 +256,9 @@ internal sealed class ParatrooperController
 
             var capturedGround = groundPos;
             var capturedUp = localUp;
+            var capturedAnchor = anchorPos;
             var capturedClient = clientSession;
+            var capturedServer = serverSession;
 
             requests.Add(new DirectedSpawnRequest(
                 Transform: airTransform,
@@ -259,9 +266,9 @@ internal sealed class ParatrooperController
                 DebugName: jetpackPrefab is not null ? $"CD_JetPara_{i + 1}" : $"CD_Para_{i + 1}",
                 NpcPrefab: jetpackPrefab,
                 BehaviorTree: jetpackPrefab is not null ? jetpackBt : null,
-                InitialThreatPosition: anchorPos,
+                InitialThreatPosition: null, // Hold fire until touchdown — paratroopers do not shoot while descending on jetpacks!
                 OverrideGhostSniperRole: false,
-                OnSpawned: entity => RegisterDroppedParatrooper(entity, capturedGround, capturedUp, airSpawnPos, capturedClient)));
+                OnSpawned: entity => RegisterDroppedParatrooper(entity, capturedGround, capturedAnchor, capturedUp, airSpawnPos, capturedServer, capturedClient)));
         }
 
         var enqueued = _npcPatcher.EnqueueDirectedSpawns(requests, serverSession, evictAmbientIfFull: true);
@@ -363,8 +370,10 @@ internal sealed class ParatrooperController
     private void RegisterDroppedParatrooper(
         Entity entity,
         Vector3D groundPos,
+        Vector3D combatAnchorPos,
         Vector3D localUp,
         Vector3D airSpawnPos,
+        Session? serverSession,
         Session? clientSession)
     {
         var wt = Se2DefinitionHelper.CreateOrientedTransform(groundPos, groundPos + localUp, localUp);
@@ -372,6 +381,9 @@ internal sealed class ParatrooperController
         {
             wt = actualWt;
         }
+
+        // Suppress weapon firing immediately upon airborne insertion so paratroopers never shoot while descending on jetpacks.
+        _npcPatcher.SetWeaponFireSuppressed(entity, ParatrooperDescentHoldFireReason, suppressed: true, serverSession);
 
         // High-altitude orbital insertion flare & smoke cloud (~100 m up) so players immediately spot the sky drop!
         if (_settings.SpawnArrivalSmokeAndFlare)
@@ -382,6 +394,7 @@ internal sealed class ParatrooperController
         var drop = new ActiveParatrooper(
             entity,
             groundPos,
+            combatAnchorPos,
             localUp,
             wt.Orientation,
             clientSession,
@@ -415,6 +428,7 @@ internal sealed class ParatrooperController
             if (!Se2DefinitionHelper.IsEntityActive(drop.Entity) ||
                 Se2DefinitionHelper.IsNpcRagdolledOrMalfunctioning(drop.Entity))
             {
+                _npcPatcher.SetWeaponFireSuppressed(drop.Entity, ParatrooperDescentHoldFireReason, suppressed: false, serverSession);
                 _activeDrops.RemoveAt(i);
                 continue;
             }
@@ -422,12 +436,14 @@ internal sealed class ParatrooperController
             var life = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(drop.Entity);
             if (life is not null && !life.IsAlive)
             {
+                _npcPatcher.SetWeaponFireSuppressed(drop.Entity, ParatrooperDescentHoldFireReason, suppressed: false, serverSession);
                 _activeDrops.RemoveAt(i);
                 continue;
             }
 
             if (!Se2WorldContextScanner.TryReadWorldTransform(drop.Entity, out var wt))
             {
+                _npcPatcher.SetWeaponFireSuppressed(drop.Entity, ParatrooperDescentHoldFireReason, suppressed: false, serverSession);
                 _activeDrops.RemoveAt(i);
                 continue;
             }
@@ -475,24 +491,29 @@ internal sealed class ParatrooperController
 
             if (landed)
             {
-                Se2DefinitionHelper.TryWriteInitialThreat(drop.Entity, serverSession, drop.GroundTarget, 90.0);
+                _npcPatcher.SetWeaponFireSuppressed(drop.Entity, ParatrooperDescentHoldFireReason, suppressed: false, serverSession);
+                Se2DefinitionHelper.TryWriteInitialThreat(drop.Entity, serverSession, drop.CombatAnchorTarget, 90.0);
                 _activeDrops.RemoveAt(i);
                 continue;
             }
+
+            // Keep rifle fire locked while airborne on descent thrusters / jetpack.
+            _npcPatcher.SetWeaponFireSuppressed(drop.Entity, ParatrooperDescentHoldFireReason, suppressed: true, serverSession);
 
             if (rigidBody is not null && rigidBody.Data.TryGet<RigidBodyData>(out var rb))
             {
                 var upF = new Vector3((float)drop.LocalUp.X, (float)drop.LocalUp.Y, (float)drop.LocalUp.Z);
                 var verticalVel = Vector3.Dot(rb.LinearVelocity, upF);
-                // Slow, visible parachute / retro-thruster glide (~4.5 m/s from 105 m -> ~23s visible descent, easing to 2.2 m/s near touchdown).
-                var maxDescentSpeed = agl <= 18.0 ? 2.2f : 4.5f;
+                // 20% faster visible parachute / retro-thruster glide (~5.4 m/s cruise, easing to 2.65 m/s near touchdown).
+                var targetDescentSpeed = agl <= 18.0 ? RetroDescentSpeedMetersPerSec : CruiseDescentSpeedMetersPerSec;
+                var minDownwardSpeed = agl <= 18.0 ? 1.8f : 4.2f;
                 var horizontalVel = rb.LinearVelocity - (upF * verticalVel);
                 var horizontalSpeed = horizontalVel.Length();
                 var velocityAdjusted = false;
 
-                if (verticalVel < -maxDescentSpeed)
+                if (verticalVel < -targetDescentSpeed || verticalVel > -minDownwardSpeed)
                 {
-                    verticalVel = -maxDescentSpeed;
+                    verticalVel = -targetDescentSpeed;
                     velocityAdjusted = true;
                 }
 
@@ -540,6 +561,7 @@ internal sealed class ParatrooperController
         public ActiveParatrooper(
             Entity entity,
             Vector3D groundTarget,
+            Vector3D combatAnchorTarget,
             Vector3D localUp,
             Quaternion initialOrientation,
             Session? clientSession,
@@ -547,6 +569,7 @@ internal sealed class ParatrooperController
         {
             Entity = entity;
             GroundTarget = groundTarget;
+            CombatAnchorTarget = combatAnchorTarget;
             LocalUp = localUp;
             InitialOrientation = initialOrientation;
             ClientSession = clientSession;
@@ -555,6 +578,7 @@ internal sealed class ParatrooperController
 
         public Entity Entity { get; }
         public Vector3D GroundTarget { get; set; }
+        public Vector3D CombatAnchorTarget { get; }
         public Vector3D LocalUp { get; }
         public Quaternion InitialOrientation { get; }
         public Session? ClientSession { get; }
