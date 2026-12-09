@@ -22,6 +22,7 @@ public partial class App : Application
     private readonly DispatcherExceptionThrottler _exceptionThrottler = new();
     private ServiceProvider? _serviceProvider;
     private Mutex? _singleInstanceMutex;
+    private bool _ownsSingleInstanceMutex;
     private bool _isSmokeRun;
     private bool _isScreenshotRun;
     private string? _smokeTempDir;
@@ -86,8 +87,11 @@ public partial class App : Application
             if (!_isSmokeRun && !_isScreenshotRun)
             {
                 _singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var createdNew);
+                _ownsSingleInstanceMutex = createdNew;
                 if (!createdNew)
                 {
+                    _singleInstanceMutex.Dispose();
+                    _singleInstanceMutex = null;
                     TryActivateExistingMainWindow();
                     Shutdown(0);
                     return;
@@ -241,14 +245,18 @@ public partial class App : Application
         var sp = Interlocked.Exchange(ref _serviceProvider, null);
         sp?.Dispose();
 
-        try
+        if (_ownsSingleInstanceMutex && _singleInstanceMutex is not null)
         {
-            _singleInstanceMutex?.ReleaseMutex();
-        }
-        catch
-        {
+            try
+            {
+                _singleInstanceMutex.ReleaseMutex();
+            }
+            catch
+            {
+            }
         }
 
+        _ownsSingleInstanceMutex = false;
         _singleInstanceMutex?.Dispose();
         _singleInstanceMutex = null;
 
