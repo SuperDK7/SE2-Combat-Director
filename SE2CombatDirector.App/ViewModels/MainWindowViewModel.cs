@@ -512,6 +512,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         BridgeHealthCheckResult health;
+        var isInWorld = false;
         try
         {
             health = await _bridgeClient.ProbeHealthAsync(cancellationToken);
@@ -527,6 +528,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 });
                 return;
             }
+
+            var preApplyTelemetry = await _bridgeClient.GetTelemetryAsync(cancellationToken);
+            isInWorld = preApplyTelemetry.Snapshot?.InWorld == true;
         }
         catch (OperationCanceledException)
         {
@@ -547,7 +551,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _uiDispatcher.InvokeOrPost(() => Bridge.IsBusy = false);
         }
 
-        var delaySeconds = !skipCountdown && IsApplyCountdownEnabled
+        var delaySeconds = isInWorld && !skipCountdown && IsApplyCountdownEnabled
             ? Math.Clamp(ApplyCountdownSeconds, 0, 120)
             : 0;
 
@@ -642,7 +646,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     var warnSuffix = applyResult.Warnings.Count > 0
                         ? $" Warnings: {string.Join("; ", applyResult.Warnings)}"
                         : string.Empty;
-                    StatusMessage = $"{applyResult.Message ?? $"Applied '{saved.ProfileName}' live."}{warnSuffix}";
+                    if (!Bridge.IsInWorld)
+                    {
+                        StatusMessage = $"Saved & synced '{saved.ProfileName}'. Space Engineers 2 is running, but you must enter a game to use Combat Director.{warnSuffix}";
+                        _errorDialogService.ShowWarning(
+                            "Combat Director — Enter a Game First",
+                            $"Space Engineers 2 is running, but you must enter a game to use Combat Director.\n\n" +
+                            $"Your '{saved.ProfileName}' settings have been saved and synced — load or start any survival or creative world to begin!");
+                    }
+                    else
+                    {
+                        StatusMessage = $"{applyResult.Message ?? $"Applied '{saved.ProfileName}' live."}{warnSuffix}";
+                    }
                 }
                 else
                 {
@@ -728,14 +743,29 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         if (!Bridge.IsConnected || !Bridge.IsInWorld)
         {
-            const string guidance =
+            await Bridge.ProbeHealthSilentAsync(cancellationToken);
+        }
+
+        if (!Bridge.IsConnected)
+        {
+            const string offlineGuidance =
                 "Load into a Space Engineers 2 world first!\n\n" +
                 "1. Click 'Launch Proto SE2' on the left.\n" +
                 "2. Click Allow/OK if Steam prompts for -plugins:.\n" +
                 "3. Load any survival or creative world.\n" +
                 "4. Once 'Connected · In World' turns green, click 'WAR DEMO'!";
-            _errorDialogService.ShowWarning("WAR DEMO — Load Into a World First", guidance);
+            _errorDialogService.ShowWarning("WAR DEMO — Load Into a World First", offlineGuidance);
             StatusMessage = "WAR DEMO requires an active Space Engineers 2 world. Click 'Launch Proto SE2' and load a world first.";
+            return;
+        }
+
+        if (!Bridge.IsInWorld)
+        {
+            const string menuGuidance =
+                "Space Engineers 2 is running, but you must enter a game to use Combat Director.\n\n" +
+                "Load or start any survival or creative world — once 'Connected · In World' turns green, click 'WAR DEMO'!";
+            _errorDialogService.ShowWarning("WAR DEMO — Enter a Game First", menuGuidance);
+            StatusMessage = "Space Engineers 2 is running, but you must enter a game to start WAR DEMO.";
             return;
         }
 

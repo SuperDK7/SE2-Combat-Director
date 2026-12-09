@@ -456,6 +456,64 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.True(throttler.ShouldNotify(new InvalidOperationException("after cooldown")));
     }
 
+    [Fact]
+    public async Task StartWarDemoAsync_DistinguishesOfflineFourStepGuidance_FromConnectedInMenuMessage()
+    {
+        var store = new ProfileStore(TimeProvider.System, _tempDir);
+        var bridge = new StubBridgeClient(isReachable: false) { InWorld = false };
+        var dialogs = new RecordingErrorDialogService();
+        using var vm = CreateViewModel(store, bridge, new StubLauncherService(), errorDialogService: dialogs);
+        vm.Bridge.AutoPollTelemetry = false;
+        await vm.InitializeAsync();
+
+        // 1. Offline -> shows the 4-step launch guidance popup.
+        await vm.StartWarDemoCommand.ExecuteAsync(null);
+        Assert.Single(dialogs.Warnings);
+        Assert.Contains("1. Click 'Launch Proto SE2'", dialogs.Warnings[0].Message, StringComparison.Ordinal);
+        Assert.Equal(0, dialogs.ConfirmCallCount);
+
+        // 2. Connected · Menu (IsReachable = true, InWorld = false) -> shows "SE2 is running, enter a game" message instead of 4 launch steps.
+        bridge.IsReachable = true;
+        bridge.InWorld = false;
+        await vm.StartWarDemoCommand.ExecuteAsync(null);
+        Assert.Equal(2, dialogs.Warnings.Count);
+        Assert.Contains("Space Engineers 2 is running", dialogs.Warnings[1].Message, StringComparison.Ordinal);
+        Assert.Contains("enter a game", dialogs.Warnings[1].Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("1. Click 'Launch Proto SE2'", dialogs.Warnings[1].Message, StringComparison.Ordinal);
+        Assert.Equal(0, dialogs.ConfirmCallCount);
+    }
+
+    [Fact]
+    public async Task ApplyLiveAsync_WhenConnectedInMenu_SkipsCountdownSyncsImmediatelyAndShowsEnterGameWarning()
+    {
+        var store = new ProfileStore(TimeProvider.System, _tempDir);
+        var bridge = new StubBridgeClient(isReachable: true) { InWorld = false };
+        var dialogs = new RecordingErrorDialogService();
+        var manualTime = new ManualTimerTimeProvider(new DateTimeOffset(2026, 12, 8, 12, 0, 0, TimeSpan.Zero));
+        using var vm = CreateViewModel(store, bridge, new StubLauncherService(), errorDialogService: dialogs, timeProvider: manualTime);
+        vm.Bridge.AutoPollTelemetry = false;
+        await vm.InitializeAsync();
+
+        Assert.True(vm.Bridge.IsConnected);
+        Assert.False(vm.Bridge.IsInWorld);
+        Assert.True(vm.IsApplyCountdownEnabled);
+        Assert.Equal(30, vm.ApplyCountdownSeconds);
+
+        vm.Enemies.SightRangeMeters.Value = 210.0;
+        await vm.ApplyLiveCommand.ExecuteAsync(null);
+
+        // Completes immediately without ticking the 30-second timer, saves & syncs, and prompts user to enter a game.
+        Assert.False(vm.IsApplyCountdownRunning);
+        Assert.False(vm.HasUnsavedEdits);
+        Assert.Single(bridge.AppliedProfiles);
+        Assert.Equal(210.0, bridge.AppliedProfiles[0].Npc.SightRangeMeters.Value);
+        Assert.Equal(210.0, (await store.LoadActiveProfileAsync()).Npc.SightRangeMeters.Value);
+        Assert.Single(dialogs.Warnings);
+        Assert.Contains("Space Engineers 2 is running", dialogs.Warnings[0].Message, StringComparison.Ordinal);
+        Assert.Contains("enter a game", dialogs.Warnings[0].Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("enter a game", vm.StatusMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static MainWindowViewModel CreateViewModel(
         IProfileStore store,
         ICombatBridgeClient bridge,
@@ -521,6 +579,7 @@ public sealed class MainWindowViewModelTests : IDisposable
     {
         public int ConfirmCallCount { get; private set; }
         public bool ConfirmResult { get; set; } = true;
+        public List<(string Title, string Message)> Warnings { get; } = [];
 
         public void ShowError(string title, string message, string? details = null)
         {
@@ -528,6 +587,7 @@ public sealed class MainWindowViewModelTests : IDisposable
 
         public void ShowWarning(string title, string message, string? details = null)
         {
+            Warnings.Add((title, message));
         }
 
         public bool Confirm(string title, string message)
@@ -540,6 +600,7 @@ public sealed class MainWindowViewModelTests : IDisposable
     private sealed class StubBridgeClient(bool isReachable) : ICombatBridgeClient
     {
         public bool IsReachable { get; set; } = isReachable;
+        public bool InWorld { get; set; } = true;
         public CombatDirectorProfile? ActiveRemoteProfile { get; set; }
         public List<CombatDirectorProfile> AppliedProfiles { get; } = [];
         public CombatBridgeClientOptions CurrentOptions { get; private set; } = new();
@@ -565,7 +626,7 @@ public sealed class MainWindowViewModelTests : IDisposable
         public Task<BridgeTelemetryResult> GetTelemetryAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new BridgeTelemetryResult(
                 Succeeded: IsReachable,
-                Snapshot: IsReachable ? new CombatTelemetrySnapshot { Ok = true, InWorld = true } : null,
+                Snapshot: IsReachable ? new CombatTelemetrySnapshot { Ok = true, InWorld = InWorld } : null,
                 StatusCode: IsReachable ? 200 : null));
 
         public Task<BridgeProfileStateResponse> GetActiveBridgeProfileAsync(CancellationToken cancellationToken = default) =>
