@@ -719,7 +719,7 @@ internal sealed class WorldOperationsDirector
             Se2GpsHelper.TryRemoveMarker(c.Marker);
             if (c.Commander is not null && serverSession is not null && Se2DefinitionHelper.IsEntityActive(c.Commander))
             {
-                try { serverSession.MarkEntityForClose(c.Commander, moveToStaging: false); } catch { }
+                Se2DefinitionHelper.SafeCloseServerEntity(serverSession, c.Commander);
             }
         }
         _convoys.Clear();
@@ -732,7 +732,7 @@ internal sealed class WorldOperationsDirector
             Se2GpsHelper.TryRemoveMarker(v.Marker);
             if (serverSession is not null && Se2DefinitionHelper.IsEntityActive(v.VipEntity))
             {
-                try { serverSession.MarkEntityForClose(v.VipEntity, moveToStaging: false); } catch { }
+                Se2DefinitionHelper.SafeCloseServerEntity(serverSession, v.VipEntity);
             }
         }
         _vipRescues.Clear();

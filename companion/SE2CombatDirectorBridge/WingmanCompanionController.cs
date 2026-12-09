@@ -430,7 +430,7 @@ internal sealed class WingmanCompanionController
         if (serverSession is not null && Se2DefinitionHelper.IsEntityActive(w.Entity))
         {
             _virtualHp.UnregisterNpc(w.Entity);
-            try { serverSession.MarkEntityForClose(w.Entity, moveToStaging: false); } catch { }
+            Se2DefinitionHelper.SafeCloseServerEntity(serverSession, w.Entity);
         }
     }
 

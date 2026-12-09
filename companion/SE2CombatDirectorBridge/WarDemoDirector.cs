@@ -524,7 +524,7 @@ internal sealed class WarDemoDirector
             {
                 var inv = Se2DefinitionHelper.FindComponentOnEntity<InventoryComponent>(_starterCrateEntity!);
                 inv?.RemoveAllItems();
-                serverSession.MarkEntityForClose(_starterCrateEntity!, moveToStaging: false);
+                Se2DefinitionHelper.SafeCloseServerEntity(serverSession, _starterCrateEntity);
             }
             catch
             {

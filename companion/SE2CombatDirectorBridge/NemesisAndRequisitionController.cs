@@ -335,7 +335,7 @@ internal sealed class NemesisAndRequisitionController
         _nemesisMarker = null;
         if (_activeNemesisEntity is not null && serverSession is not null && Se2DefinitionHelper.IsEntityActive(_activeNemesisEntity))
         {
-            try { serverSession.MarkEntityForClose(_activeNemesisEntity, moveToStaging: false); } catch { }
+            Se2DefinitionHelper.SafeCloseServerEntity(serverSession, _activeNemesisEntity);
         }
 
         _activeNemesisEntity = null;
@@ -454,7 +454,7 @@ internal sealed class NemesisAndRequisitionController
         if (_activeNemesisEntity is not null && Se2DefinitionHelper.IsEntityActive(_activeNemesisEntity))
         {
             _virtualHp.UnregisterNpc(_activeNemesisEntity);
-            try { serverSession.MarkEntityForClose(_activeNemesisEntity, moveToStaging: false); } catch { }
+            Se2DefinitionHelper.SafeCloseServerEntity(serverSession, _activeNemesisEntity);
         }
 
         _activeNemesisEntity = null;

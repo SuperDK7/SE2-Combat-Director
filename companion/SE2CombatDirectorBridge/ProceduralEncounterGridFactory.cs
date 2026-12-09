@@ -227,13 +227,7 @@ internal sealed class ProceduralEncounterGridFactory
             return;
         }
 
-        try
-        {
-            serverSession.MarkEntityForClose(grid, moveToStaging: false);
-        }
-        catch
-        {
-        }
+        Se2DefinitionHelper.SafeCloseServerEntity(serverSession, grid);
     }
 
     public int DespawnAllUnclaimedGrids(Session? serverSession)

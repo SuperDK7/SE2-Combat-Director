@@ -633,6 +633,49 @@ internal static class Se2DefinitionHelper
     public static bool IsEntityActive(Entity? entity) =>
         entity is { Scene: not null } && !entity.DEntity.IsEmpty;
 
+    /// <summary>
+    /// Safely closes a server entity using Keen's required <c>moveToStaging: true</c> lifecycle.
+    /// Passing <c>moveToStaging: false</c> skips immediate <c>RemoveEntityFromScene</c>, leaving corpses/objects inside
+    /// <c>TrashRemovalJobSystem</c> while queued in <c>PendingEntitiesForClose</c>, which triggers a fatal double-close
+    /// <see cref="NullReferenceException"/> inside <c>Session.AreParentsPendingForClose -&gt; HierarchyComponent.get_Parent()</c>.
+    /// </summary>
+    public static bool SafeCloseServerEntity(
+        Keen.VRage.Core.Game.Systems.Session? serverSession,
+        Entity? entity,
+        NPCSpawnerSessionComponent? spawner = null)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !IsEntityActive(entity))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (!serverSession.IsEntityInScene(entity!))
+            {
+                return false;
+            }
+
+            if (FindComponentOnEntity<NPCComponent>(entity!) is not null)
+            {
+                var resolvedSpawner = spawner ?? Se2WorldContextScanner.TryFindComponent<NPCSpawnerSessionComponent>(serverSession);
+                if (resolvedSpawner is not null)
+                {
+                    var handle = new NPCSpawnerSessionComponent.SpawnedNPC(entity!);
+                    resolvedSpawner.DespawnNPC(in handle);
+                    return true;
+                }
+            }
+
+            serverSession.MarkEntityForClose(entity!, moveToStaging: true);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static bool IsHostileNpc(Entity entity, IdentitiesSessionComponent? identities)
     {
         try

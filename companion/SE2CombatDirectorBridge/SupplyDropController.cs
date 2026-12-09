@@ -422,7 +422,7 @@ internal sealed class SupplyDropController
                     inv?.RemoveAllItems();
                 }
 
-                serverSession?.MarkEntityForClose(drop.ContainerEntity, moveToStaging: false);
+                Se2DefinitionHelper.SafeCloseServerEntity(serverSession, drop.ContainerEntity);
             }
         }
         catch

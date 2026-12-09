@@ -597,7 +597,7 @@ internal sealed class NpcDefinitionPatcher
                 {
                     _virtualHp.UnregisterNpc(ch);
                     _configuredNpcs.Remove(ch);
-                    if (spawner is not null && Se2DefinitionHelper.IsEntityActive(ch))
+                    if (spawner is not null && Se2DefinitionHelper.IsEntityActive(ch) && server is not null && server.IsEntityInScene(ch))
                     {
                         var spawnedRef = entry.Spawned;
                         spawner.DespawnNPC(in spawnedRef);
@@ -1779,15 +1779,18 @@ internal sealed class NpcDefinitionPatcher
             return 0;
         }
 
+        var spawner = Se2WorldContextScanner.TryFindComponent<NPCSpawnerSessionComponent>(serverSession);
         var closed = 0;
         foreach (var entity in readyToClose)
         {
             _deadNpcFirstSeenUtc.Remove(entity);
-            if (!Se2DefinitionHelper.IsEntityActive(entity)) continue;
+            if (!Se2DefinitionHelper.IsEntityActive(entity) || !serverSession.IsEntityInScene(entity)) continue;
 
-            // Double-verify still dead right before closing.
+            // Double-verify still dead (and not mid-jetpack-malfunction detonation) right before closing.
             var life = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(entity);
             if (life is null || life.IsAlive) continue;
+            var malf = Se2DefinitionHelper.FindComponentOnEntity<BackpackMalfunctionComponent>(entity);
+            if (malf is not null && malf.Phase != BackpackMalfunctionPhase.None) continue;
 
             _virtualHp.UnregisterNpc(entity);
             _configuredNpcs.Remove(entity);
@@ -1795,13 +1798,9 @@ internal sealed class NpcDefinitionPatcher
             _baselineEntityPerception.Remove(entity);
             _temporaryPerceptionOverrides.Remove(entity);
 
-            try
+            if (Se2DefinitionHelper.SafeCloseServerEntity(serverSession, entity, spawner))
             {
-                serverSession.MarkEntityForClose(entity, moveToStaging: false);
                 closed++;
-            }
-            catch
-            {
             }
         }
 
