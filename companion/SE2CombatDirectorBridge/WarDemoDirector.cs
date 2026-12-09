@@ -56,6 +56,7 @@ internal sealed class WarDemoDirector
     private int _previewAnnouncedForWave;
     private int _weatherEvaluatedForWave;
     private int _cooldownEnteredAfterWave;
+    private int _midWaveExplosionFiredForWave;
     private bool _activeWaveHasWeather;
     private int? _countdownSecondsRemaining;
     private string? _statusText;
@@ -137,6 +138,7 @@ internal sealed class WarDemoDirector
         _previewAnnouncedForWave = 0;
         _weatherEvaluatedForWave = 0;
         _cooldownEnteredAfterWave = 0;
+        _midWaveExplosionFiredForWave = 0;
         _activeWaveHasWeather = false;
         _countdownSecondsRemaining = clampedCountdown;
         _statusText = $"WAR DEMO T-{clampedCountdown}s — Rifle & Medkits ready! Equip weapon!";
@@ -174,6 +176,7 @@ internal sealed class WarDemoDirector
         _previewAnnouncedForWave = 0;
         _weatherEvaluatedForWave = 0;
         _cooldownEnteredAfterWave = 0;
+        _midWaveExplosionFiredForWave = 0;
         _activeWaveHasWeather = false;
         _countdownSecondsRemaining = null;
         _statusText = null;
@@ -240,6 +243,14 @@ internal sealed class WarDemoDirector
                 LaunchShowcaseWave(currentWave, serverSession, clientSession, player, activeProfile, rng);
             }
 
+            // Fire a dramatic mid-wave rocket-simulated explosion (~24s in, right as Wave 2 paratroopers touch down,
+            // and mid-firefight in every other showcase wave) alongside GrenadeSupport's periodic simulated grenade throws.
+            if (_midWaveExplosionFiredForWave < currentWave && offsetInCycle >= 24.0)
+            {
+                _midWaveExplosionFiredForWave = currentWave;
+                _grenadeSupport.TriggerGrenadeExplosionAction(serverSession, clientSession, player, activeProfile, rng);
+            }
+
             var waveSecLeft = Math.Max(1, (int)Math.Ceiling(WaveActiveDurationSeconds - offsetInCycle));
             var weatherTag = _activeWaveHasWeather ? " · Storm/Fog Active" : string.Empty;
             _statusText = $"Wave {currentWave}/{TotalStages} ({FormatMmSs(waveSecLeft)} left) — {GetWaveLabel(currentWave)}{weatherTag}";
@@ -293,47 +304,82 @@ internal sealed class WarDemoDirector
         {
             case 1:
             {
-                // Wave 1 (Clear skies, <= 10 NPCs): 8 Pincer Squad + Ghost Snipers
-                var waveArgs = BuildJsonArgs(new { count = 8, formation = "Pincer", target = "Player" });
+                // Wave 1 (Clear skies, 8 NPCs total): 6 close-range Pincer riflemen (32..50m) + strictly 2 standoff semi-auto Ghost Snipers (82..102m)
+                var waveArgs = BuildJsonArgs(new
+                {
+                    count = 6,
+                    formation = "Pincer",
+                    target = "Player",
+                    minRadiusMeters = 32.0,
+                    maxRadiusMeters = 50.0,
+                    allowGhostSnipers = false
+                });
                 _waveDirector.TriggerWaveNow(serverSession, clientSession, player, activeProfile, waveArgs, rng);
-                BridgeDiagnosticsLogger.Info("WarDemo", "Wave 1/5 (2m, clear skies): Launched 8-NPC Pincer Squad + Ghost Snipers.");
+                var snipersQueued = EnqueueDedicatedStandoffGhostSnipers(serverSession, player, sniperCount: 2, minDistanceMeters: 82.0, maxDistanceMeters: 102.0, rng);
+                _grenadeSupport.TriggerGrenadeExplosionAction(serverSession, clientSession, player, activeProfile, rng);
+                BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 1/5 (2m, clear skies): Launched 6 close Pincer Riflemen (32..50m) + {snipersQueued} Standoff Semi-Auto Ghost Snipers (82..102m).");
                 break;
             }
             case 2:
             {
-                // Wave 2 (Clear skies, <= 10 NPCs): 8 Orbital Paratroopers + Native 4.1.1 Jetpack Troopers
-                var dropArgs = BuildJsonArgs(new { count = 8, target = "Player", pattern = "Randomize", dropHeight = 38.0 });
+                // Wave 2 (Clear skies, 8 NPCs total): 8 High-Altitude Airborne Paratroopers at ~105m altitude in a visible sky ring (26..52m radius), slowly gliding to the ground
+                var dropArgs = BuildJsonArgs(new
+                {
+                    count = 8,
+                    target = "Player",
+                    pattern = "PerimeterCircle",
+                    dropHeight = 105.0,
+                    minRadiusMeters = 26.0,
+                    maxRadiusMeters = 52.0
+                });
                 _paratrooperController.SpawnParatroopersNow(serverSession, clientSession, player, activeProfile, dropArgs, rng);
-                BridgeDiagnosticsLogger.Info("WarDemo", "Wave 2/5 (2m, clear skies): Launched 8 Airborne Paratroopers & Jetpack Troopers.");
+                BridgeDiagnosticsLogger.Info("WarDemo", "Wave 2/5 (2m, clear skies): Launched 8 High-Altitude (~105m) Slow-Descent Paratroopers in visible sky ring.");
                 break;
             }
             case 3:
             {
-                // Wave 3 (Later wave, random storm/fog, <= 10 NPCs): Contested Supply Air-Drop + 8 Grenade Raiders
-                var supplyArgs = BuildJsonArgs(new { minDistanceMeters = 32.0, maxDistanceMeters = 48.0 });
+                // Wave 3 (Later wave, random storm/fog, 8 NPCs total): Close Contested Supply Air-Drop (26..40m) + 8 Close Raiders (34..52m) + Rocket-Simulated Grenades
+                var supplyArgs = BuildJsonArgs(new { minDistanceMeters = 26.0, maxDistanceMeters = 40.0 });
                 _supplyDropController.SpawnSupplyDropNow(serverSession, clientSession, player, activeProfile, supplyArgs, rng);
-                var waveArgs = BuildJsonArgs(new { count = 8, formation = "Line", target = "Player" });
+                var waveArgs = BuildJsonArgs(new
+                {
+                    count = 8,
+                    formation = "Line",
+                    target = "Player",
+                    minRadiusMeters = 34.0,
+                    maxRadiusMeters = 52.0,
+                    allowGhostSnipers = false
+                });
                 _waveDirector.TriggerWaveNow(serverSession, clientSession, player, activeProfile, waveArgs, rng);
                 _grenadeSupport.TriggerGrenadeExplosionAction(serverSession, clientSession, player, activeProfile, rng);
-                BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 3/5 (2m, weather={_activeWaveHasWeather}): Launched Contested Supply Air-Drop + 8 Raiders.");
+                BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 3/5 (2m, weather={_activeWaveHasWeather}): Launched Contested Supply Air-Drop (26..40m) + 8 Raiders (34..52m).");
                 break;
             }
             case 4:
             {
-                // Wave 4 (Later wave, random storm/fog, <= 10 NPCs): Orbital Smoke Screen + 9 Armored Boatman Jetpack Squad
+                // Wave 4 (Later wave, random storm/fog, 9 NPCs total): Orbital Smoke Screen + 9 Close Armored Boatman Jetpack Squad (30..48m)
                 SpawnPerimeterSmokeRing(serverSession, clientSession, player, rng);
-                var waveArgs = BuildJsonArgs(new { count = 9, formation = "Surround", target = "Player" });
+                var waveArgs = BuildJsonArgs(new
+                {
+                    count = 9,
+                    formation = "Surround",
+                    target = "Player",
+                    minRadiusMeters = 30.0,
+                    maxRadiusMeters = 48.0,
+                    allowGhostSnipers = false
+                });
                 _waveDirector.TriggerWaveNow(serverSession, clientSession, player, activeProfile, waveArgs, rng);
-                BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 4/5 (2m, weather={_activeWaveHasWeather}): Launched Orbital Smoke Screen + 9 Boatman Jetpack Squad.");
+                _grenadeSupport.TriggerGrenadeExplosionAction(serverSession, clientSession, player, activeProfile, rng);
+                BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 4/5 (2m, weather={_activeWaveHasWeather}): Launched Orbital Smoke Screen + 9 Boatman Jetpack Squad (30..48m).");
                 break;
             }
             case 5:
             {
-                // Wave 5 Finale (Later wave, random storm/fog, <= 10 NPCs): Heavy Boatman Vanguard Boss + 4 Jetpack Escorts
-                var bossArgs = BuildJsonArgs(new { escortCount = 4 });
+                // Wave 5 Finale (Later wave, random storm/fog, 5 NPCs total): Heavy Boatman Vanguard Boss + 4 Jetpack Escorts at ~46m
+                var bossArgs = BuildJsonArgs(new { escorts = 4, spawnDistanceMeters = 46.0 });
                 _bossController.UnleashRamboNow(serverSession, player, activeProfile, bossArgs, rng);
                 _grenadeSupport.TriggerGrenadeExplosionAction(serverSession, clientSession, player, activeProfile, rng);
-                BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 5/5 (2m, weather={_activeWaveHasWeather}): Launched Heavy Boatman Commander + 4 Jetpack Escorts.");
+                BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 5/5 (2m, weather={_activeWaveHasWeather}): Launched Heavy Boatman Commander + 4 Jetpack Escorts (~46m).");
                 break;
             }
         }
@@ -568,6 +614,54 @@ internal sealed class WarDemoDirector
         var mins = totalSeconds / 60;
         var secs = totalSeconds % 60;
         return $"{mins}:{secs:00}";
+    }
+
+    private int EnqueueDedicatedStandoffGhostSnipers(
+        Session serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        int sniperCount,
+        double minDistanceMeters,
+        double maxDistanceMeters,
+        Random rng)
+    {
+        if (!player.PlayerPosition.HasValue || sniperCount <= 0)
+        {
+            return 0;
+        }
+
+        var origin = player.PlayerPosition.Value;
+        var count = Math.Clamp(sniperCount, 1, 2);
+        var requests = new List<DirectedSpawnRequest>(count);
+
+        for (var i = 0; i < count; i++)
+        {
+            // Place the 1..2 snipers on forward-flank overwatch bearings (~-38 deg and +38 deg ahead of player) at 82..102m.
+            var sideSign = i == 0 ? -1.0 : 1.0;
+            var angle = (sideSign * (0.58 + (rng.NextDouble() * 0.24))) + ((rng.NextDouble() - 0.5) * 0.12);
+            var dist = minDistanceMeters + (rng.NextDouble() * Math.Max(4.0, maxDistanceMeters - minDistanceMeters));
+            var offsetX = Math.Cos(angle) * dist;
+            var offsetZ = Math.Sin(angle) * dist;
+            var transform = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(
+                serverSession,
+                player,
+                origin,
+                origin,
+                offsetX,
+                offsetZ,
+                heightAboveSurface: 0.45);
+
+            requests.Add(new DirectedSpawnRequest(
+                Transform: transform,
+                Category: PluginSpawnCategory.Wave,
+                DebugName: $"CD_WarDemo_GhostSniper_{i + 1}",
+                InitialThreatPosition: origin,
+                InitialThreatDurationSeconds: 10.0,
+                OverrideGhostSniperRole: true));
+        }
+
+        var enqueued = _npcPatcher.EnqueueDirectedSpawns(requests, serverSession, evictAmbientIfFull: true);
+        _npcPatcher.TriggerImmediateDrain(serverSession, player, rng);
+        return enqueued;
     }
 
     private void SpawnPerimeterSmokeRing(

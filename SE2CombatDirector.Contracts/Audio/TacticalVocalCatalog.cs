@@ -615,9 +615,9 @@ public static class TacticalVocalCatalog
                 TacticalCuePriority.HighAlert,
                 UseRadioSquelch: true,
                 [
-                    "Incoming threat: pincer squad and Ghost Snipers on the ridge!",
-                    "Wave one incoming — Ghost Snipers and flankers ahead!",
-                    "Heads up! Sniper squad and riflemen closing on perimeter!"
+                    "Incoming threat: close pincer squad with two standoff snipers on overwatch!",
+                    "Wave one incoming — riflemen closing in and two Ghost Snipers at range!",
+                    "Heads up! Six flankers pushing close plus two semi-auto snipers on the ridge!"
                 ]),
 
             [CueKeys.WingmanParatrooperCallout] = new(
@@ -625,9 +625,9 @@ public static class TacticalVocalCatalog
                 TacticalCuePriority.HighAlert,
                 UseRadioSquelch: true,
                 [
-                    "Incoming threat: airborne paratroopers and jetpack troopers overhead!",
-                    "Eyes up! Eight paratroopers and jetpacks dropping from the sky!",
-                    "Next wave overhead — hostile paratroopers descending now!"
+                    "Look up! Eight paratroopers gliding down slow from a hundred meters!",
+                    "Eyes to the sky — paratroopers at one hundred meters descending all around us!",
+                    "Incoming overhead! Look up at a hundred meters — paratroopers drifting down!"
                 ]),
 
             [CueKeys.WingmanStormCallout] = new(

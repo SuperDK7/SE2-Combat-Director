@@ -135,22 +135,24 @@ internal sealed class GrenadeSupport
         Session? clientSession,
         Se2WorldContextScanner.PlayerContextInfo player,
         CombatDirectorProfile profile,
-        Random rng)
+        Random rng,
+        bool suppressNewThrows = false)
     {
         ClearExpiredOrAll(serverSession, clearAll: false);
 
-        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        if (suppressNewThrows || serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
         {
             return;
         }
 
-        // Q1: Auto-suppress legacy downward-rocket loop whenever SE2 4.1.1 native throwables are active.
         var useNativeGrenades = _nativeGrenadesDetected && _settings.EnableNativeKeenGrenadesWhenDetected;
         if (useNativeGrenades)
         {
             MaybeUpdateNativeThrowerOrdanceMix(serverSession, rng);
         }
-        else if (_settings.EnableSimulatedGrenadeExplosions)
+
+        // Run rocket-simulated battlefield grenade explosions whenever enabled (even alongside SE2 4.1.1 native throwables).
+        if (_settings.EnableSimulatedGrenadeExplosions)
         {
             ProcessSimulatedGrenadeExplosionTick(serverSession, clientSession, player, profile, rng);
         }
@@ -334,11 +336,26 @@ internal sealed class GrenadeSupport
 
         var playerPos = player.PlayerPosition.Value;
         var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
-        var (fwd, _) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
-        var impactPos = playerPos + (fwd * 14.0);
-        if (Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, impactPos, playerPos, localUp, 60.0, out var snapped))
+        var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
+        var impactPos = ResolveSafeExplosionImpactPoint(serverSession, profile, player, playerPos, localUp, fwd, right, minDist: 13.0, maxDist: 18.0, rng);
+
+        if (_settings.EnableSimulatedGrenadeExplosions)
         {
-            impactPos = snapped;
+            var simOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
+            _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), simOrient);
+
+            var simFired = DetonateSimulatedGrenadeOnGameThread(
+                preferredSource: null,
+                impactPos: impactPos,
+                localUp: localUp,
+                tangentFwd: fwd,
+                clientSession: clientSession,
+                clearPendingFlag: false);
+            if (simFired)
+            {
+                GrenadeCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.GrenadeInbound);
+                return (true, "Triggered rocket-simulated grenade ground explosion ahead of player.");
+            }
         }
 
         if (_nativeGrenadesDetected && _settings.EnableNativeKeenGrenadesWhenDetected)
@@ -444,7 +461,7 @@ internal sealed class GrenadeSupport
             var entity = life.Entity;
             if (entity is null || !Se2WorldContextScanner.TryReadWorldTransform(entity, out var wt)) continue;
             var dist = Se2DefinitionHelper.DistanceBetween(playerPos, wt.Position);
-            if (dist < 12.0 || dist > 55.0) continue;
+            if (dist < 10.0 || dist > 85.0) continue;
 
             if (!_remainingGrenadesByNpc.TryGetValue(entity, out var remaining))
             {
@@ -483,34 +500,10 @@ internal sealed class GrenadeSupport
 
         var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
         var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
-        var scatter = Math.Clamp(_settings.SimulatedExplosionScatterMeters.Resolve(rng), 1.5, 40.0);
-        var angle = rng.NextDouble() * (2.0 * Math.PI);
-        var candidatePos = playerPos + (fwd * (Math.Cos(angle) * scatter)) + (right * (Math.Sin(angle) * scatter));
-
-        var impactPos = Se2DefinitionHelper.TrySnapToPlanetSurface(
-            serverSession,
-            candidatePos,
-            playerPos,
-            localUp,
-            maxVerticalDeltaMeters: 40.0,
-            out var snapped)
-            ? snapped
-            : candidatePos;
-
-        var structuralAttackEnabled = profile.Npc.TargetPriorities.AttackPlayerBuildings ||
-                                      profile.Npc.TargetPriorities.AttackPlayerVehicles;
-        if (_settings.ProtectPlayerGridsFromSimulatedGrenades && !structuralAttackEnabled)
+        var scatter = Math.Clamp(_settings.SimulatedExplosionScatterMeters.Resolve(rng), 5.0, 40.0);
+        if (!TryResolveGridSafeImpactPoint(serverSession, profile, player, playerPos, localUp, fwd, right, scatter, rng, out var impactPos))
         {
-            var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
-            var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
-            var grids = Se2WorldContextScanner.CollectWorldGridCandidates(coreScene, serverSession, impactPos, ownership, player.LocalOwnerId);
-            foreach (var g in grids)
-            {
-                if (g.IsOwnedByLocalPlayer && (g.DistanceMeters ?? double.PositiveInfinity) <= 15.0)
-                {
-                    return;
-                }
-            }
+            return;
         }
 
         var orient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
@@ -680,7 +673,99 @@ internal sealed class GrenadeSupport
             }
         }
 
+        // Fallback when triggered manually or at T+0s before frame-budgeted NPCs finish spawning:
+        // impactPos is already safely 13..18m away from the player and >15m from player grids.
+        var fallbackChar = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, impactPos);
+        if (Se2DefinitionHelper.IsEntityActive(fallbackChar))
+        {
+            return fallbackChar;
+        }
+
         return null;
+    }
+
+    private Vector3D ResolveSafeExplosionImpactPoint(
+        Session serverSession,
+        CombatDirectorProfile profile,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Vector3D playerPos,
+        Vector3D localUp,
+        Vector3D fwd,
+        Vector3D right,
+        double minDist,
+        double maxDist,
+        Random rng)
+    {
+        var dist = minDist + (rng.NextDouble() * Math.Max(0.5, maxDist - minDist));
+        if (TryResolveGridSafeImpactPoint(serverSession, profile, player, playerPos, localUp, fwd, right, dist, rng, out var safePos, preferForwardArc: true))
+        {
+            return safePos;
+        }
+
+        var fallback = playerPos + (fwd * dist);
+        return Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, fallback, playerPos, localUp, 60.0, out var snapped)
+            ? snapped
+            : fallback;
+    }
+
+    private bool TryResolveGridSafeImpactPoint(
+        Session serverSession,
+        CombatDirectorProfile profile,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Vector3D playerPos,
+        Vector3D localUp,
+        Vector3D fwd,
+        Vector3D right,
+        double baseScatterMeters,
+        Random rng,
+        out Vector3D resolvedImpactPos,
+        bool preferForwardArc = false)
+    {
+        var structuralAttackEnabled = profile.Npc.TargetPriorities.AttackPlayerBuildings ||
+                                      profile.Npc.TargetPriorities.AttackPlayerVehicles;
+        var protectGrids = _settings.ProtectPlayerGridsFromSimulatedGrenades && !structuralAttackEnabled;
+        var coreScene = protectGrids ? Se2WorldContextScanner.TryResolveGameCoreScene() : null;
+        var ownership = protectGrids ? Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession) : null;
+
+        var startAngle = preferForwardArc
+            ? ((rng.NextDouble() - 0.5) * 1.1)
+            : (rng.NextDouble() * 2.0 * Math.PI);
+
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            var angle = startAngle + (attempt * (Math.PI * 0.25));
+            var dist = attempt < 4 ? baseScatterMeters : Math.Max(baseScatterMeters, 18.0 + (attempt * 2.0));
+            var candidate = playerPos + (fwd * (Math.Cos(angle) * dist)) + (right * (Math.Sin(angle) * dist));
+            var snappedPos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, playerPos, localUp, 45.0, out var snapped)
+                ? snapped
+                : candidate;
+
+            if (!protectGrids)
+            {
+                resolvedImpactPos = snappedPos;
+                return true;
+            }
+
+            var grids = Se2WorldContextScanner.CollectWorldGridCandidates(coreScene, serverSession, snappedPos, ownership, player.LocalOwnerId);
+            var tooCloseToOwnedGrid = false;
+            foreach (var g in grids)
+            {
+                if (g.IsOwnedByLocalPlayer && (g.DistanceMeters ?? double.PositiveInfinity) <= 15.0)
+                {
+                    tooCloseToOwnedGrid = true;
+                    break;
+                }
+            }
+
+            if (!tooCloseToOwnedGrid)
+            {
+                resolvedImpactPos = snappedPos;
+                return true;
+            }
+        }
+
+        resolvedImpactPos = default;
+        return false;
     }
 
     private static bool IsPlayerHighAirborne(

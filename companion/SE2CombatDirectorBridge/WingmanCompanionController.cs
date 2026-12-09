@@ -704,9 +704,9 @@ internal sealed class WingmanCompanionController
             var wLife = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(w.Entity);
             if (wLife is not null && wLife.IsAlive && wLife.MaxHealth > 1f)
             {
-                if (w.LastKnownHealth > 0f && (w.LastKnownHealth - wLife.Health) >= (wLife.MaxHealth * (talkative ? 0.08f : 0.15f)) && now >= w.NextTakingFireCueUtc)
+                if (w.LastKnownHealth > 0f && (w.LastKnownHealth - wLife.Health) >= (wLife.MaxHealth * (talkative ? 0.12f : 0.15f)) && now >= w.NextTakingFireCueUtc)
                 {
-                    w.NextTakingFireCueUtc = now.AddSeconds(talkative ? 11.0 : 25.0);
+                    w.NextTakingFireCueUtc = now.AddSeconds(talkative ? 19.0 : 25.0);
                     RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanTakingFire, w.IsFemale, pan);
                     if (talkative) WingmanSpatialBarkRequested?.Invoke(curWt);
                 }
@@ -748,19 +748,24 @@ internal sealed class WingmanCompanionController
             {
                 if (nearbyHostilesCount > 0 && (_previousEngagedHostileCount == 0 || talkative) && now >= _nextContactCalloutAtUtc)
                 {
-                    _nextContactCalloutAtUtc = now.AddSeconds(talkative ? 13.0 : 35.0);
+                    _nextContactCalloutAtUtc = now.AddSeconds(talkative ? 25.0 : 35.0);
+                    if (talkative && _nextTangoDownAtUtc < now.AddSeconds(5.0))
+                    {
+                        _nextTangoDownAtUtc = now.AddSeconds(5.0);
+                    }
+
                     RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanContactIncoming, w.IsFemale, pan);
                     if (talkative) WingmanSpatialBarkRequested?.Invoke(curWt);
                 }
                 else if (nearbyHostilesCount < _previousEngagedHostileCount && _previousEngagedHostileCount > 0 && now >= _nextTangoDownAtUtc)
                 {
-                    _nextTangoDownAtUtc = now.AddSeconds(talkative ? 5.0 : 10.0);
+                    _nextTangoDownAtUtc = now.AddSeconds(talkative ? 11.0 : 14.0);
                     RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanTangoDown, w.IsFemale, pan);
                     if (talkative) WingmanSpatialBarkRequested?.Invoke(curWt);
                 }
                 else if (nearbyHostilesCount == 0 && _settings.Order == WingmanOrderMode.FollowAndAssist && now >= _nextSixCheckAtUtc)
                 {
-                    _nextSixCheckAtUtc = now.AddSeconds(talkative ? 16.0 : 85.0);
+                    _nextSixCheckAtUtc = now.AddSeconds(talkative ? 35.0 : 85.0);
                     RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanSixCheck, w.IsFemale, pan);
                 }
 

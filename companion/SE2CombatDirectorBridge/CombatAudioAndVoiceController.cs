@@ -103,6 +103,7 @@ internal sealed class CombatAudioAndVoiceController
     private bool _combatThemeActive;
     private DateTime _nextBarkAllowedAtUtc = DateTime.MinValue;
     private DateTime _nextStalkerFoleyAtUtc = DateTime.MinValue;
+    private DateTime _lastAnyCuePublishedUtc = DateTime.MinValue;
     private string? _latestCue;
     private DateTime _latestCueExpiresUtc = DateTime.MinValue;
 
@@ -143,7 +144,8 @@ internal sealed class CombatAudioAndVoiceController
         TacticalVoicePersona? preferredPersona = null,
         string? customSpokenText = null,
         double stereoPan = 0.0,
-        bool isPilotingGrid = false)
+        bool isPilotingGrid = false,
+        bool bypassCrossCueCooldown = false)
     {
         if (string.IsNullOrWhiteSpace(cueKey)) return;
 
@@ -166,12 +168,14 @@ internal sealed class CombatAudioAndVoiceController
             preferredPersona,
             customSpokenText);
 
-        var minCooldownSec = resolved.Priority switch
-        {
-            TacticalCuePriority.CriticalOrdnance => Math.Max(2.0, Math.Min(3.5, _settings.RadioCalloutCooldownSeconds * 0.6)),
-            TacticalCuePriority.HighAlert => Math.Max(3.5, _settings.RadioCalloutCooldownSeconds),
-            _ => Math.Max(4.0, _settings.RadioCalloutCooldownSeconds * 1.2)
-        };
+        var minCooldownSec = string.Equals(resolved.CueKey, TacticalVocalCatalog.CueKeys.GrenadeInbound, StringComparison.OrdinalIgnoreCase)
+            ? Math.Max(22.0, _settings.RadioCalloutCooldownSeconds * 6.0)
+            : resolved.Priority switch
+            {
+                TacticalCuePriority.CriticalOrdnance => Math.Max(2.0, Math.Min(3.5, _settings.RadioCalloutCooldownSeconds * 0.6)),
+                TacticalCuePriority.HighAlert => Math.Max(4.0, _settings.RadioCalloutCooldownSeconds * 1.4),
+                _ => Math.Max(5.0, _settings.RadioCalloutCooldownSeconds * 1.8)
+            };
 
         if (_lastCuePublishedByKeyUtc.TryGetValue(resolved.CueKey, out var lastUtc) &&
             (now - lastUtc).TotalSeconds < minCooldownSec)
@@ -179,7 +183,16 @@ internal sealed class CombatAudioAndVoiceController
             return;
         }
 
+        // Prevent different non-critical radio cues from piling up back-to-back on the TTS speech queue.
+        if (!bypassCrossCueCooldown &&
+            resolved.Priority != TacticalCuePriority.CriticalOrdnance &&
+            (now - _lastAnyCuePublishedUtc).TotalSeconds < Math.Max(3.4, _settings.RadioCalloutCooldownSeconds * 1.25))
+        {
+            return;
+        }
+
         _lastCuePublishedByKeyUtc[resolved.CueKey] = now;
+        _lastAnyCuePublishedUtc = now;
         _latestCue = resolved.CueKey;
         _latestCueExpiresUtc = now.AddSeconds(10.0);
 
@@ -215,7 +228,8 @@ internal sealed class CombatAudioAndVoiceController
         bool isNighttime,
         bool isNightStealthActive,
         Func<Entity, bool>? isFriendlyWingman,
-        Random rng)
+        Random rng,
+        bool suppressAutoAllClear = false)
     {
         var now = DateTime.UtcNow;
         _lastClientSession = clientSession is { IsUnloading: false } ? clientSession : null;
@@ -251,7 +265,10 @@ internal sealed class CombatAudioAndVoiceController
         else if (_allClearPending && (now - _combatEndedUtc).TotalSeconds >= 12.0)
         {
             _allClearPending = false;
-            PublishCue(TacticalVocalCatalog.CueKeys.SectorAllClear, isPilotingGrid: player.PilotedGrid is not null);
+            if (!suppressAutoAllClear)
+            {
+                PublishCue(TacticalVocalCatalog.CueKeys.SectorAllClear, isPilotingGrid: player.PilotedGrid is not null);
+            }
         }
 
         // Detect nightfall transition

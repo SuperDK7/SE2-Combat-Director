@@ -182,10 +182,12 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
         Assert.Equal(StatSettingMode.Random, demo.Npc.HealthMultiplier.Mode);
         Assert.True(demo.Npc.JetpackRatioPercent.Max > 0.0);
 
+        Assert.True(demo.Grenades.EnableSimulatedGrenadeExplosions);
         Assert.True(demo.Grenades.DisableGrenadeVoxelDamage);
         Assert.True(demo.Grenades.DisableVoxelCraterDamage);
         Assert.True(demo.Grenades.DisableJetpackExplosionVoxelDamage);
         Assert.Equal(10, demo.Safety.MaxActivePluginNpcs);
+        Assert.True(demo.Modes.Paratroopers.DropHeightMeters.Value >= 100.0);
         Assert.True(demo.Operations.NightStealth.EnableTacticalSuitNightVision);
         Assert.False(demo.Npc.EnableExtraSpawns);
         Assert.False(demo.Modes.Waves.Enabled);
@@ -196,7 +198,7 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
         Assert.Equal(1.0, demo.SmokeAndWeather.FogDensityMultiplier.Value);
         Assert.True(demo.Audio.EnableSwatWingmanComms);
         Assert.True(demo.Audio.EnableWindowsTtsRadioAnnouncer);
-        Assert.True(demo.Audio.RadioCalloutCooldownSeconds <= 2.0);
+        Assert.True(demo.Audio.RadioCalloutCooldownSeconds <= 3.5);
     }
 
     [Fact]

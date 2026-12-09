@@ -31,7 +31,7 @@ internal sealed class ParatrooperController
     private static readonly TimeSpan DescentTickInterval = TimeSpan.FromMilliseconds(33);
     private const double InitialAutoDropDelaySeconds = 15.0;
     private const double AutoDropCooldownSeconds = 150.0;
-    private const double MaxDescentDurationSeconds = 20.0;
+    private const double MaxDescentDurationSeconds = 55.0;
 
     private readonly NpcDefinitionPatcher _npcPatcher;
     private readonly SmokeAndWeatherDirector _smokeAndWeather;
@@ -116,6 +116,8 @@ internal sealed class ParatrooperController
             overrideTarget: null,
             overridePattern: null,
             overrideDropHeight: null,
+            overrideMinRadius: null,
+            overrideMaxRadius: null,
             rng);
 
         _nextAutoDropAtUtc = DateTime.UtcNow.AddSeconds(AutoDropCooldownSeconds);
@@ -138,6 +140,8 @@ internal sealed class ParatrooperController
         var target = Se2DefinitionHelper.TryReadEnum<ParatrooperDropTarget>(parameters, "target");
         var pattern = Se2DefinitionHelper.TryReadEnum<ParatrooperDropPattern>(parameters, "pattern");
         var dropHeight = Se2DefinitionHelper.TryReadDouble(parameters, "dropHeight");
+        var minRadius = Se2DefinitionHelper.TryReadDouble(parameters, "minRadiusMeters");
+        var maxRadius = Se2DefinitionHelper.TryReadDouble(parameters, "maxRadiusMeters");
 
         var (enqueued, planned, resolvedPattern, targetLabel) = SpawnParatroopersInternal(
             serverSession,
@@ -148,6 +152,8 @@ internal sealed class ParatrooperController
             target,
             pattern,
             dropHeight,
+            minRadius,
+            maxRadius,
             rng);
 
         if (_settings.Enabled)
@@ -184,6 +190,8 @@ internal sealed class ParatrooperController
         ParatrooperDropTarget? overrideTarget,
         ParatrooperDropPattern? overridePattern,
         double? overrideDropHeight,
+        double? overrideMinRadius,
+        double? overrideMaxRadius,
         Random rng)
     {
         var cap = Math.Clamp(profile.Safety.MaxActivePluginNpcs, BridgeProtocolConstants.MinActiveNpcCap, BridgeProtocolConstants.MaxActiveNpcCap);
@@ -199,7 +207,9 @@ internal sealed class ParatrooperController
         var dropHeight = Math.Clamp(overrideDropHeight ?? _settings.DropHeightMeters.Resolve(rng), 15.0, 200.0);
 
         var (anchorPos, targetLabel) = ResolveDropAnchor(serverSession, player, profile, targetMode, rng);
-        var offsets = ResolvePatternOffsetsWithHilltopSampling(serverSession, player, anchorPos, resolvedPattern, plannedCount, rng);
+        var offsets = overrideMinRadius.HasValue || overrideMaxRadius.HasValue
+            ? ComputeVisibleSkyRingOffsets(plannedCount, overrideMinRadius ?? 26.0, overrideMaxRadius ?? 52.0, rng)
+            : ResolvePatternOffsetsWithHilltopSampling(serverSession, player, anchorPos, resolvedPattern, plannedCount, rng);
 
         var dm = Singleton<DefinitionManager>.Instance;
         var jetpackShare = Math.Clamp(_settings.JetpackTrooperSharePercent, 0.0, 100.0);
@@ -223,7 +233,9 @@ internal sealed class ParatrooperController
 
             var groundPos = groundTransform.Position;
             var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, groundPos, player);
-            var airSpawnPos = groundPos + localUp * dropHeight;
+            // Stagger drop altitude slightly across the squad (e.g. 98-114 m) so paratroopers form a visible airborne column.
+            var staggeredHeight = dropHeight + ((i % 4) * 4.0) - 4.0;
+            var airSpawnPos = groundPos + localUp * Math.Max(15.0, staggeredHeight);
             var airTransform = Se2DefinitionHelper.CreateOrientedTransform(airSpawnPos, anchorPos, localUp);
 
             var useNativeJetpack = _settings.UseJetpackAirborneTroopers &&
@@ -248,7 +260,8 @@ internal sealed class ParatrooperController
                 NpcPrefab: jetpackPrefab,
                 BehaviorTree: jetpackPrefab is not null ? jetpackBt : null,
                 InitialThreatPosition: anchorPos,
-                OnSpawned: entity => RegisterDroppedParatrooper(entity, capturedGround, capturedUp, capturedClient)));
+                OverrideGhostSniperRole: false,
+                OnSpawned: entity => RegisterDroppedParatrooper(entity, capturedGround, capturedUp, airSpawnPos, capturedClient)));
         }
 
         var enqueued = _npcPatcher.EnqueueDirectedSpawns(requests, serverSession, evictAmbientIfFull: true);
@@ -327,16 +340,43 @@ internal sealed class ParatrooperController
         return bestOffsets;
     }
 
+    private static IReadOnlyList<HorizontalOffsetMeters> ComputeVisibleSkyRingOffsets(
+        int count,
+        double minRadiusMeters,
+        double maxRadiusMeters,
+        Random rng)
+    {
+        var minR = Math.Clamp(minRadiusMeters, 12.0, 120.0);
+        var maxR = Math.Clamp(maxRadiusMeters, minR + 4.0, 150.0);
+        var points = new List<HorizontalOffsetMeters>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var slice = (2.0 * Math.PI * i) / Math.Max(1, count);
+            var angle = slice + ((rng.NextDouble() - 0.5) * 0.35);
+            var radius = minR + (rng.NextDouble() * (maxR - minR));
+            points.Add(new HorizontalOffsetMeters(Math.Cos(angle) * radius, Math.Sin(angle) * radius));
+        }
+
+        return points;
+    }
+
     private void RegisterDroppedParatrooper(
         Entity entity,
         Vector3D groundPos,
         Vector3D localUp,
+        Vector3D airSpawnPos,
         Session? clientSession)
     {
         var wt = Se2DefinitionHelper.CreateOrientedTransform(groundPos, groundPos + localUp, localUp);
         if (Se2WorldContextScanner.TryReadWorldTransform(entity, out var actualWt))
         {
             wt = actualWt;
+        }
+
+        // High-altitude orbital insertion flare & smoke cloud (~100 m up) so players immediately spot the sky drop!
+        if (_settings.SpawnArrivalSmokeAndFlare)
+        {
+            _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, airSpawnPos, wt.Orientation, durationSeconds: 6.5, smokeScale: 1.9f);
         }
 
         var drop = new ActiveParatrooper(
@@ -418,6 +458,12 @@ internal sealed class ParatrooperController
                 }
             }
 
+            if (!drop.MidAirSmokeTriggered && _settings.SpawnArrivalSmokeAndFlare && agl <= 52.0 && agl > 20.0)
+            {
+                drop.MidAirSmokeTriggered = true;
+                _smokeAndWeather.SpawnSmokeCloud(drop.ClientSession, wt.Position, wt.Orientation, 5.5, 5.0, 1.35f, "CD_ParatrooperRetro");
+            }
+
             if (!drop.ArrivalSmokeTriggered && _settings.SpawnArrivalSmokeAndFlare && (landed || agl <= 4.5))
             {
                 drop.ArrivalSmokeTriggered = true;
@@ -438,11 +484,27 @@ internal sealed class ParatrooperController
             {
                 var upF = new Vector3((float)drop.LocalUp.X, (float)drop.LocalUp.Y, (float)drop.LocalUp.Z);
                 var verticalVel = Vector3.Dot(rb.LinearVelocity, upF);
-                var maxDescentSpeed = agl <= 15.0 ? 2.8f : 7.5f;
+                // Slow, visible parachute / retro-thruster glide (~4.5 m/s from 105 m -> ~23s visible descent, easing to 2.2 m/s near touchdown).
+                var maxDescentSpeed = agl <= 18.0 ? 2.2f : 4.5f;
+                var horizontalVel = rb.LinearVelocity - (upF * verticalVel);
+                var horizontalSpeed = horizontalVel.Length();
+                var velocityAdjusted = false;
 
                 if (verticalVel < -maxDescentSpeed)
                 {
-                    rb.LinearVelocity += upF * (-maxDescentSpeed - verticalVel);
+                    verticalVel = -maxDescentSpeed;
+                    velocityAdjusted = true;
+                }
+
+                if (horizontalSpeed > 3.2f)
+                {
+                    horizontalVel *= (3.2f / horizontalSpeed);
+                    velocityAdjusted = true;
+                }
+
+                if (velocityAdjusted)
+                {
+                    rb.LinearVelocity = horizontalVel + (upF * verticalVel);
                     rigidBody.Data.Set(rb);
                 }
             }
@@ -497,6 +559,7 @@ internal sealed class ParatrooperController
         public Quaternion InitialOrientation { get; }
         public Session? ClientSession { get; }
         public DateTime SpawnedUtc { get; }
+        public bool MidAirSmokeTriggered { get; set; }
         public bool ArrivalSmokeTriggered { get; set; }
     }
 }

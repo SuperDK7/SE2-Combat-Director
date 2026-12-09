@@ -199,7 +199,9 @@ internal sealed class BossController
 
         var mode = Se2DefinitionHelper.TryReadEnum<RamboWeaponMode>(parameters, "weaponMode");
         var health = Se2DefinitionHelper.TryReadDouble(parameters, "health");
-        var escorts = Se2DefinitionHelper.TryReadInt(parameters, "escorts");
+        var escorts = Se2DefinitionHelper.TryReadInt(parameters, "escorts")
+                      ?? Se2DefinitionHelper.TryReadInt(parameters, "escortCount");
+        var spawnDistance = Se2DefinitionHelper.TryReadDouble(parameters, "spawnDistanceMeters");
 
         var (ok, message, enqueued) = SpawnRamboInternal(
             serverSession,
@@ -208,6 +210,7 @@ internal sealed class BossController
             mode,
             health,
             escorts,
+            spawnDistance,
             rng);
 
         if (ok && _settings.Enabled)
@@ -250,6 +253,7 @@ internal sealed class BossController
         RamboWeaponMode? overrideWeaponMode,
         double? overrideHealth,
         int? overrideEscorts,
+        double? overrideSpawnDistanceMeters,
         Random rng)
     {
         var dm = Singleton<DefinitionManager>.Instance;
@@ -304,7 +308,9 @@ internal sealed class BossController
         var anchorUp = Se2DefinitionHelper.ResolveLocalUp(player);
         var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(anchorUp, player.CameraForward);
         var approachAngle = (rng.NextDouble() - 0.5) * 1.6; // Forward arc in front of player
-        var spawnDist = 70.0 + (rng.NextDouble() * 25.0);
+        var spawnDist = overrideSpawnDistanceMeters.HasValue
+            ? Math.Clamp(overrideSpawnDistanceMeters.Value + ((rng.NextDouble() - 0.5) * 8.0), 26.0, 140.0)
+            : 46.0 + (rng.NextDouble() * 14.0);
         var bossOffX = Math.Cos(approachAngle) * spawnDist;
         var bossOffZ = Math.Sin(approachAngle) * spawnDist;
 

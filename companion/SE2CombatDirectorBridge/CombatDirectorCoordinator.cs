@@ -124,14 +124,38 @@ internal sealed class CombatDirectorCoordinator
         _nemesisController.NemesisCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
         _wingmanController.WingmanTacticalCueRaised += (cue, persona, pan) => _audioController.PublishCue(cue, preferredPersona: persona, stereoPan: pan, isPilotingGrid: _lastPlayerPilotingGrid);
         _wingmanController.WingmanSpatialBarkRequested += wt => _audioController.PlaySpatialWingmanCombatBark(wt, _rng);
-        _warDemoDirector.DemoCueRaised += (cue, persona) => _audioController.PublishCue(cue, preferredPersona: persona, isPilotingGrid: _lastPlayerPilotingGrid);
+        _warDemoDirector.DemoCueRaised += (cue, persona) => _audioController.PublishCue(cue, preferredPersona: persona, isPilotingGrid: _lastPlayerPilotingGrid, bypassCrossCueCooldown: true);
         _grenadeSupport.GrenadeCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
         _grenadeSupport.SpatialGrenadeBarkRequested += (wt, isFlash) => _audioController.PlaySpatialGrenadeOrFlashBark(wt, isFlash, _rng);
-        _bossController.BossCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
-        _waveDirector.WaveCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+        _bossController.BossCueRaised += cue =>
+        {
+            if (!_warDemoDirector.IsActive)
+            {
+                _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+            }
+        };
+        _waveDirector.WaveCueRaised += cue =>
+        {
+            if (!_warDemoDirector.IsActive)
+            {
+                _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+            }
+        };
         _ambushDirector.AmbushCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
-        _paratrooperController.ParatrooperCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
-        _npcPatcher.TacticalCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+        _paratrooperController.ParatrooperCueRaised += cue =>
+        {
+            if (!_warDemoDirector.IsActive)
+            {
+                _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+            }
+        };
+        _npcPatcher.TacticalCueRaised += cue =>
+        {
+            if (!_warDemoDirector.IsActive)
+            {
+                _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
+            }
+        };
         _npcPatcher.SpatialJetpackSfxRequested += (wt, idx) => _audioController.PlaySpatialJetpackAudio(wt, idx);
 
         _npcPatcher.PluginNpcsCleared += OnPluginNpcsCleared;
@@ -913,7 +937,7 @@ internal sealed class CombatDirectorCoordinator
                 _npcPatcher.ProcessRuntimeTick(serverSession, player, _rng);
                 _lootPatcher.ProcessRuntimeTick(serverSession, _rng);
                 _smokeAndWeatherDirector.ProcessRuntimeTick(serverSession, clientSession, player, _rng);
-                _grenadeSupport.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
+                _grenadeSupport.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng, suppressNewThrows: _warDemoDirector.IsInCooldownPhase);
                 _baseEscalationDirector.ProcessRuntimeTick(serverSession, clientSession, player, _waveDirector, _activeProfile, _rng);
                 _waveDirector.ExternalBaseEscalationMultiplier = _baseEscalationDirector.BaseThreatTierMultiplier;
                 _waveDirector.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
@@ -946,7 +970,8 @@ internal sealed class CombatDirectorCoordinator
                     _nightStealthController.IsNighttime,
                     isNightStealth,
                     _wingmanController.IsFriendlyWingman,
-                    _rng);
+                    _rng,
+                    suppressAutoAllClear: _warDemoDirector.IsActive);
             }
             else if (_hasPendingApply && Singleton<DefinitionManager>.Instance is not null)
             {

@@ -47,7 +47,15 @@ using SE2CombatDirector.Contracts.Profiles;
 /// </summary>
 internal sealed class NpcDefinitionPatcher
 {
+    private const int MaxActiveGhostSnipers = 2;
+    private static readonly TimeSpan GhostSniperShotCooldown = TimeSpan.FromSeconds(1.65);
+    private static readonly TimeSpan GhostSniperReloadTime = TimeSpan.FromSeconds(2.8);
+    private const int GhostSniperMagazineCapacity = 3;
     private static readonly Vector2 HumanSilhouette = new(0.6f, 1.8f);
+    private static readonly FieldInfo? GunToolDefinitionField =
+        typeof(GunToolComponent).GetField("_definition", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? BaseWeaponDefinitionField =
+        typeof(ProjectileWeaponBaseComponent).GetField("_definition", BindingFlags.NonPublic | BindingFlags.Instance);
 
     private static readonly FieldInfo? CosPrimaryFovField =
         typeof(PerceptionProfileDefinition).GetField("_cosPrimaryFOVHalf", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -65,6 +73,8 @@ internal sealed class NpcDefinitionPatcher
 
     private readonly HashSet<Entity> _configuredNpcs = new();
     private readonly HashSet<Entity> _customBossNpcs = new();
+    private readonly HashSet<Entity> _activeGhostSnipers = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Entity> _clonedSniperGunTools = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Entity> _malfunctionShieldedNpcs = new();
     private readonly HashSet<Entity> _announcedMalfunctionNpcs = new();
     private readonly Dictionary<NPCComponent, NPCDefinition> _originalNpcDefinitions = new();
@@ -307,6 +317,7 @@ internal sealed class NpcDefinitionPatcher
         DrainSpawnQueue(serverSession, player, rng);
         RefreshPendingInitialThreats(serverSession);
         ProcessTacticalTargetPriorities(serverSession, player);
+        MaintainGhostSnipersWeaponAndStandoff(serverSession, player);
         MaintainBackpackMalfunctionShields();
     }
 
@@ -409,6 +420,7 @@ internal sealed class NpcDefinitionPatcher
                 InitialThreatPosition: r.InitialThreatPosition,
                 InitialThreatDurationSeconds: r.InitialThreatDurationSeconds,
                 IsCustomBossManaged: r.IsCustomBossManaged,
+                OverrideGhostSniperRole: r.OverrideGhostSniperRole,
                 OnSpawned: r.OnSpawned));
             enqueued++;
         }
@@ -613,6 +625,8 @@ internal sealed class NpcDefinitionPatcher
 
         _pluginSpawnedNpcs.Clear();
         _customBossNpcs.Clear();
+        _activeGhostSnipers.Clear();
+        _clonedSniperGunTools.Clear();
         _malfunctionShieldedNpcs.Clear();
         _activeSaboteurNpc = null;
         _pendingInitialThreats.Clear();
@@ -767,6 +781,8 @@ internal sealed class NpcDefinitionPatcher
         ReloadLiveBehaviorTrees(server);
         _configuredNpcs.Clear();
         _customBossNpcs.Clear();
+        _activeGhostSnipers.Clear();
+        _clonedSniperGunTools.Clear();
         _announcedMalfunctionNpcs.Clear();
         _activeSaboteurNpc = null;
         _baselineEntityPerception.Clear();
@@ -1477,7 +1493,8 @@ internal sealed class NpcDefinitionPatcher
         NPCComponent? npcComp,
         PerceptionSessionComponent? perceptionSession,
         Session serverSession,
-        Random rng)
+        Random rng,
+        bool? overrideGhostSniperRole = null)
     {
         if (_customBossNpcs.Contains(entity))
         {
@@ -1490,10 +1507,18 @@ internal sealed class NpcDefinitionPatcher
         var isJetpack = Se2DefinitionHelper.IsJetpackNpc(dm, entity);
         ConfigureNpcGrenadeLoadout(entity, isJetpack, dm, _profile.Grenades, rng);
 
+        PruneDeadGhostSnipers();
         var npc = _profile.Npc;
         var ghost = npc.GhostSnipers;
-        var isSniper = !isJetpack && ghost.Enabled &&
-                       (rng.NextDouble() * 100.0) < Math.Clamp(ghost.SniperSharePercent.Resolve(rng), 0.0, 100.0);
+        var canAddMoreSnipers = _activeGhostSnipers.Contains(entity) || _activeGhostSnipers.Count < MaxActiveGhostSnipers;
+        var isSniper = !isJetpack && canAddMoreSnipers && (overrideGhostSniperRole.HasValue
+            ? overrideGhostSniperRole.Value
+            : (ghost.Enabled && (rng.NextDouble() * 100.0) < Math.Clamp(ghost.SniperSharePercent.Resolve(rng), 0.0, 100.0)));
+        if (isSniper)
+        {
+            _activeGhostSnipers.Add(entity);
+            ApplySemiAutoSniperWeaponCadence(entity, dm);
+        }
 
         // 1. Virtual Effective HP scaling (handles Fixed != 1x and Random range).
         var hpMult = Math.Clamp((float)npc.HealthMultiplier.Resolve(rng), 0.05f, 1000f);
@@ -1586,6 +1611,11 @@ internal sealed class NpcDefinitionPatcher
                     0.0005f,
                     0.90f);
                 var minOpen = Math.Clamp(prefHit * 0.25f, 0f, 0.50f);
+
+                if (isSniper)
+                {
+                    BridgeReflectionHelpers.SetMemberValue(clonedTargeting, nameof(AITargetingDefinition.MinEngagementRange), 45f);
+                }
 
                 BridgeReflectionHelpers.SetMemberValue(clonedTargeting, nameof(AITargetingDefinition.ShootingAccuracy), newAcc);
                 BridgeReflectionHelpers.SetMemberValue(clonedTargeting, nameof(AITargetingDefinition.MaxAimError), newMaxErr);
@@ -1795,6 +1825,7 @@ internal sealed class NpcDefinitionPatcher
             _virtualHp.UnregisterNpc(entity);
             _configuredNpcs.Remove(entity);
             _customBossNpcs.Remove(entity);
+            _activeGhostSnipers.Remove(entity);
             _baselineEntityPerception.Remove(entity);
             _temporaryPerceptionOverrides.Remove(entity);
 
@@ -2098,6 +2129,7 @@ internal sealed class NpcDefinitionPatcher
                 InitialThreatPosition: null,
                 InitialThreatDurationSeconds: 90.0,
                 IsCustomBossManaged: false,
+                OverrideGhostSniperRole: null,
                 OnSpawned: null));
         }
     }
@@ -2175,7 +2207,8 @@ internal sealed class NpcDefinitionPatcher
                              Se2DefinitionHelper.FindComponentOnEntity<NPCComponent>(ch),
                              perceptionSession,
                              serverSession,
-                             rng))
+                             rng,
+                             item.OverrideGhostSniperRole))
                 {
                     _configuredNpcs.Add(ch);
                 }
@@ -2529,6 +2562,163 @@ internal sealed class NpcDefinitionPatcher
         }
     }
 
+    private void PruneDeadGhostSnipers()
+    {
+        if (_activeGhostSnipers.Count == 0) return;
+        _activeGhostSnipers.RemoveWhere(static e =>
+        {
+            if (!Se2DefinitionHelper.IsEntityActive(e)) return true;
+            var life = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(e);
+            return life is not null && !life.IsAlive;
+        });
+        _clonedSniperGunTools.RemoveWhere(static t => !Se2DefinitionHelper.IsEntityActive(t));
+    }
+
+    /// <summary>
+    /// Enforces semi-automatic 3-shot sniper rifle pacing (<c>shoot -&gt; 1.65s pause -&gt; shoot -&gt; 1.65s pause -&gt; shoot -&gt; 1.65s pause -&gt; reload</c>)
+    /// on the 1–2 active Ghost Snipers and actively repositions them to hold the player inside their <c>72–120 m</c> sniper range.
+    /// </summary>
+    private void MaintainGhostSnipersWeaponAndStandoff(
+        Session serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player)
+    {
+        PruneDeadGhostSnipers();
+        if (_activeGhostSnipers.Count == 0) return;
+
+        var dm = Singleton<DefinitionManager>.Instance;
+        var hasPlayerPos = player.PlayerPosition.HasValue;
+        var playerPos = hasPlayerPos ? player.PlayerPosition!.Value : Vector3D.Zero;
+        var desiredMaxRange = Math.Clamp(_profile.Npc.GhostSnipers.EngagementRangeMeters.RepresentativeValue - 8.0, 95.0, 130.0);
+        const double minStandoffRange = 72.0;
+
+        foreach (var sniper in _activeGhostSnipers)
+        {
+            if (dm is not null)
+            {
+                ApplySemiAutoSniperWeaponCadence(sniper, dm);
+            }
+
+            if (!hasPlayerPos || !Se2WorldContextScanner.TryReadWorldTransform(sniper, out var sniperWt))
+            {
+                continue;
+            }
+
+            var aiMove = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(sniper);
+            if (aiMove is null) continue;
+
+            var delta = sniperWt.Position - playerPos;
+            var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, sniperWt.Position, player);
+            var horizontal = delta - (localUp * Vector3D.Dot(delta, localUp));
+            var dist = horizontal.Length();
+            if (dist < 1.0)
+            {
+                (horizontal, _) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
+                dist = 1.0;
+            }
+            else
+            {
+                horizontal /= dist;
+            }
+
+            if (dist < minStandoffRange)
+            {
+                // Player closed inside sniper minimum range -> sprint back to ~88 m overwatch standoff.
+                var retreatPos = playerPos + (horizontal * 88.0);
+                if (Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, retreatPos, sniperWt.Position, localUp, 65.0, out var snapped))
+                {
+                    retreatPos = snapped;
+                }
+
+                aiMove.MoveTo(retreatPos, true, true, MoveSpeed.Sprint, 0f, 3.5f);
+            }
+            else if (dist > desiredMaxRange)
+            {
+                // Player moved beyond sniper engagement envelope -> advance back into ~98 m sniper range.
+                var advancePos = playerPos + (horizontal * 98.0);
+                if (Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, advancePos, sniperWt.Position, localUp, 65.0, out var snapped))
+                {
+                    advancePos = snapped;
+                }
+
+                aiMove.MoveTo(advancePos, true, true, MoveSpeed.Sprint, 0f, 4.0f);
+            }
+        }
+    }
+
+    private void ApplySemiAutoSniperWeaponCadence(Entity sniperEntity, DefinitionManager dm)
+    {
+        try
+        {
+            var tools = Se2DefinitionHelper.FindComponentOnEntity<ToolsComponent>(sniperEntity);
+            var currentTool = tools?.CurrentTool;
+            if (!Se2DefinitionHelper.IsEntityActive(currentTool))
+            {
+                return;
+            }
+
+            var weapon = Se2DefinitionHelper.FindComponentOnEntity<ProjectileWeaponBaseComponent>(currentTool!);
+            if (weapon is null)
+            {
+                return;
+            }
+
+            if (_clonedSniperGunTools.Add(currentTool!))
+            {
+                var baseDef = (GunToolDefinitionField?.GetValue(weapon) as GunToolDefinition)
+                              ?? Se2DefinitionHelper.TryGetDef<GunToolDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RifleGunTool);
+                if (baseDef is not null)
+                {
+                    var sniperGunClone = BridgeReflectionHelpers.CloneViaMemberwise(baseDef);
+                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.RoundsPerMinute), 36.36f);
+                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.CooldownTime), GhostSniperShotCooldown);
+                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.MaxCapacity), GhostSniperMagazineCapacity);
+                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.ReloadTime), GhostSniperReloadTime);
+                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(GunToolDefinition.MinAngleDeviation), 0.002f);
+                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(GunToolDefinition.MaxADSAngleDeviation), 0.0018f);
+                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.MaxAngleDeviation), 0.0045f);
+
+                    GunToolDefinitionField?.SetValue(weapon, sniperGunClone);
+                    BaseWeaponDefinitionField?.SetValue(weapon, sniperGunClone);
+                }
+            }
+
+            if (weapon.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var wData))
+            {
+                var changed = false;
+                if (wData.HasUnlimitedAmmo)
+                {
+                    wData.HasUnlimitedAmmo = false;
+                    changed = true;
+                }
+
+                if (wData.Ammo > GhostSniperMagazineCapacity)
+                {
+                    wData.Ammo = GhostSniperMagazineCapacity;
+                    changed = true;
+                }
+
+                if (wData.CooldownTime < GhostSniperShotCooldown)
+                {
+                    wData.CooldownTime = GhostSniperShotCooldown;
+                    wData.MinSpreadAngle = 0.002f;
+                    wData.MaxSpreadAngle = 0.0045f;
+                    changed = true;
+                }
+
+                if (changed)
+                {
+                    weapon.Data.Set(wData);
+                }
+            }
+
+            // Ensure the Ghost Sniper carries spare rifle magazines so they perform real reload pauses after every 3 shots.
+            _ = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(sniperEntity, dm, Se2DefinitionHelper.VanillaGuids.RifleAmmoItem, 3);
+        }
+        catch
+        {
+        }
+    }
+
     private sealed record TrackedPluginSpawn(NPCSpawnerSessionComponent.SpawnedNPC Spawned, Entity Character, PluginSpawnCategory Category);
 
     private readonly record struct PendingSpawnItem(
@@ -2544,6 +2734,7 @@ internal sealed class NpcDefinitionPatcher
         Vector3D? InitialThreatPosition,
         double InitialThreatDurationSeconds,
         bool IsCustomBossManaged,
+        bool? OverrideGhostSniperRole,
         Action<Entity>? OnSpawned);
 }
 
@@ -2567,4 +2758,5 @@ internal sealed record DirectedSpawnRequest(
     Vector3D? InitialThreatPosition = null,
     double InitialThreatDurationSeconds = 90.0,
     bool IsCustomBossManaged = false,
+    bool? OverrideGhostSniperRole = null,
     Action<Entity>? OnSpawned = null);

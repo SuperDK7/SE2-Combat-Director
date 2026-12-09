@@ -119,6 +119,7 @@ internal sealed class WaveDirector
             overrideTarget: null,
             overrideMinRadius: null,
             overrideMaxRadius: null,
+            overrideAllowGhostSnipers: null,
             rng);
 
         var nextInterval = Math.Clamp(_settings.IntervalMinutes.Resolve(rng) * 60.0, 10.0, 3600.0);
@@ -144,6 +145,7 @@ internal sealed class WaveDirector
         var target = Se2DefinitionHelper.TryReadEnum<WaveTargetMode>(parameters, "target");
         var minR = Se2DefinitionHelper.TryReadDouble(parameters, "minRadiusMeters");
         var maxR = Se2DefinitionHelper.TryReadDouble(parameters, "maxRadiusMeters");
+        var allowSnipers = Se2DefinitionHelper.TryReadBool(parameters, "allowGhostSnipers");
 
         var (enqueued, anchorLabel, plannedCount) = TriggerWaveInternal(
             serverSession,
@@ -155,6 +157,7 @@ internal sealed class WaveDirector
             target,
             minR,
             maxR,
+            allowSnipers,
             rng);
 
         if (_settings.Enabled)
@@ -190,6 +193,7 @@ internal sealed class WaveDirector
         WaveTargetMode? overrideTarget,
         double? overrideMinRadius,
         double? overrideMaxRadius,
+        bool? overrideAllowGhostSnipers,
         Random rng)
     {
         CurrentWaveNumber++;
@@ -244,7 +248,8 @@ internal sealed class WaveDirector
                 Transform: transform,
                 Category: PluginSpawnCategory.Wave,
                 DebugName: $"CD_Wave{CurrentWaveNumber}_{i + 1}",
-                InitialThreatPosition: anchorPos));
+                InitialThreatPosition: anchorPos,
+                OverrideGhostSniperRole: overrideAllowGhostSnipers == false ? false : null));
         }
 
         var enqueued = _npcPatcher.EnqueueDirectedSpawns(requests, serverSession, evictAmbientIfFull: true);

@@ -621,8 +621,8 @@ public static class BuiltInCombatPresets
         Description = "Guided 5-wave battlefield showcase (2-min waves, 10 NPC max, 1-min clear/cooldown between waves): starter Rifle/Ammo/Medkit loadout, 650 HP hero survivability, talkative Valkyrie-1 buddy, auto Night Vision when dark, and random later-wave storms/fog.",
         Npc = new NpcCombatSettings
         {
-            SightRangeMeters = StatSetting.Random(115.0, 190.0),
-            EngagementRangeMeters = StatSetting.Random(85.0, 155.0),
+            SightRangeMeters = StatSetting.Random(95.0, 135.0),
+            EngagementRangeMeters = StatSetting.Random(62.0, 92.0),
             FieldOfViewDegrees = StatSetting.Fixed(125.0),
             HearingRangeMeters = StatSetting.Fixed(140.0),
             ReactionTimeSeconds = StatSetting.Random(0.18, 0.35),
@@ -640,9 +640,9 @@ public static class BuiltInCombatPresets
             GhostSnipers = new GhostSniperSettings
             {
                 Enabled = true,
-                SniperSharePercent = StatSetting.Fixed(25.0),
-                SightRangeMeters = StatSetting.Fixed(280.0),
-                EngagementRangeMeters = StatSetting.Fixed(230.0),
+                SniperSharePercent = StatSetting.Fixed(20.0),
+                SightRangeMeters = StatSetting.Fixed(175.0),
+                EngagementRangeMeters = StatSetting.Fixed(130.0),
                 AccuracyMultiplier = StatSetting.Fixed(1.55),
                 PrioritizeCover = true
             }
@@ -692,11 +692,12 @@ public static class BuiltInCombatPresets
         {
             EnableNativeKeenGrenadesWhenDetected = true,
             EnableNpcGrenades = true,
-            GrenadeFrequencySeconds = StatSetting.Fixed(16.0),
-            GrenadeFuseSeconds = StatSetting.Fixed(2.8),
+            GrenadeFrequencySeconds = StatSetting.Fixed(11.0),
+            GrenadeFuseSeconds = StatSetting.Fixed(2.2),
             GrenadeDamageMultiplier = StatSetting.Fixed(1.0),
             EnableNpcFlashbangSubstitute = true,
             EnableSimulatedGrenadeExplosions = true,
+            SimulatedExplosionScatterMeters = StatSetting.Random(7.5, 15.0),
             ProtectPlayerGridsFromSimulatedGrenades = true,
             DisableGrenadeVoxelDamage = true,
             DisableVoxelCraterDamage = true,
@@ -719,8 +720,8 @@ public static class BuiltInCombatPresets
             {
                 Enabled = false,
                 DropTarget = ParatrooperDropTarget.Player,
-                DropPattern = ParatrooperDropPattern.Randomize,
-                DropHeightMeters = StatSetting.Fixed(38.0),
+                DropPattern = ParatrooperDropPattern.PerimeterCircle,
+                DropHeightMeters = StatSetting.Fixed(105.0),
                 SquadSize = StatSetting.Fixed(8.0),
                 SpawnArrivalSmokeAndFlare = true,
                 UseJetpackAirborneTroopers = true,
@@ -788,7 +789,7 @@ public static class BuiltInCombatPresets
         },
         Audio = CreateTacticalAudioPreset(CombatMusicMode.HybridBoth, peacefulAmbient: false) with
         {
-            RadioCalloutCooldownSeconds = 1.5
+            RadioCalloutCooldownSeconds = 2.8
         }
     });
 
