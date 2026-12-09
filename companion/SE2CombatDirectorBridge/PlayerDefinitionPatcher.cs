@@ -37,12 +37,10 @@ internal sealed class PlayerDefinitionPatcher
         typeof(CharacterLifeComponent).GetField("_time", BindingFlags.NonPublic | BindingFlags.Instance);
     private static readonly FieldInfo? GunDefinitionField =
         typeof(GunToolComponent).GetField("_definition", BindingFlags.NonPublic | BindingFlags.Instance);
-    private static readonly FieldInfo? BaseWeaponDefinitionField =
-        typeof(ProjectileWeaponBaseComponent).GetField("_definition", BindingFlags.NonPublic | BindingFlags.Instance);
 
     private readonly VanillaDefinitionSnapshotStore _snapshots;
     private readonly VirtualEffectiveHpController _virtualHp;
-    private readonly Dictionary<Entity, GunToolDefinition> _playerSniperToolOriginals = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Entity, (float MinSpread, float MaxSpread, TimeSpan Cooldown)> _playerSniperToolOriginalData = new(ReferenceEqualityComparer.Instance);
     private SniperRifleSettings _activeSniperSettings = new();
     private float _resolvedSniperMinDev = 0.005f;
     private float _resolvedSniperAdsDev = 0.003f;
@@ -501,9 +499,10 @@ internal sealed class PlayerDefinitionPatcher
         _resolvedSniperMaxDev = scaledMaxDev;
         _resolvedSniperRpm = rpm;
 
-        // Mutate shared ProjectileRifle.Range, HUD distance, and player ADS camera zoom,
-        // WITHOUT tightening the shared Rifle_GunToolDefinition spread for enemy NPCs!
+        // Mutate shared ProjectileRifle.Range, ADS deviation, HUD distance, and player ADS camera zoom,
+        // WITHOUT replacing GunToolComponent._definition (which must stay registered in ToolsConfiguration.GunItems)!
         _snapshots.SnapshotAndSet(proj, nameof(ProjectileDefinition.Range), rangeMeters);
+        _snapshots.SnapshotAndSet(gun, nameof(GunToolDefinition.MaxADSAngleDeviation), adsDev);
 
         if (hud is not null && sniper.MatchHudHealthBarDistanceToRange)
         {
@@ -570,70 +569,60 @@ internal sealed class PlayerDefinitionPatcher
         var gunComp = Se2DefinitionHelper.FindComponentOnEntity<GunToolComponent>(toolEntity!);
         if (gunComp is null) return;
 
+        // IMPORTANT: Never overwrite GunToolComponent._definition with a MemberwiseClone — GunToolComponent.OnBeforeRemovedFromScene
+        // indexes ToolsConfiguration.GunItems[_definition] by reference equality on tool switch/holster.
         var curDef = GunDefinitionField?.GetValue(gunComp) as GunToolDefinition;
-        var isAlreadyTracked = _playerSniperToolOriginals.TryGetValue(toolEntity!, out var origDef);
-        if (!isAlreadyTracked)
+        if (curDef is null || !ReferenceEquals(curDef, sharedRifleDef))
         {
-            if (curDef is null || !ReferenceEquals(curDef, sharedRifleDef))
-            {
-                return; // Not a standard Rifle (e.g. Pistol, RocketLauncher, Grinder, Welder).
-            }
+            return; // Not a standard Rifle (e.g. Pistol, RocketLauncher, Grinder, Welder).
+        }
 
-            origDef = curDef;
-            _playerSniperToolOriginals[toolEntity!] = origDef;
+        if (!toolEntity!.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var weaponData))
+        {
+            return;
+        }
+
+        if (!_playerSniperToolOriginalData.ContainsKey(toolEntity))
+        {
+            _playerSniperToolOriginalData[toolEntity] = (
+                weaponData.MinSpreadAngle,
+                weaponData.MaxSpreadAngle,
+                weaponData.CooldownTime);
         }
 
         var cooldown = TimeSpan.FromSeconds(60.0 / Math.Max(30f, _resolvedSniperRpm));
-        if (curDef is null || ReferenceEquals(curDef, origDef) ||
-            Math.Abs(curDef.MinAngleDeviation - _resolvedSniperMinDev) > 0.0001f ||
-            Math.Abs(curDef.RoundsPerMinute - _resolvedSniperRpm) > 0.1f)
-        {
-            var playerClone = BridgeReflectionHelpers.CloneViaMemberwise(origDef!);
-            BridgeReflectionHelpers.SetMemberValue(playerClone, nameof(GunToolDefinition.MaxADSAngleDeviation), _resolvedSniperAdsDev);
-            BridgeReflectionHelpers.SetMemberValue(playerClone, nameof(GunToolDefinition.MinAngleDeviation), _resolvedSniperMinDev);
-            BridgeReflectionHelpers.SetMemberValue(playerClone, nameof(ProjectileWeaponBaseDefinition.MaxAngleDeviation), _resolvedSniperMaxDev);
-            BridgeReflectionHelpers.SetMemberValue(playerClone, nameof(ProjectileWeaponBaseDefinition.RoundsPerMinute), _resolvedSniperRpm);
-            BridgeReflectionHelpers.SetMemberValue(playerClone, nameof(ProjectileWeaponBaseDefinition.CooldownTime), cooldown);
+        var targetMin = gunComp.IsAimingDownSights
+            ? Math.Min(_resolvedSniperMinDev, _resolvedSniperAdsDev)
+            : _resolvedSniperMinDev;
+        var targetMax = gunComp.IsAimingDownSights
+            ? _resolvedSniperAdsDev
+            : _resolvedSniperMaxDev;
 
-            GunDefinitionField?.SetValue(gunComp, playerClone);
-            BaseWeaponDefinitionField?.SetValue(gunComp, playerClone);
-        }
-
-        if (toolEntity!.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var weaponData))
+        if (Math.Abs(weaponData.MinSpreadAngle - targetMin) > 0.0001f ||
+            Math.Abs(weaponData.MaxSpreadAngle - targetMax) > 0.0001f ||
+            weaponData.CooldownTime != cooldown)
         {
-            if (Math.Abs(weaponData.MinSpreadAngle - _resolvedSniperMinDev) > 0.0001f ||
-                Math.Abs(weaponData.MaxSpreadAngle - _resolvedSniperMaxDev) > 0.0001f ||
-                weaponData.CooldownTime != cooldown)
-            {
-                weaponData.MinSpreadAngle = _resolvedSniperMinDev;
-                weaponData.MaxSpreadAngle = _resolvedSniperMaxDev;
-                weaponData.CooldownTime = cooldown;
-                toolEntity.Data.Set(weaponData);
-            }
+            weaponData.MinSpreadAngle = targetMin;
+            weaponData.MaxSpreadAngle = targetMax;
+            weaponData.CooldownTime = cooldown;
+            toolEntity.Data.Set(weaponData);
         }
     }
 
     private void RestorePlayerSniperTools()
     {
-        if (_playerSniperToolOriginals.Count == 0) return;
+        if (_playerSniperToolOriginalData.Count == 0) return;
 
-        foreach (var (toolEntity, origDef) in _playerSniperToolOriginals)
+        foreach (var (toolEntity, origData) in _playerSniperToolOriginalData)
         {
             try
             {
                 if (!Se2DefinitionHelper.IsEntityActive(toolEntity)) continue;
-                var gunComp = Se2DefinitionHelper.FindComponentOnEntity<GunToolComponent>(toolEntity);
-                if (gunComp is not null)
-                {
-                    GunDefinitionField?.SetValue(gunComp, origDef);
-                    BaseWeaponDefinitionField?.SetValue(gunComp, origDef);
-                }
-
                 if (toolEntity.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var weaponData))
                 {
-                    weaponData.MinSpreadAngle = origDef.MinAngleDeviation;
-                    weaponData.MaxSpreadAngle = origDef.MaxAngleDeviation;
-                    weaponData.CooldownTime = origDef.CooldownTime;
+                    weaponData.MinSpreadAngle = origData.MinSpread;
+                    weaponData.MaxSpreadAngle = origData.MaxSpread;
+                    weaponData.CooldownTime = origData.Cooldown;
                     toolEntity.Data.Set(weaponData);
                 }
             }
@@ -642,7 +631,7 @@ internal sealed class PlayerDefinitionPatcher
             }
         }
 
-        _playerSniperToolOriginals.Clear();
+        _playerSniperToolOriginalData.Clear();
     }
 
     private void RestorePlayerSniperToolsAndStats(Session? explicitServerSession)

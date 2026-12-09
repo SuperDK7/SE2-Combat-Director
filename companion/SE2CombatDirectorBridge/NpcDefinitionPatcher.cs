@@ -51,13 +51,9 @@ internal sealed class NpcDefinitionPatcher
 {
     private const int MaxActiveGhostSnipers = 3;
     private static readonly TimeSpan GhostSniperShotCooldown = TimeSpan.FromSeconds(1.85);
-    private static readonly TimeSpan GhostSniperReloadTime = TimeSpan.FromSeconds(3.0);
-    private const int GhostSniperMagazineCapacity = 3;
     private static readonly Vector2 HumanSilhouette = new(0.6f, 1.8f);
     private static readonly FieldInfo? GunToolDefinitionField =
         typeof(GunToolComponent).GetField("_definition", BindingFlags.NonPublic | BindingFlags.Instance);
-    private static readonly FieldInfo? BaseWeaponDefinitionField =
-        typeof(ProjectileWeaponBaseComponent).GetField("_definition", BindingFlags.NonPublic | BindingFlags.Instance);
 
     private static readonly FieldInfo? CosPrimaryFovField =
         typeof(PerceptionProfileDefinition).GetField("_cosPrimaryFOVHalf", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -77,10 +73,9 @@ internal sealed class NpcDefinitionPatcher
     private readonly HashSet<Entity> _rifleSpreadConfiguredNpcs = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Entity> _customBossNpcs = new();
     private readonly HashSet<Entity> _activeGhostSnipers = new(ReferenceEqualityComparer.Instance);
-    private readonly HashSet<Entity> _clonedSniperGunTools = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<Entity, GunToolDefinition> _clonedNpcRifleOriginals = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Entity, (float MinSpread, float MaxSpread, TimeSpan Cooldown)> _modifiedNpcWeaponData = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Entity, HashSet<string>> _weaponSuppressionReasons = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<Entity, (int Ammo, bool HasUnlimitedAmmo, TimeSpan CooldownTime)> _savedWeaponSuppressionState = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Entity, TimeSpan> _savedWeaponSuppressionCooldown = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Entity, float> _npcAccuracyMultipliers = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Entity> _malfunctionShieldedNpcs = new();
     private readonly HashSet<Entity> _announcedMalfunctionNpcs = new();
@@ -563,7 +558,7 @@ internal sealed class NpcDefinitionPatcher
         if (!Se2DefinitionHelper.IsEntityActive(entity))
         {
             _weaponSuppressionReasons.Remove(entity);
-            _savedWeaponSuppressionState.Remove(entity);
+            _savedWeaponSuppressionCooldown.Remove(entity);
             return;
         }
 
@@ -636,21 +631,26 @@ internal sealed class NpcDefinitionPatcher
                 return;
             }
 
-            if (!_savedWeaponSuppressionState.ContainsKey(npcEntity))
+            // IMPORTANT: Never set HasUnlimitedAmmo = false on NPC weapons — NPC GunToolComponent.OnAddedToScene skips creating _metaData
+            // when HasUnlimitedAmmo is true, so flipping HasUnlimitedAmmo = false causes OnBeforeRemovedFromScene to throw when dequipping
+            // (e.g. to throw a grenade) or despawning. Instead, lock out firing cleanly via ProjectileWeaponShootData.CooldownTime.
+            if (!_savedWeaponSuppressionCooldown.ContainsKey(npcEntity))
             {
-                _savedWeaponSuppressionState[npcEntity] = (
-                    Ammo: wData.Ammo > 0 ? wData.Ammo : 15,
-                    HasUnlimitedAmmo: wData.HasUnlimitedAmmo,
-                    CooldownTime: wData.CooldownTime < TimeSpan.FromSeconds(8.0) ? wData.CooldownTime : TimeSpan.FromSeconds(0.12));
+                _savedWeaponSuppressionCooldown[npcEntity] = wData.CooldownTime < TimeSpan.FromSeconds(8.0)
+                    ? wData.CooldownTime
+                    : TimeSpan.FromSeconds(0.12);
             }
 
-            if (wData.Ammo != 0 || wData.HasUnlimitedAmmo || wData.CooldownTime < TimeSpan.FromSeconds(10.0))
+            if (wData.CooldownTime < TimeSpan.FromSeconds(10.0))
             {
-                wData.HasUnlimitedAmmo = false;
-                wData.Ammo = 0;
-                wData.CooldownTime = TimeSpan.FromSeconds(12.0);
+                wData.CooldownTime = TimeSpan.FromSeconds(15.0);
                 weapon.Data.Set(wData);
             }
+
+            currentTool!.Data.Set(new ProjectileWeaponBaseComponent.ProjectileWeaponShootData
+            {
+                CooldownTime = TimeSpan.FromSeconds(15.0)
+            });
         }
         catch
         {
@@ -659,12 +659,12 @@ internal sealed class NpcDefinitionPatcher
 
     private void RestoreUnsuppressedWeaponState(Entity npcEntity)
     {
-        if (!_savedWeaponSuppressionState.TryGetValue(npcEntity, out var saved))
+        if (!_savedWeaponSuppressionCooldown.TryGetValue(npcEntity, out var savedCooldown))
         {
             return;
         }
 
-        _savedWeaponSuppressionState.Remove(npcEntity);
+        _savedWeaponSuppressionCooldown.Remove(npcEntity);
         if (!Se2DefinitionHelper.IsEntityActive(npcEntity)) return;
 
         try
@@ -677,10 +677,15 @@ internal sealed class NpcDefinitionPatcher
             if (weapon is not null && weapon.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var wData))
             {
                 var isSniper = _activeGhostSnipers.Contains(npcEntity);
-                wData.HasUnlimitedAmmo = !isSniper && saved.HasUnlimitedAmmo;
-                wData.Ammo = isSniper ? Math.Min(GhostSniperMagazineCapacity, Math.Max(1, saved.Ammo)) : Math.Max(12, saved.Ammo);
-                wData.CooldownTime = isSniper ? GhostSniperShotCooldown : saved.CooldownTime;
+                wData.CooldownTime = isSniper ? GhostSniperShotCooldown : savedCooldown;
                 weapon.Data.Set(wData);
+            }
+
+            if (currentTool!.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponShootData>(out var shootData) &&
+                shootData.CooldownTime > TimeSpan.FromSeconds(2.5))
+            {
+                shootData.CooldownTime = TimeSpan.FromSeconds(0.15);
+                currentTool.Data.Set(shootData);
             }
         }
         catch
@@ -784,11 +789,11 @@ internal sealed class NpcDefinitionPatcher
         _pluginSpawnedNpcs.Clear();
         _customBossNpcs.Clear();
         _activeGhostSnipers.Clear();
-        _clonedSniperGunTools.Clear();
+        _modifiedNpcWeaponData.Clear();
         _rifleSpreadConfiguredNpcs.Clear();
         _npcAccuracyMultipliers.Clear();
         _weaponSuppressionReasons.Clear();
-        _savedWeaponSuppressionState.Clear();
+        _savedWeaponSuppressionCooldown.Clear();
         _malfunctionShieldedNpcs.Clear();
         _activeSaboteurNpc = null;
         _pendingInitialThreats.Clear();
@@ -939,23 +944,16 @@ internal sealed class NpcDefinitionPatcher
 
         _originalAiMovement.Clear();
 
-        foreach (var (toolEntity, origGunDef) in _clonedNpcRifleOriginals)
+        foreach (var (toolEntity, origData) in _modifiedNpcWeaponData)
         {
             try
             {
                 if (!Se2DefinitionHelper.IsEntityActive(toolEntity)) continue;
-                var weapon = Se2DefinitionHelper.FindComponentOnEntity<ProjectileWeaponBaseComponent>(toolEntity);
-                if (weapon is not null)
-                {
-                    GunToolDefinitionField?.SetValue(weapon, origGunDef);
-                    BaseWeaponDefinitionField?.SetValue(weapon, origGunDef);
-                }
-
                 if (toolEntity.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var wData))
                 {
-                    wData.MinSpreadAngle = origGunDef.MinAngleDeviation;
-                    wData.MaxSpreadAngle = origGunDef.MaxAngleDeviation;
-                    wData.CooldownTime = origGunDef.CooldownTime;
+                    wData.MinSpreadAngle = origData.MinSpread;
+                    wData.MaxSpreadAngle = origData.MaxSpread;
+                    wData.CooldownTime = origData.Cooldown;
                     toolEntity.Data.Set(wData);
                 }
             }
@@ -964,10 +962,10 @@ internal sealed class NpcDefinitionPatcher
             }
         }
 
-        _clonedNpcRifleOriginals.Clear();
+        _modifiedNpcWeaponData.Clear();
         ClearAllWeaponFireSuppressions(reasonKey: null, server);
         _weaponSuppressionReasons.Clear();
-        _savedWeaponSuppressionState.Clear();
+        _savedWeaponSuppressionCooldown.Clear();
         _rifleSpreadConfiguredNpcs.Clear();
         _npcAccuracyMultipliers.Clear();
 
@@ -976,7 +974,6 @@ internal sealed class NpcDefinitionPatcher
         _configuredNpcs.Clear();
         _customBossNpcs.Clear();
         _activeGhostSnipers.Clear();
-        _clonedSniperGunTools.Clear();
         _announcedMalfunctionNpcs.Clear();
         _activeSaboteurNpc = null;
         _baselineEntityPerception.Clear();
@@ -2230,9 +2227,7 @@ internal sealed class NpcDefinitionPatcher
         var weapon = Se2DefinitionHelper.FindComponentOnEntity<ProjectileWeaponBaseComponent>(currentTool!);
         if (weapon is not null && weapon.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var wData))
         {
-            // Enforce single-shot 1-round reload + >= 4.5 s cooldown (never 800 RPM rocket spam).
-            wData.HasUnlimitedAmmo = false;
-            wData.Ammo = Math.Min(wData.Ammo, 1);
+            // Enforce >= 4.5 s rocket cooldown via ProjectileWeaponData without flipping HasUnlimitedAmmo = false.
             wData.CooldownTime = TimeSpan.FromSeconds(4.5);
             wData.MinSpreadAngle = 0.012f;
             wData.MaxSpreadAngle = 0.035f;
@@ -2794,7 +2789,6 @@ internal sealed class NpcDefinitionPatcher
             var life = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(e);
             return life is not null && !life.IsAlive;
         });
-        _clonedSniperGunTools.RemoveWhere(static t => !Se2DefinitionHelper.IsEntityActive(t));
     }
 
     /// <summary>
@@ -2885,62 +2879,32 @@ internal sealed class NpcDefinitionPatcher
                 return;
             }
 
-            if (_clonedSniperGunTools.Add(currentTool!))
-            {
-                var baseDef = (GunToolDefinitionField?.GetValue(weapon) as GunToolDefinition)
-                              ?? Se2DefinitionHelper.TryGetDef<GunToolDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RifleGunTool);
-                if (baseDef is not null)
-                {
-                    var sniperGunClone = BridgeReflectionHelpers.CloneViaMemberwise(baseDef);
-                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.RoundsPerMinute), 36.36f);
-                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.CooldownTime), GhostSniperShotCooldown);
-                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.MaxCapacity), GhostSniperMagazineCapacity);
-                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.ReloadTime), GhostSniperReloadTime);
-                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(GunToolDefinition.MinAngleDeviation), 0.0055f);
-                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(GunToolDefinition.MaxADSAngleDeviation), 0.0045f);
-                    BridgeReflectionHelpers.SetMemberValue(sniperGunClone, nameof(ProjectileWeaponBaseDefinition.MaxAngleDeviation), 0.012f);
-
-                    GunToolDefinitionField?.SetValue(weapon, sniperGunClone);
-                    BaseWeaponDefinitionField?.SetValue(weapon, sniperGunClone);
-                }
-            }
-
             if (_weaponSuppressionReasons.TryGetValue(sniperEntity, out var activeReasons) && activeReasons.Count > 0)
             {
                 return;
             }
 
+            // Configure sniper cadence and tight dispersion strictly through ProjectileWeaponData — never clone GunToolDefinition
+            // or set HasUnlimitedAmmo = false on NPC GunToolComponents (prevents OnBeforeRemovedFromScene KeyNotFoundException/NRE).
             if (weapon.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var wData))
             {
-                var changed = false;
-                if (wData.HasUnlimitedAmmo)
+                if (!_modifiedNpcWeaponData.ContainsKey(currentTool!))
                 {
-                    wData.HasUnlimitedAmmo = false;
-                    changed = true;
+                    _modifiedNpcWeaponData[currentTool!] = (wData.MinSpreadAngle, wData.MaxSpreadAngle, wData.CooldownTime);
                 }
 
-                if (wData.Ammo > GhostSniperMagazineCapacity)
-                {
-                    wData.Ammo = GhostSniperMagazineCapacity;
-                    changed = true;
-                }
-
-                if (wData.CooldownTime < GhostSniperShotCooldown)
+                if (wData.CooldownTime < GhostSniperShotCooldown ||
+                    Math.Abs(wData.MinSpreadAngle - 0.0055f) > 0.0001f ||
+                    Math.Abs(wData.MaxSpreadAngle - 0.012f) > 0.0001f)
                 {
                     wData.CooldownTime = GhostSniperShotCooldown;
                     wData.MinSpreadAngle = 0.0055f;
                     wData.MaxSpreadAngle = 0.012f;
-                    changed = true;
-                }
-
-                if (changed)
-                {
                     weapon.Data.Set(wData);
                 }
             }
 
-            // Ensure the Ghost Sniper carries spare rifle magazines so they perform real reload pauses after every 3 shots.
-            _ = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(sniperEntity, dm, Se2DefinitionHelper.VanillaGuids.RifleAmmoItem, 3);
+            _ = dm;
         }
         catch
         {
@@ -2967,32 +2931,24 @@ internal sealed class NpcDefinitionPatcher
             var weapon = Se2DefinitionHelper.FindComponentOnEntity<ProjectileWeaponBaseComponent>(currentTool!);
             if (weapon is null) return;
 
-            var minSpread = ComputeHostileTrooperMinSpread(accMult);
-            var maxSpread = ComputeHostileTrooperMaxSpread(accMult);
-
             var sharedRifleDef = Se2DefinitionHelper.TryGetDef<GunToolDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RifleGunTool);
             var curDef = GunToolDefinitionField?.GetValue(weapon) as GunToolDefinition;
-            if (!_clonedNpcRifleOriginals.TryGetValue(currentTool!, out var origDef))
+            if (curDef is null || (sharedRifleDef is not null && !ReferenceEquals(curDef, sharedRifleDef)))
             {
-                if (curDef is null || (sharedRifleDef is not null && !ReferenceEquals(curDef, sharedRifleDef)))
-                {
-                    return; // Not a standard Rifle (e.g. Saboteur RocketLauncher).
-                }
-
-                origDef = curDef;
-                _clonedNpcRifleOriginals[currentTool!] = origDef;
+                return; // Not a standard Rifle (e.g. Saboteur RocketLauncher or equipped grenade).
             }
 
-            var trooperClone = BridgeReflectionHelpers.CloneViaMemberwise(origDef!);
-            BridgeReflectionHelpers.SetMemberValue(trooperClone, nameof(GunToolDefinition.MinAngleDeviation), minSpread);
-            BridgeReflectionHelpers.SetMemberValue(trooperClone, nameof(GunToolDefinition.MaxADSAngleDeviation), minSpread);
-            BridgeReflectionHelpers.SetMemberValue(trooperClone, nameof(ProjectileWeaponBaseDefinition.MaxAngleDeviation), maxSpread);
-            GunToolDefinitionField?.SetValue(weapon, trooperClone);
-            BaseWeaponDefinitionField?.SetValue(weapon, trooperClone);
+            var minSpread = ComputeHostileTrooperMinSpread(accMult);
+            var maxSpread = ComputeHostileTrooperMaxSpread(accMult);
 
             if (!(_weaponSuppressionReasons.TryGetValue(npcEntity, out var activeReasons) && activeReasons.Count > 0) &&
                 weapon.Data.TryGet<ProjectileWeaponBaseComponent.ProjectileWeaponData>(out var wData))
             {
+                if (!_modifiedNpcWeaponData.ContainsKey(currentTool!))
+                {
+                    _modifiedNpcWeaponData[currentTool!] = (wData.MinSpreadAngle, wData.MaxSpreadAngle, wData.CooldownTime);
+                }
+
                 wData.MinSpreadAngle = minSpread;
                 wData.MaxSpreadAngle = maxSpread;
                 weapon.Data.Set(wData);

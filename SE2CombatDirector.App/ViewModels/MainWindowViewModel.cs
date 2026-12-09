@@ -648,11 +648,25 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                         : string.Empty;
                     if (!Bridge.IsInWorld)
                     {
-                        StatusMessage = $"Saved & synced '{saved.ProfileName}'. Space Engineers 2 is running, but you must enter a game to use Combat Director.{warnSuffix}";
-                        _errorDialogService.ShowWarning(
-                            "Combat Director — Enter a Game First",
-                            $"Space Engineers 2 is running, but you must enter a game to use Combat Director.\n\n" +
-                            $"Your '{saved.ProfileName}' settings have been saved and synced — load or start any survival or creative world to begin!");
+                        if (Bridge.IsWorldLoading)
+                        {
+                            var phaseNote = string.IsNullOrWhiteSpace(Bridge.WorldReadinessStatus)
+                                ? "World is still loading and stabilizing."
+                                : Bridge.WorldReadinessStatus;
+                            StatusMessage = $"Queued '{saved.ProfileName}' — {phaseNote} Settings will apply automatically once the world is ready.{warnSuffix}";
+                            _errorDialogService.ShowWarning(
+                                "Combat Director — World Still Loading",
+                                $"Space Engineers 2 is still loading and stabilizing the world ({phaseNote}).\n\n" +
+                                $"Your '{saved.ProfileName}' settings are queued and will activate automatically as soon as 'Connected · In World' turns green.");
+                        }
+                        else
+                        {
+                            StatusMessage = $"Saved & synced '{saved.ProfileName}'. Space Engineers 2 is running, but you must enter a game to use Combat Director.{warnSuffix}";
+                            _errorDialogService.ShowWarning(
+                                "Combat Director — Enter a Game First",
+                                $"Space Engineers 2 is running, but you must enter a game to use Combat Director.\n\n" +
+                                $"Your '{saved.ProfileName}' settings have been saved and synced — load or start any survival or creative world to begin!");
+                        }
                     }
                     else
                     {
@@ -761,6 +775,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         if (!Bridge.IsInWorld)
         {
+            if (Bridge.IsWorldLoading)
+            {
+                var phaseNote = string.IsNullOrWhiteSpace(Bridge.WorldReadinessStatus)
+                    ? "Streaming terrain & spawning player character"
+                    : Bridge.WorldReadinessStatus;
+                var loadingGuidance =
+                    $"Space Engineers 2 has left the menu, but the world is still loading and stabilizing ({phaseNote}).\n\n" +
+                    "Wait a few seconds until you can move your character and 'Connected · In World' turns green, then click 'WAR DEMO'!";
+                _errorDialogService.ShowWarning("WAR DEMO — World Still Loading", loadingGuidance);
+                StatusMessage = $"WAR DEMO waiting for world load to finish ({phaseNote}) — wait until 'Connected · In World' turns green.";
+                return;
+            }
+
             const string menuGuidance =
                 "Space Engineers 2 is running, but you must enter a game to use Combat Director.\n\n" +
                 "Load or start any survival or creative world — once 'Connected · In World' turns green, click 'WAR DEMO'!";

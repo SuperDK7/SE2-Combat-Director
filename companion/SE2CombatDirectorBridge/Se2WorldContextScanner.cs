@@ -2,6 +2,7 @@ namespace SE2CombatDirectorBridge;
 
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -9,18 +10,28 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Keen.Game2.Client.GameSystems.PlayerControl;
 using Keen.Game2.Client.GameSystems.Render;
+using Keen.Game2.Client.UI.Library;
+using Keen.Game2.Simulation.GameSystems.AI;
+using Keen.Game2.Simulation.GameSystems.AI.Definitions;
+using Keen.Game2.Simulation.GameSystems.AI.NPC;
 using Keen.Game2.Simulation.GameSystems.Antennas;
+using Keen.Game2.Simulation.GameSystems.Identities;
 using Keen.Game2.Simulation.GameSystems.Ownership;
 using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
+using Keen.Game2.Simulation.RuntimeSystems.Saves;
+using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Production.ItemConverters;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.ResourceDistribution.Resources;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Weapons;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
+using Keen.Game2.Simulation.WorldObjects.Tools;
+using Keen.VRage.AI.Perception;
 using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Components;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS.Components;
+using Keen.VRage.Library.Definitions;
 using Keen.VRage.Library.Mathematics;
 using Keen.VRage.Library.Utils;
 using Keen.VRage.Physics.Components;
@@ -73,6 +84,21 @@ internal static class Se2WorldContextScanner
         IReadOnlyList<Vector3D> PowerTargets,
         IReadOnlyList<Vector3D> TurretTargets,
         IReadOnlyList<Vector3D> DecoyTargets);
+
+    public readonly record struct WorldReadinessEvaluation(
+        bool IsWorldLoading,
+        bool IsSimulationAndPlayerReady,
+        string StatusReason);
+
+    private static readonly FieldInfo? WatchdogTransitionInProgressField =
+        typeof(WatchdogTransitionComponent).GetField("_transitionInProgress", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? AssetJournalTransitionInProgressField =
+        typeof(AssetJournalSaveComponent).GetField("_isTransitionToGameInProgress", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? SharedUiLoadingScreenField =
+        typeof(SharedUIComponent).GetField("_loadingTransitionScreen", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? SharedUiLoadingVmField =
+        typeof(SharedUIComponent).GetField("_loadingTransitionScreenViewModel", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly ConcurrentDictionary<Type, (FieldInfo? FirstReplicationField, PropertyInfo? IsSyncLoadingProp)> WorldTickTypeAccessors = new();
 
     // ------------------------------------------------------------------------------------------------
     // Generic scene/session/entity discovery lives in SE2-ProtoBridge-Core (Se2SceneDiscoveryHelpers) and is shared
@@ -506,5 +532,171 @@ internal static class Se2WorldContextScanner
             PowerTargets: powerTargets,
             TurretTargets: turretTargets,
             DecoyTargets: decoyTargets);
+    }
+
+    /// <summary>
+    /// Verifies that Space Engineers 2 has not merely left the Main Menu, but has completed world transition,
+    /// closed <see cref="SharedUIComponent"/>'s loading screen, finished synchronous loading phases and first
+    /// server-to-client replication, initialized core AI/spawner session components, and spawned an active,
+    /// living local player character (or piloted grid) at a valid 3D position.
+    /// </summary>
+    public static WorldReadinessEvaluation EvaluateWorldReadiness(
+        GameCoreScene? coreScene,
+        Session? clientSession,
+        Session? serverSession,
+        PlayerContextInfo player,
+        DefinitionManager? dm)
+    {
+        if (coreScene is null)
+        {
+            return new WorldReadinessEvaluation(false, false, "Main Menu");
+        }
+
+        var mainMenuActive = Se2DefinitionHelper.IsEntityActive(coreScene.MainMenu);
+        var isTransitioning = false;
+        var isLoadingScreenOpen = false;
+        var isSyncLoading = false;
+        var waitingForFirstReplication = false;
+
+        try
+        {
+            foreach (var entity in EnumerateCandidateCoreAndSessionEntities(coreScene))
+            {
+                foreach (var comp in EnumerateEntityComponents(entity))
+                {
+                    if (comp is WatchdogTransitionComponent wtc)
+                    {
+                        if (WatchdogTransitionInProgressField?.GetValue(wtc) is not null)
+                        {
+                            isTransitioning = true;
+                        }
+                    }
+                    else if (comp is AssetJournalSaveComponent ajc)
+                    {
+                        if (AssetJournalTransitionInProgressField?.GetValue(ajc) is true)
+                        {
+                            isTransitioning = true;
+                        }
+                    }
+                    else if (comp is SharedUIComponent sui)
+                    {
+                        if (SharedUiLoadingScreenField?.GetValue(sui) is not null ||
+                            SharedUiLoadingVmField?.GetValue(sui) is not null)
+                        {
+                            isLoadingScreenOpen = true;
+                        }
+                    }
+                    else
+                    {
+                        var compType = comp.GetType();
+                        if (compType.Name is "InProcessServerWorldTickComponent" or "WorldTickComponent" ||
+                            compType.BaseType?.Name == "WorldTickComponent")
+                        {
+                            var accessors = WorldTickTypeAccessors.GetOrAdd(compType, static t => (
+                                t.GetField("FirstReplicationFinished", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance),
+                                t.GetProperty("IsSyncLoadingFrame", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)));
+
+                            if (accessors.FirstReplicationField?.GetValue(comp) is false)
+                            {
+                                waitingForFirstReplication = true;
+                            }
+
+                            if (accessors.IsSyncLoadingProp?.GetValue(comp) is true)
+                            {
+                                isSyncLoading = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        if (mainMenuActive && !isTransitioning && !isLoadingScreenOpen && serverSession is null && clientSession is null)
+        {
+            return new WorldReadinessEvaluation(false, false, "Main Menu");
+        }
+
+        if (serverSession is null && clientSession is null)
+        {
+            return isTransitioning || isLoadingScreenOpen
+                ? new WorldReadinessEvaluation(true, false, "Loading World...")
+                : new WorldReadinessEvaluation(false, false, "Main Menu");
+        }
+
+        if (mainMenuActive)
+        {
+            return new WorldReadinessEvaluation(false, false, "Main Menu");
+        }
+
+        if (serverSession is not { IsUnloading: false } || clientSession is not { IsUnloading: false })
+        {
+            return new WorldReadinessEvaluation(true, false, "Initializing World Sessions...");
+        }
+
+        if (isTransitioning || isLoadingScreenOpen)
+        {
+            return new WorldReadinessEvaluation(true, false, "Loading World & Streaming Terrain...");
+        }
+
+        if (isSyncLoading || waitingForFirstReplication)
+        {
+            return new WorldReadinessEvaluation(true, false, "Synchronizing Simulation & Initial Replication...");
+        }
+
+        try
+        {
+            foreach (var lp in FindAllComponents<ILoadingPhase>(serverSession))
+            {
+                if (lp.SyncLoading)
+                {
+                    return new WorldReadinessEvaluation(true, false, "Finishing Server Loading Phase...");
+                }
+            }
+
+            foreach (var lp in FindAllComponents<ILoadingPhase>(clientSession))
+            {
+                if (lp.SyncLoading)
+                {
+                    return new WorldReadinessEvaluation(true, false, "Finishing Client Loading Phase...");
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        if (dm is null ||
+            Se2DefinitionHelper.TryGetDef<GunToolDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RifleGunTool) is null ||
+            Se2DefinitionHelper.TryGetDef<PerceptionProfileDefinition>(dm, Se2DefinitionHelper.VanillaGuids.PerceptionProfile) is null ||
+            TryFindComponent<NPCSpawnerSessionComponent>(serverSession) is null ||
+            TryFindComponent<PerceptionSessionComponent>(serverSession) is null ||
+            TryFindComponent<OwnershipSessionComponent>(serverSession) is null ||
+            TryFindComponent<IdentitiesSessionComponent>(serverSession) is null)
+        {
+            return new WorldReadinessEvaluation(true, false, "Initializing Combat & AI Systems...");
+        }
+
+        if (player.PlayerPosition is not { } pos ||
+            double.IsNaN(pos.X) || double.IsInfinity(pos.X) ||
+            double.IsNaN(pos.Y) || double.IsInfinity(pos.Y) ||
+            double.IsNaN(pos.Z) || double.IsInfinity(pos.Z))
+        {
+            return new WorldReadinessEvaluation(true, false, "Waiting for Player Spawn...");
+        }
+
+        var hasActivePilotedGrid = player.PilotedGrid is not null && Se2DefinitionHelper.IsEntityActive(player.PilotedGrid.Entity);
+        var serverPlayerChar = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, pos) ?? player.CharacterEntity;
+        var hasLivingCharacter = Se2DefinitionHelper.IsEntityActive(serverPlayerChar) &&
+                                 Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(serverPlayerChar!) is { IsAlive: true };
+
+        if (!hasActivePilotedGrid && !hasLivingCharacter)
+        {
+            return new WorldReadinessEvaluation(true, false, "Waiting for Player Character Readiness...");
+        }
+
+        return new WorldReadinessEvaluation(false, true, "World Ready");
     }
 }

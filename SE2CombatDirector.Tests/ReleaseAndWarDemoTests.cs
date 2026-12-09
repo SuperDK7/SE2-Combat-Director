@@ -15,6 +15,7 @@ using SE2CombatDirector.Contracts.Validation;
 using SE2CombatDirector.Core.Bridge;
 using SE2CombatDirector.Core.Launch;
 using SE2CombatDirector.Core.Storage;
+using SE2CombatDirector.Tests.Infrastructure;
 using Xunit;
 
 namespace SE2CombatDirector.Tests;
@@ -325,48 +326,36 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
     [Fact]
     public void MainWindow_RendersLaunchProtoSe2_WarDemo_AndQuickGuide_OnStaThread()
     {
-        Exception? staException = null;
-        var thread = new Thread(() =>
+        var bridgeClient = new RecordingBridgeClient(inWorld: true);
+        MainWindowViewModel? vm = null;
+
+        try
         {
-            try
-            {
-                var bridgeClient = new RecordingBridgeClient(inWorld: true);
-                var vm = CreateViewModel(bridgeClient, new StubErrorDialogService());
-                var window = new MainWindow(vm, NullWindowAppearanceService.Instance)
+            var errors = WpfStaBindingHarness.MountWindowAndCaptureBindingErrors(
+                () =>
                 {
-                    ShowInTaskbar = false,
-                    ShowActivated = false
-                };
-                window.Show();
-                window.UpdateLayout();
+                    vm = CreateViewModel(bridgeClient, new StubErrorDialogService());
+                    return new MainWindow(vm, NullWindowAppearanceService.Instance);
+                },
+                window =>
+                {
+                    var launchBtn = Assert.IsType<Button>(window.FindName("LaunchSe2Button"));
+                    var launchText = FindVisualChildren<TextBlock>(launchBtn).FirstOrDefault()?.Text;
+                    Assert.Equal("Launch Proto SE2", launchText);
 
-                var launchBtn = Assert.IsType<Button>(window.FindName("LaunchSe2Button"));
-                var launchText = FindVisualChildren<TextBlock>(launchBtn).FirstOrDefault()?.Text;
-                Assert.Equal("Launch Proto SE2", launchText);
+                    var warDemoBtn = Assert.IsType<Button>(window.FindName("WarDemoButton"));
+                    var warDemoText = FindVisualChildren<TextBlock>(warDemoBtn).FirstOrDefault()?.Text;
+                    Assert.Equal("WAR DEMO", warDemoText);
 
-                var warDemoBtn = Assert.IsType<Button>(window.FindName("WarDemoButton"));
-                var warDemoText = FindVisualChildren<TextBlock>(warDemoBtn).FirstOrDefault()?.Text;
-                Assert.Equal("WAR DEMO", warDemoText);
+                    Assert.NotNull(window.FindName("QuickGuideToggleButton"));
+                    Assert.NotNull(window.FindName("CreateDesktopShortcutButton"));
+                });
 
-                Assert.NotNull(window.FindName("QuickGuideToggleButton"));
-                Assert.NotNull(window.FindName("CreateDesktopShortcutButton"));
-
-                window.Close();
-                vm.Dispose();
-            }
-            catch (Exception ex)
-            {
-                staException = ex;
-            }
-        });
-
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join();
-
-        if (staException is not null)
+            WpfStaBindingHarness.AssertNoBindingErrors(errors, nameof(MainWindow_RendersLaunchProtoSe2_WarDemo_AndQuickGuide_OnStaThread));
+        }
+        finally
         {
-            throw new Exception("STA UI assertion failed.", staException);
+            vm?.Dispose();
         }
     }
 

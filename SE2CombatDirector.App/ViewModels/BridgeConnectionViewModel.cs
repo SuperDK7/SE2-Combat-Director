@@ -141,6 +141,21 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     private bool _isInWorld;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SpawnWaveToolTip))]
+    [NotifyPropertyChangedFor(nameof(SpawnParatroopersToolTip))]
+    [NotifyPropertyChangedFor(nameof(UnleashRamboToolTip))]
+    [NotifyPropertyChangedFor(nameof(ClearPluginNpcsToolTip))]
+    [NotifyPropertyChangedFor(nameof(ClearWeatherToolTip))]
+    [NotifyPropertyChangedFor(nameof(TriggerFlashbangToolTip))]
+    [NotifyPropertyChangedFor(nameof(SpawnSupplyDropToolTip))]
+    [NotifyPropertyChangedFor(nameof(TriggerGrenadeExplosionToolTip))]
+    [NotifyPropertyChangedFor(nameof(ToggleNightVisionToolTip))]
+    private bool _isWorldLoading;
+
+    [ObservableProperty]
+    private string _worldReadinessStatus = string.Empty;
+
+    [ObservableProperty]
     private bool _isConnectionSettingsExpanded;
 
     [ObservableProperty]
@@ -918,6 +933,8 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
                 IsConnected = false;
                 IsGameReady = false;
                 IsInWorld = false;
+                IsWorldLoading = false;
+                WorldReadinessStatus = string.Empty;
                 ConnectionBadgeText = "Auth Required";
                 ConnectionStateKind = "Warning";
                 BridgeSummaryText = $"SE2 Bridge at 127.0.0.1:{Port} rejected Bearer token (HTTP 401).";
@@ -941,22 +958,30 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         else
         {
             IsInWorld = false;
+            IsWorldLoading = false;
+            WorldReadinessStatus = string.Empty;
         }
 
         ConnectionBadgeText = IsInWorld
             ? "Connected · In World"
-            : IsGameReady
-                ? "Connected · Menu"
-                : "Connected · Booting";
+            : IsWorldLoading
+                ? "Connected · Loading World…"
+                : IsGameReady
+                    ? "Connected · Menu"
+                    : "Connected · Booting";
         ConnectionStateKind = IsInWorld ? "Connected" : "Warning";
         BridgeSummaryText = IsInWorld
             ? $"Connected to SE2CombatDirectorBridge {health.PluginVersion ?? string.Empty} ({health.Phase ?? "Live"}) on 127.0.0.1:{Port}."
-            : $"Connected to SE2CombatDirectorBridge on 127.0.0.1:{Port}. Load into a world to trigger live actions.";
+            : IsWorldLoading
+                ? $"Connected to SE2CombatDirectorBridge on 127.0.0.1:{Port}. {(string.IsNullOrWhiteSpace(WorldReadinessStatus) ? "Waiting for world and player spawn to finish stabilizing..." : WorldReadinessStatus)}"
+                : $"Connected to SE2CombatDirectorBridge on 127.0.0.1:{Port}. Load into a world to trigger live actions.";
     }
 
     private void ApplyTelemetrySnapshot(CombatTelemetrySnapshot snapshot)
     {
         IsInWorld = snapshot.InWorld;
+        IsWorldLoading = !snapshot.InWorld && snapshot.IsWorldLoading;
+        WorldReadinessStatus = snapshot.WorldReadinessStatus ?? string.Empty;
         HostilesAlive = snapshot.HostilesAlive;
         BoatmenAlive = snapshot.BoatmenAlive;
         JetpackHostilesAlive = snapshot.JetpackHostilesAlive;
@@ -1046,6 +1071,8 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         IsConnected = false;
         IsGameReady = false;
         IsInWorld = false;
+        IsWorldLoading = false;
+        WorldReadinessStatus = string.Empty;
         ConnectionBadgeText = "Offline";
         ConnectionStateKind = "Offline";
         BridgeSummaryText = reason;
@@ -1248,7 +1275,9 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
 
         if (!IsInWorld)
         {
-            return "Unavailable on the SE2 main menu — load into a world first.";
+            return IsWorldLoading
+                ? "Unavailable while SE2 is still loading and stabilizing the world — wait until 'Connected · In World' turns green."
+                : "Unavailable on the SE2 main menu — load into a world first.";
         }
 
         return readyDescription;

@@ -728,15 +728,14 @@ internal sealed class BossController
 
         if (rocketPrefab is not null && tools.IsToolEquipped(rocketPrefab))
         {
-            // Enforce single-shot 1-round clip + cooldown so vanilla 800 RPM rocket launcher never spams.
-            wData.HasUnlimitedAmmo = false;
-            wData.Ammo = Math.Min(wData.Ammo, 1);
+            // Enforce rocket shot cooldown via ProjectileWeaponData without flipping HasUnlimitedAmmo = false
+            // (NPC GunToolComponents leave _metaData null on scene entry, so HasUnlimitedAmmo must remain true across HybridBoth swaps).
+            wData.HasUnlimitedAmmo = true;
+            wData.Ammo = Math.Max(wData.Ammo, 1);
             wData.CooldownTime = TimeSpan.FromSeconds(Math.Clamp(_activeRocketCooldownSec, 2.5, 15.0));
             wData.MinSpreadAngle = 0.012f;
             wData.MaxSpreadAngle = 0.035f;
             weapon.Data.Set(wData);
-
-            TopUpRocketReserveIfLow(boss, dm);
         }
         else if (riflePrefab is not null && tools.IsToolEquipped(riflePrefab))
         {
@@ -747,29 +746,6 @@ internal sealed class BossController
             wData.MinSpreadAngle = Math.Min(wData.MinSpreadAngle, 0.014f);
             wData.MaxSpreadAngle = Math.Min(wData.MaxSpreadAngle, 0.028f);
             weapon.Data.Set(wData);
-        }
-    }
-
-    private static void TopUpRocketReserveIfLow(Entity npc, DefinitionManager dm)
-    {
-        var rocketAmmoDef = Se2DefinitionHelper.TryGetDef<ItemDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RocketLauncherAmmoItem);
-        if (rocketAmmoDef is null) return;
-
-        try
-        {
-            var total = FixedPoint.Zero;
-            foreach (var inv in Se2DefinitionHelper.FindAllComponentsOnEntity<InventoryComponent>(npc))
-            {
-                total += inv.CountItem(rocketAmmoDef);
-            }
-
-            if (total < FixedPoint.MultiplySafe(FixedPoint.One, 2))
-            {
-                Se2DefinitionHelper.TryAddItemToCompatibleInventory(npc, new ItemStack(rocketAmmoDef, FixedPoint.One));
-            }
-        }
-        catch
-        {
         }
     }
 

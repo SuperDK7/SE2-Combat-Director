@@ -160,6 +160,10 @@ public sealed record CombatTelemetrySnapshot
 
     public bool InWorld { get; init; }
 
+    public bool IsWorldLoading { get; init; }
+
+    public string? WorldReadinessStatus { get; init; }
+
     public bool HasClientSession { get; init; }
 
     public bool HasServerSession { get; init; }

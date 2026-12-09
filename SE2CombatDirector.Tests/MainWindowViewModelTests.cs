@@ -485,6 +485,59 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.Contains("enter a game", dialogs.Warnings[1].Message, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("1. Click 'Launch Proto SE2'", dialogs.Warnings[1].Message, StringComparison.Ordinal);
         Assert.Equal(0, dialogs.ConfirmCallCount);
+
+        // 3. Connected · Loading World… (left menu, streaming/stabilizing world) -> blocks live War Demo with loading guidance.
+        bridge.IsWorldLoading = true;
+        bridge.WorldReadinessStatus = "Loading World & Streaming Terrain...";
+        await vm.StartWarDemoCommand.ExecuteAsync(null);
+        Assert.Equal(3, dialogs.Warnings.Count);
+        Assert.Equal("Connected · Loading World…", vm.Bridge.ConnectionBadgeText);
+        Assert.Equal("Warning", vm.Bridge.ConnectionStateKind);
+        Assert.False(vm.Bridge.CanRunWorldDirectorActions);
+        Assert.Contains("still loading and stabilizing", dialogs.Warnings[2].Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Loading World & Streaming Terrain...", dialogs.Warnings[2].Message, StringComparison.Ordinal);
+        Assert.Equal(0, dialogs.ConfirmCallCount);
+    }
+
+    [Fact]
+    public async Task ApplyLiveAsync_WhenWorldIsStillLoading_QueuesSettingsAndShowsLoadingGuidance()
+    {
+        var store = new ProfileStore(TimeProvider.System, _tempDir);
+        var bridge = new StubBridgeClient(isReachable: true)
+        {
+            InWorld = false,
+            IsWorldLoading = true,
+            WorldReadinessStatus = "Stabilizing World (1.5s)..."
+        };
+        var dialogs = new RecordingErrorDialogService();
+        using var vm = CreateViewModel(store, bridge, new StubLauncherService(), errorDialogService: dialogs);
+        vm.Bridge.AutoPollTelemetry = false;
+        await vm.InitializeAsync();
+
+        Assert.True(vm.Bridge.IsConnected);
+        Assert.False(vm.Bridge.IsInWorld);
+        Assert.True(vm.Bridge.IsWorldLoading);
+        Assert.Equal("Connected · Loading World…", vm.Bridge.ConnectionBadgeText);
+        Assert.Contains("still loading and stabilizing", vm.Bridge.SpawnWaveToolTip, StringComparison.OrdinalIgnoreCase);
+
+        vm.Enemies.SightRangeMeters.Value = 195.0;
+        await vm.ApplyLiveCommand.ExecuteAsync(null);
+
+        Assert.Single(dialogs.Warnings);
+        Assert.Contains("still loading and stabilizing", dialogs.Warnings[0].Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Stabilizing World (1.5s)...", dialogs.Warnings[0].Message, StringComparison.Ordinal);
+        Assert.Contains("Queued", vm.StatusMessage, StringComparison.Ordinal);
+
+        // Once world finishes stabilizing, badge turns green and world actions enable.
+        bridge.InWorld = true;
+        bridge.IsWorldLoading = false;
+        bridge.WorldReadinessStatus = "World Ready";
+        await vm.Bridge.ProbeHealthSilentAsync();
+        Assert.True(vm.Bridge.IsInWorld);
+        Assert.False(vm.Bridge.IsWorldLoading);
+        Assert.Equal("Connected · In World", vm.Bridge.ConnectionBadgeText);
+        Assert.Equal("Connected", vm.Bridge.ConnectionStateKind);
+        Assert.True(vm.Bridge.CanRunWorldDirectorActions);
     }
 
     [Fact]
@@ -605,6 +658,8 @@ public sealed class MainWindowViewModelTests : IDisposable
     {
         public bool IsReachable { get; set; } = isReachable;
         public bool InWorld { get; set; } = true;
+        public bool IsWorldLoading { get; set; }
+        public string? WorldReadinessStatus { get; set; }
         public CombatDirectorProfile? ActiveRemoteProfile { get; set; }
         public List<CombatDirectorProfile> AppliedProfiles { get; } = [];
         public CombatBridgeClientOptions CurrentOptions { get; private set; } = new();
@@ -630,7 +685,15 @@ public sealed class MainWindowViewModelTests : IDisposable
         public Task<BridgeTelemetryResult> GetTelemetryAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new BridgeTelemetryResult(
                 Succeeded: IsReachable,
-                Snapshot: IsReachable ? new CombatTelemetrySnapshot { Ok = true, InWorld = InWorld } : null,
+                Snapshot: IsReachable
+                    ? new CombatTelemetrySnapshot
+                    {
+                        Ok = true,
+                        InWorld = InWorld,
+                        IsWorldLoading = IsWorldLoading,
+                        WorldReadinessStatus = WorldReadinessStatus
+                    }
+                    : null,
                 StatusCode: IsReachable ? 200 : null));
 
         public Task<BridgeProfileStateResponse> GetActiveBridgeProfileAsync(CancellationToken cancellationToken = default) =>

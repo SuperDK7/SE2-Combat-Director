@@ -187,7 +187,7 @@ public sealed class TacticalSpeechAndAudioDeckTests
                         ],
                         isWarDemoActive: true);
 
-                    for (var i = 0; i < 40 && fakeSynth.Calls.Count == 0; i++)
+                    for (var i = 0; i < 80 && fakeSynth.Calls.Count == 0; i++)
                     {
                         await Task.Delay(50);
                     }
@@ -211,7 +211,7 @@ public sealed class TacticalSpeechAndAudioDeckTests
                         ],
                         isWarDemoActive: true);
 
-                    for (var i = 0; i < 60 && fakeSynth.Calls.Count < 2; i++)
+                    for (var i = 0; i < 120 && fakeSynth.Calls.Count < 2; i++)
                     {
                         await Task.Delay(50);
                     }

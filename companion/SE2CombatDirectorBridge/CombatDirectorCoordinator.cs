@@ -71,10 +71,16 @@ internal sealed class CombatDirectorCoordinator
     private readonly Func<Action, TimeSpan, bool> _tryEnqueueDelayed;
     private readonly Random _rng = new();
 
+    private const double WorldReadySettleDurationSeconds = 2.5;
+
     private volatile CombatDirectorProfile _activeProfile = BuiltInCombatPresets.VanillaStandard;
     private bool _hasPendingApply;
     private bool _runtimeTickScheduled;
     private Session? _lastServerSession;
+    private DateTime? _worldReadyCandidateSinceUtc;
+    private bool _isWorldFullyReady;
+    private bool _isWorldLoading;
+    private string _worldReadinessStatus = "Main Menu";
     private bool _lastPlayerPilotingGrid;
     private bool _disposed;
 
@@ -252,6 +258,24 @@ internal sealed class CombatDirectorCoordinator
         var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
         var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
         var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
+        var dm = Singleton<DefinitionManager>.Instance;
+        var worldReady = UpdateAndEvaluateWorldReadiness(coreScene, clientSession, serverSession, player, dm);
+
+        if (!worldReady || dm is null)
+        {
+            _hasPendingApply = true;
+            EnsureRuntimeLoopScheduled();
+            var waitMsg = _isWorldLoading
+                ? $"Stored profile '{sanitized.ProfileName}'; world is still loading ({_worldReadinessStatus}) — will apply automatically once ready."
+                : $"Stored profile '{sanitized.ProfileName}'; will apply automatically once a world finishes loading.";
+            return new BridgeOperationResponse
+            {
+                Ok = true,
+                Message = waitMsg,
+                MutatedFieldsSnapshotted = _snapshots.Count,
+                Warnings = warnings
+            };
+        }
 
         var prevRestore = RestorePreviousMutationsInternal(serverSession, clientSession, fullResetDirectors: false);
         if (prevRestore.FailedRestores.Count > 0)
@@ -260,21 +284,6 @@ internal sealed class CombatDirectorCoordinator
             {
                 warnings.Add($"Pre-apply restore warning: {fail}");
             }
-        }
-
-        var dm = Singleton<DefinitionManager>.Instance;
-        if (dm is null)
-        {
-            _hasPendingApply = true;
-            EnsureRuntimeLoopScheduled();
-            return new BridgeOperationResponse
-            {
-                Ok = true,
-                Message = $"Stored profile '{sanitized.ProfileName}'; awaiting DefinitionManager initialization.",
-                RestoredFields = prevRestore.RestoredFields,
-                MutatedFieldsSnapshotted = _snapshots.Count,
-                Warnings = warnings
-            };
         }
 
         // Strict P0-12 ordering invariant: PlayerDefinitionPatcher (Sniper Rifle) MUST run before NpcDefinitionPatcher.
@@ -358,6 +367,33 @@ internal sealed class CombatDirectorCoordinator
         var client = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
         var server = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
         var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, client, server);
+        var dm = Singleton<DefinitionManager>.Instance;
+        var worldReady = UpdateAndEvaluateWorldReadiness(coreScene, client, server, player, dm);
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.StopWarDemo, StringComparison.OrdinalIgnoreCase) &&
+            !_warDemoDirector.IsActive)
+        {
+            return new BridgeActionResponse
+            {
+                Ok = true,
+                Action = actionName,
+                Message = "No active WAR DEMO sequence running."
+            };
+        }
+
+        if (!worldReady)
+        {
+            var notReadyMsg = _isWorldLoading
+                ? $"Space Engineers 2 is still loading and stabilizing the world ({_worldReadinessStatus}). Wait a few seconds until 'Connected · In World' turns green."
+                : "Load into a Space Engineers 2 world first before running live Combat Director actions.";
+            return new BridgeActionResponse
+            {
+                Ok = false,
+                Action = actionName,
+                Message = notReadyMsg,
+                Error = notReadyMsg
+            };
+        }
 
         if (string.Equals(actionName, BridgeProtocolConstants.Actions.ClearPluginNpcs, StringComparison.OrdinalIgnoreCase))
         {
@@ -690,15 +726,16 @@ internal sealed class CombatDirectorCoordinator
         var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
         var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
         var dm = Singleton<DefinitionManager>.Instance;
+        var worldReady = UpdateAndEvaluateWorldReadiness(coreScene, clientSession, serverSession, player, dm);
 
-        var spawner = Se2WorldContextScanner.TryFindComponent<NPCSpawnerSessionComponent>(serverSession);
-        var perception = Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession);
-        var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
-        var floatingSpawner = Se2WorldContextScanner.TryFindComponent<FloatingObjectSpawnerSessionComponent>(serverSession);
-        var explosions = Se2WorldContextScanner.TryFindComponent<ExplosionsServerSessionComponent>(serverSession);
-        var particles = Se2WorldContextScanner.TryFindComponent<ParticleEffectsSessionComponent>(clientSession);
-        var planetWeathers = Se2WorldContextScanner.FindAllComponents<PlanetWeatherComponent>(serverSession);
-        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        var spawner = worldReady ? Se2WorldContextScanner.TryFindComponent<NPCSpawnerSessionComponent>(serverSession) : null;
+        var perception = worldReady ? Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession) : null;
+        var ownership = worldReady ? Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession) : null;
+        var floatingSpawner = worldReady ? Se2WorldContextScanner.TryFindComponent<FloatingObjectSpawnerSessionComponent>(serverSession) : null;
+        var explosions = worldReady ? Se2WorldContextScanner.TryFindComponent<ExplosionsServerSessionComponent>(serverSession) : null;
+        var particles = worldReady ? Se2WorldContextScanner.TryFindComponent<ParticleEffectsSessionComponent>(clientSession) : null;
+        var planetWeathers = worldReady ? Se2WorldContextScanner.FindAllComponents<PlanetWeatherComponent>(serverSession) : [];
+        var identities = worldReady ? Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession) : null;
 
         var percDef = Se2DefinitionHelper.TryGetDef<PerceptionProfileDefinition>(dm, Se2DefinitionHelper.VanillaGuids.PerceptionProfile);
         var rifleProj = Se2DefinitionHelper.TryGetDef<ProjectileDefinition>(dm, Se2DefinitionHelper.VanillaGuids.ProjectileRifle);
@@ -706,7 +743,7 @@ internal sealed class CombatDirectorCoordinator
         var renegadeTarget = Se2DefinitionHelper.TryGetDef<AITargetingDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RenegadeTargeting);
 
         var npcDtos = new List<ActiveNpcTelemetryDto>();
-        if (serverSession is not null)
+        if (worldReady && serverSession is not null)
         {
             foreach (var aiCtrl in Se2WorldContextScanner.FindAllComponents<AIControllerComponent>(serverSession))
             {
@@ -748,7 +785,9 @@ internal sealed class CombatDirectorCoordinator
         return new CombatTelemetrySnapshot
         {
             Ok = true,
-            InWorld = serverSession is not null || clientSession is not null,
+            InWorld = worldReady,
+            IsWorldLoading = _isWorldLoading,
+            WorldReadinessStatus = _worldReadinessStatus,
             HasClientSession = clientSession is not null,
             HasServerSession = serverSession is not null,
             HasDefinitionManager = dm is not null,
@@ -921,10 +960,18 @@ internal sealed class CombatDirectorCoordinator
                 _warDemoDirector.Reset();
                 _audioController.Reset(clientSession);
                 _lastServerSession = null;
+                _worldReadyCandidateSinceUtc = null;
+                _isWorldFullyReady = false;
+                _isWorldLoading = false;
+                _worldReadinessStatus = "Main Menu";
                 _hasPendingApply = true;
             }
 
-            if (serverSession is { IsUnloading: false })
+            var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
+            var dm = Singleton<DefinitionManager>.Instance;
+            var worldReady = UpdateAndEvaluateWorldReadiness(coreScene, clientSession, serverSession, player, dm);
+
+            if (worldReady && serverSession is { IsUnloading: false })
             {
                 if (!ReferenceEquals(_lastServerSession, serverSession))
                 {
@@ -937,7 +984,6 @@ internal sealed class CombatDirectorCoordinator
                     TryApplyPendingOnGameThread();
                 }
 
-                var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
                 _lastPlayerPilotingGrid = player.PilotedGrid is not null;
                 _playerPatcher.TickHealthRegen(serverSession, player, _activeProfile.Player);
                 _npcPatcher.ProcessRuntimeTick(serverSession, player, _rng);
@@ -979,10 +1025,6 @@ internal sealed class CombatDirectorCoordinator
                     _rng,
                     suppressAutoAllClear: _warDemoDirector.IsActive);
             }
-            else if (_hasPendingApply && Singleton<DefinitionManager>.Instance is not null)
-            {
-                TryApplyPendingOnGameThread();
-            }
         }
         catch (Exception ex)
         {
@@ -996,8 +1038,47 @@ internal sealed class CombatDirectorCoordinator
 
     private void TryApplyPendingOnGameThread()
     {
-        if (Singleton<DefinitionManager>.Instance is null) return;
+        if (Singleton<DefinitionManager>.Instance is null || !_isWorldFullyReady) return;
         ApplyProfileOnGameThread(_activeProfile, persistToDisk: false);
+    }
+
+    private bool UpdateAndEvaluateWorldReadiness(
+        Keen.Game2.Simulation.RuntimeSystems.CoreScenes.GameCoreScene? coreScene,
+        Session? clientSession,
+        Session? serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        DefinitionManager? dm)
+    {
+        var eval = Se2WorldContextScanner.EvaluateWorldReadiness(coreScene, clientSession, serverSession, player, dm);
+        if (!eval.IsSimulationAndPlayerReady)
+        {
+            _worldReadyCandidateSinceUtc = null;
+            _isWorldFullyReady = false;
+            _isWorldLoading = eval.IsWorldLoading;
+            _worldReadinessStatus = eval.StatusReason;
+            return false;
+        }
+
+        var now = DateTime.UtcNow;
+        _worldReadyCandidateSinceUtc ??= now;
+        var elapsed = (now - _worldReadyCandidateSinceUtc.Value).TotalSeconds;
+        if (elapsed < WorldReadySettleDurationSeconds)
+        {
+            _isWorldFullyReady = false;
+            _isWorldLoading = true;
+            _worldReadinessStatus = $"Stabilizing World ({Math.Max(0.5, WorldReadySettleDurationSeconds - elapsed):0.0}s)...";
+            return false;
+        }
+
+        if (!_isWorldFullyReady)
+        {
+            _isWorldFullyReady = true;
+            BridgeDiagnosticsLogger.Info("Coordinator", "World loading & stabilization complete — Combat Director ready for live operations.");
+        }
+
+        _isWorldLoading = false;
+        _worldReadinessStatus = "World Ready";
+        return true;
     }
 
     private static CombatDirectorProfile LoadStartupProfile()
