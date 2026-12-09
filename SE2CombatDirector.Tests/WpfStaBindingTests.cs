@@ -649,8 +649,12 @@ public sealed class WpfStaBindingTests : IDisposable
         public List<CombatDirectorProfile> AppliedProfiles { get; } = [];
         public bool ResetCalled { get; private set; }
         public CombatBridgeClientOptions CurrentOptions { get; private set; } = new();
+        public bool HasExplicitBearerTokenOverride => !string.IsNullOrWhiteSpace(CurrentOptions.BearerToken);
 
         public void Configure(CombatBridgeClientOptions options) => CurrentOptions = options;
+        public void SetLaunchSessionToken(string? bearerToken) { }
+        public Task<BridgeCampaignStateResponse> GetCampaignStateAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new BridgeCampaignStateResponse { Ok = true });
 
         private async Task YieldIfAsyncAsync(CancellationToken cancellationToken)
         {

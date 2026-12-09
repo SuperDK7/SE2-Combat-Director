@@ -196,41 +196,41 @@ public sealed record SniperRifleSettings
 
 /// <summary>
 /// NPC backpack/body loot tier overrides and optional secondary ground drop settings (Q7, D6-1).
-/// Defaults guarantee testable consumables (Medkits, Jetpack Fuel, Suit Batteries) while keeping ammo untouched at vanilla 1-5.
+/// Defaults match Space Engineers 2 vanilla loot tables so <c>new CombatDirectorProfile()</c> is 100% vanilla-inert (<c>B-02</c>).
 /// </summary>
 public sealed record LootDropSettings
 {
-    public LootPresetMode PresetMode { get; init; } = LootPresetMode.SupplyLine;
+    public LootPresetMode PresetMode { get; init; } = LootPresetMode.Vanilla;
 
     public int AmmoMinStack { get; init; } = 1;
 
     public int AmmoMaxStack { get; init; } = 5;
 
-    public double ConsumableNoItemProbability { get; init; } = 0.0;
+    public double ConsumableNoItemProbability { get; init; } = 0.7;
 
-    public int ConsumableMinPicks { get; init; } = 2;
+    public int ConsumableMinPicks { get; init; }
 
-    public int ConsumableMaxPicks { get; init; } = 3;
+    public int ConsumableMaxPicks { get; init; } = 1;
 
-    public double MedkitWeight { get; init; } = 5.0;
+    public double MedkitWeight { get; init; } = 1.0;
 
-    public int MedkitMinStack { get; init; } = 2;
+    public int MedkitMinStack { get; init; }
 
-    public int MedkitMaxStack { get; init; } = 4;
+    public int MedkitMaxStack { get; init; } = 1;
 
-    public double JetpackFuelWeight { get; init; } = 5.0;
+    public double JetpackFuelWeight { get; init; } = 1.0;
 
-    public int JetpackFuelMinStack { get; init; } = 2;
+    public int JetpackFuelMinStack { get; init; }
 
-    public int JetpackFuelMaxStack { get; init; } = 4;
+    public int JetpackFuelMaxStack { get; init; } = 1;
 
-    public double SuitBatteryWeight { get; init; } = 5.0;
+    public double SuitBatteryWeight { get; init; } = 1.0;
 
-    public int SuitBatteryMinStack { get; init; } = 2;
+    public int SuitBatteryMinStack { get; init; }
 
-    public int SuitBatteryMaxStack { get; init; } = 4;
+    public int SuitBatteryMaxStack { get; init; } = 1;
 
-    public bool EnableBoatmanRicherLoot { get; init; } = true;
+    public bool EnableBoatmanRicherLoot { get; init; }
 
     public bool AlsoDropFloatingItems { get; init; }
 
@@ -241,16 +241,16 @@ public sealed record LootDropSettings
     /// </summary>
     public bool EnableGrenadeLootDrops { get; init; }
 
-    public int FragGrenadeLootMaxStack { get; init; } = 2;
+    public int FragGrenadeLootMaxStack { get; init; }
 
-    public int FlashbangLootMaxStack { get; init; } = 1;
+    public int FlashbangLootMaxStack { get; init; }
 
     /// <summary>
     /// Grants rare T2/T3 <c>BlockSchematicItemDefinition</c> rewards in Expedition Cargo Pods, Convoys, and Nemesis War-Chests.
     /// </summary>
     public bool EnableBlockSchematicRewards { get; init; }
 
-    public double BlockSchematicRewardChancePercent { get; init; } = 25.0;
+    public double BlockSchematicRewardChancePercent { get; init; }
 }
 
 /// <summary>
@@ -332,16 +332,16 @@ public sealed record GrenadeSettings
     public double SimulatedGrenadeExplosionRadiusMeters { get; init; } = 1.5;
 
     /// <summary>
-    /// When <c>true</c> (default), simulated NPC grenades deal zero planetary voxel crater damage
-    /// while preserving flash, audio, and combat splash damage.
+    /// When <c>true</c>, NPC grenades deal zero planetary voxel crater damage
+    /// while preserving flash, audio, and combat splash damage. Defaults to <c>false</c> for vanilla parity (<c>B-02</c>).
     /// </summary>
-    public bool DisableGrenadeVoxelDamage { get; init; } = true;
+    public bool DisableGrenadeVoxelDamage { get; init; }
 
     /// <summary>
-    /// Maximum SE2 voxel material hardness carved by simulated grenades when <see cref="DisableGrenadeVoxelDamage"/> is <c>false</c>
-    /// (0 = None, 4 = Soft ground only [Snow/Sand/Soil], 8 = Stone, 10 = All).
+    /// Maximum SE2 voxel material hardness carved by grenades when <see cref="DisableGrenadeVoxelDamage"/> is <c>false</c>
+    /// (0 = None, 4 = Soft ground, 6 = Vanilla FragGrenade, 8 = Stone, 10 = All).
     /// </summary>
-    public int GrenadeMaxVoxelHardness { get; init; } = 4;
+    public int GrenadeMaxVoxelHardness { get; init; } = 6;
 
     /// <summary>
     /// Global explosion radius &amp; blast-wave scale multiplier for <c>RocketExplosion</c> and <c>ProjectileRocketLauncher</c>
@@ -371,9 +371,10 @@ public sealed record GrenadeSettings
     public bool StripVanillaNpcGrenadesWhenDisabled { get; init; }
 
     /// <summary>
-    /// When <c>true</c> (default), sets <c>MaximumVoxelHardnessAffected = 0</c> on <c>JetpackExplosion</c> so exploding jetpacks carve zero craters.
+    /// When <c>true</c>, sets <c>MaximumVoxelHardnessAffected = 0</c> on <c>JetpackExplosion</c> so exploding jetpacks carve zero craters.
+    /// Defaults to <c>false</c> for vanilla parity (<c>B-02</c>).
     /// </summary>
-    public bool DisableJetpackExplosionVoxelDamage { get; init; } = true;
+    public bool DisableJetpackExplosionVoxelDamage { get; init; }
 
     /// <summary>
     /// Maximum SE2 voxel material hardness affected by rockets and artillery when <see cref="DisableVoxelCraterDamage"/> is <c>false</c>
@@ -559,7 +560,7 @@ public sealed record SafetyGuardSettings
 
     public double BaseDetectionRadiusMeters { get; init; } = BridgeProtocolConstants.DefaultBaseDetectionRadiusMeters;
 
-    public DeadNpcCleanupMode DeadNpcCleanup { get; init; } = DeadNpcCleanupMode.Every30Seconds;
+    public DeadNpcCleanupMode DeadNpcCleanup { get; init; } = DeadNpcCleanupMode.Off;
 }
 
 /// <summary>
@@ -609,7 +610,7 @@ public sealed record ExpeditionSupplyDropSettings
 /// </summary>
 public sealed record GridCaptureSettings
 {
-    public bool EnableOffensiveGridCapture { get; init; } = true;
+    public bool EnableOffensiveGridCapture { get; init; }
 
     public StatSetting CaptureHoldSeconds { get; init; } = StatSetting.Fixed(25.0);
 
@@ -701,7 +702,7 @@ public sealed record LandingEncounterSettings
 /// </summary>
 public sealed record BaseSiegeEscalationSettings
 {
-    public bool Enabled { get; init; } = true;
+    public bool Enabled { get; init; }
 
     public bool ScaleByBlockFootprint { get; init; } = true;
 
@@ -784,6 +785,11 @@ public sealed record WingmanSettings
     public bool EnableLastStandPlayerRevive { get; init; } = true;
 
     public StatSetting RespawnCooldownSeconds { get; init; } = StatSetting.Fixed(90.0);
+
+    /// <summary>
+    /// Enables high-frequency SWAT buddy radio callouts and 3D spatial combat chatter (<c>F-01</c>).
+    /// </summary>
+    public bool EnableTalkativeComms { get; init; }
 }
 
 /// <summary>

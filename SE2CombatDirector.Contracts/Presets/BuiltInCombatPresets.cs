@@ -21,6 +21,18 @@ public static class BuiltInCombatPresets
     public const string PlanetaryConvoyOutpostWarId = "planetary-convoy-outpost-war";
     public const string NemesisUprisingId = "nemesis-uprising";
     public const string OmegaBaseEvacuationId = "omega-base-evacuation";
+    public const string WarDemoId = "war-demo";
+
+    private static readonly SafetyGuardSettings CombatSafetyDefaults = new()
+    {
+        DeadNpcCleanup = DeadNpcCleanupMode.Every30Seconds
+    };
+
+    private static readonly WorldOperationsSettings CombatOperationsDefaults = new()
+    {
+        GridCapture = new GridCaptureSettings { EnableOffensiveGridCapture = true },
+        BaseEscalation = new BaseSiegeEscalationSettings { Enabled = true }
+    };
 
     public static CombatDirectorProfile VanillaStandard { get; } = new()
     {
@@ -30,7 +42,14 @@ public static class BuiltInCombatPresets
         Loot = CreateLootPreset(LootPresetMode.Vanilla),
         Grenades = new GrenadeSettings
         {
+            DisableGrenadeVoxelDamage = false,
+            GrenadeMaxVoxelHardness = 6,
             DisableJetpackExplosionVoxelDamage = false
+        },
+        Operations = new WorldOperationsSettings
+        {
+            GridCapture = new GridCaptureSettings { EnableOffensiveGridCapture = false },
+            BaseEscalation = new BaseSiegeEscalationSettings { Enabled = false }
         },
         Safety = new SafetyGuardSettings
         {
@@ -69,6 +88,9 @@ public static class BuiltInCombatPresets
             SquadAlertRadiusMeters = StatSetting.Fixed(60.0)
         },
         Loot = CreateLootPreset(LootPresetMode.Generous),
+        Grenades = CreateProtectedCombatGrenades(),
+        Operations = CombatOperationsDefaults,
+        Safety = CombatSafetyDefaults,
         Audio = CreateTacticalAudioPreset(CombatMusicMode.VanillaDefault)
     });
 
@@ -103,11 +125,7 @@ public static class BuiltInCombatPresets
             ScopeZoomMultiplier = StatSetting.Fixed(2.5)
         },
         Loot = CreateLootPreset(LootPresetMode.Generous),
-        Grenades = new GrenadeSettings
-        {
-            EnableNpcFlashbangSubstitute = true,
-            GrenadeFrequencySeconds = StatSetting.Fixed(22.0)
-        },
+        Grenades = CreateProtectedCombatGrenades(enableFlashbangSub: true, frequencySeconds: 22.0),
         Modes = new CombatModesSettings
         {
             Ambush = new AmbushSettings
@@ -117,6 +135,8 @@ public static class BuiltInCombatPresets
                 SquadSize = StatSetting.Random(2.0, 5.0)
             }
         },
+        Operations = CombatOperationsDefaults,
+        Safety = CombatSafetyDefaults,
         Audio = CreateTacticalAudioPreset(CombatMusicMode.ForceInGameCombatTheme)
     });
 
@@ -156,6 +176,9 @@ public static class BuiltInCombatPresets
             ScopeZoomMultiplier = StatSetting.Fixed(4.0)
         },
         Loot = CreateLootPreset(LootPresetMode.Generous),
+        Grenades = CreateProtectedCombatGrenades(),
+        Operations = CombatOperationsDefaults,
+        Safety = CombatSafetyDefaults,
         Audio = CreateTacticalAudioPreset(CombatMusicMode.VanillaDefault)
     });
 
@@ -184,12 +207,7 @@ public static class BuiltInCombatPresets
             DamageTakenMultiplier = StatSetting.Fixed(0.75)
         },
         Loot = CreateLootPreset(LootPresetMode.SupplyLine),
-        Grenades = new GrenadeSettings
-        {
-            EnableNpcGrenades = true,
-            EnableNpcFlashbangSubstitute = true,
-            GrenadeFrequencySeconds = StatSetting.Fixed(20.0)
-        },
+        Grenades = CreateProtectedCombatGrenades(enableNpcGrenades: true, enableFlashbangSub: true, frequencySeconds: 20.0),
         Modes = new CombatModesSettings
         {
             Paratroopers = new ParatrooperSettings
@@ -204,6 +222,8 @@ public static class BuiltInCombatPresets
                 JetpackTrooperSharePercent = 65.0
             }
         },
+        Operations = CombatOperationsDefaults,
+        Safety = CombatSafetyDefaults,
         Audio = CreateTacticalAudioPreset(CombatMusicMode.ForceInGameCombatTheme)
     });
 
@@ -241,12 +261,7 @@ public static class BuiltInCombatPresets
             MedkitCooldownSeconds = StatSetting.Fixed(5.0)
         },
         Loot = CreateLootPreset(LootPresetMode.SupplyLine),
-        Grenades = new GrenadeSettings
-        {
-            EnableNpcGrenades = true,
-            EnableNpcFlashbangSubstitute = true,
-            GrenadeFrequencySeconds = StatSetting.Fixed(20.0)
-        },
+        Grenades = CreateProtectedCombatGrenades(enableNpcGrenades: true, enableFlashbangSub: true, frequencySeconds: 20.0),
         Modes = new CombatModesSettings
         {
             Waves = new WaveDirectorSettings
@@ -259,6 +274,8 @@ public static class BuiltInCombatPresets
                 EscalationPercentPerWave = 15.0
             }
         },
+        Operations = CombatOperationsDefaults,
+        Safety = CombatSafetyDefaults,
         Audio = CreateTacticalAudioPreset(CombatMusicMode.ForceInGameCombatTheme)
     });
 
@@ -292,12 +309,7 @@ public static class BuiltInCombatPresets
             ScopeZoomMultiplier = StatSetting.Fixed(4.0)
         },
         Loot = CreateLootPreset(LootPresetMode.SupplyLine),
-        Grenades = new GrenadeSettings
-        {
-            EnableNpcGrenades = true,
-            EnableNpcFlashbangSubstitute = true,
-            GrenadeFrequencySeconds = StatSetting.Fixed(20.0)
-        },
+        Grenades = CreateProtectedCombatGrenades(enableNpcGrenades: true, enableFlashbangSub: true, frequencySeconds: 20.0),
         Modes = new CombatModesSettings
         {
             Boss = new BossSettings
@@ -317,6 +329,8 @@ public static class BuiltInCombatPresets
                 EscortGuardCount = StatSetting.Random(0.0, 4.0)
             }
         },
+        Operations = CombatOperationsDefaults,
+        Safety = CombatSafetyDefaults,
         Audio = CreateTacticalAudioPreset(CombatMusicMode.ForceInGameCombatTheme)
     });
 
@@ -371,6 +385,7 @@ public static class BuiltInCombatPresets
             ScopeZoomMultiplier = StatSetting.Random(2.0, 4.5)
         },
         Loot = CreateLootPreset(LootPresetMode.SupplyLine),
+        Grenades = CreateProtectedCombatGrenades(enableNpcGrenades: true, enableFlashbangSub: true, frequencySeconds: 18.0),
         SmokeAndWeather = new SmokeAndWeatherSettings
         {
             EnableNpcSmoke = true,
@@ -410,6 +425,8 @@ public static class BuiltInCombatPresets
                 RandomizeDoctrinePerEncounter = true
             }
         },
+        Operations = CombatOperationsDefaults,
+        Safety = CombatSafetyDefaults,
         Audio = CreateTacticalAudioPreset(CombatMusicMode.ForceInGameCombatTheme)
     });
 
@@ -436,11 +453,7 @@ public static class BuiltInCombatPresets
         },
         SniperRifle = GhostReconOverwatch.SniperRifle,
         Loot = CreateLootPreset(LootPresetMode.Generous),
-        Grenades = new GrenadeSettings
-        {
-            EnableNpcFlashbangSubstitute = true,
-            GrenadeFrequencySeconds = StatSetting.Fixed(22.0)
-        },
+        Grenades = CreateProtectedCombatGrenades(enableFlashbangSub: true, frequencySeconds: 22.0),
         Operations = new WorldOperationsSettings
         {
             EnemyBunkers = new EnemyBunkerSettings
@@ -450,6 +463,7 @@ public static class BuiltInCombatPresets
                 EnableEmconRadioSilenceBonus = true
             },
             GridCapture = new GridCaptureSettings { EnableOffensiveGridCapture = true },
+            BaseEscalation = new BaseSiegeEscalationSettings { Enabled = true },
             NightStealth = new NightStealthSettings
             {
                 EnableNightDarknessAmbush = true,
@@ -458,6 +472,7 @@ public static class BuiltInCombatPresets
                 CoverDoctrine = CoverMovementDoctrine.TacticalCoverBound
             }
         },
+        Safety = CombatSafetyDefaults,
         Audio = CreateTacticalAudioPreset(CombatMusicMode.ForceInGameCombatTheme, peacefulAmbient: true)
     });
 
@@ -472,11 +487,7 @@ public static class BuiltInCombatPresets
             BoatmanRatioPercent = StatSetting.Fixed(30.0)
         },
         Loot = CreateLootPreset(LootPresetMode.Generous),
-        Grenades = new GrenadeSettings
-        {
-            EnableNpcFlashbangSubstitute = true,
-            GrenadeFrequencySeconds = StatSetting.Fixed(22.0)
-        },
+        Grenades = CreateProtectedCombatGrenades(enableFlashbangSub: true, frequencySeconds: 22.0),
         Modes = new CombatModesSettings
         {
             Waves = new WaveDirectorSettings { Enabled = true, IntervalMinutes = StatSetting.Fixed(7.0) },
@@ -489,12 +500,14 @@ public static class BuiltInCombatPresets
             Convoys = new ConvoySettings { Enabled = true, MissionType = ConvoyMissionType.Random },
             EnemyBunkers = new EnemyBunkerSettings { Enabled = true, MaxActiveBunkers = 3 },
             VipRescue = new VipRescueSettings { Enabled = true, PromoteRescuedVipToWingman = true },
+            BaseEscalation = new BaseSiegeEscalationSettings { Enabled = true },
             NightStealth = new NightStealthSettings { CoverDoctrine = CoverMovementDoctrine.TacticalCoverBound }
         },
         Campaign = new AlliesAndCampaignSettings
         {
             Wingman = new WingmanSettings { Enabled = true, GenderMode = WingmanGenderMode.Female, Callsign = "Valkyrie-1" }
         },
+        Safety = CombatSafetyDefaults,
         Audio = CreateTacticalAudioPreset(CombatMusicMode.HybridBoth, peacefulAmbient: true)
     });
 
@@ -510,12 +523,7 @@ public static class BuiltInCombatPresets
             MoveSpeedMultiplier = StatSetting.Fixed(1.1)
         },
         Loot = CreateLootPreset(LootPresetMode.SupplyLine),
-        Grenades = new GrenadeSettings
-        {
-            EnableNpcGrenades = true,
-            EnableNpcFlashbangSubstitute = true,
-            GrenadeFrequencySeconds = StatSetting.Fixed(20.0)
-        },
+        Grenades = CreateProtectedCombatGrenades(enableNpcGrenades: true, enableFlashbangSub: true, frequencySeconds: 20.0),
         Modes = new CombatModesSettings
         {
             Waves = new WaveDirectorSettings { Enabled = true, IntervalMinutes = StatSetting.Fixed(5.5), EscalateOverTime = true },
@@ -525,6 +533,7 @@ public static class BuiltInCombatPresets
         Operations = new WorldOperationsSettings
         {
             ExpeditionDrops = new ExpeditionSupplyDropSettings { Enabled = true },
+            GridCapture = new GridCaptureSettings { EnableOffensiveGridCapture = true },
             LandingEncounters = new LandingEncounterSettings { Enabled = true, SquadSize = StatSetting.Fixed(5.0) },
             BaseEscalation = new BaseSiegeEscalationSettings
             {
@@ -543,6 +552,7 @@ public static class BuiltInCombatPresets
             Wingman = new WingmanSettings { Enabled = true, GenderMode = WingmanGenderMode.Female, Callsign = "Valkyrie-1" },
             Nemesis = new NemesisSystemSettings { Enabled = true, AutoAmbushReturningNemesis = true, EnableRequisitionSupport = true }
         },
+        Safety = CombatSafetyDefaults,
         Audio = CreateTacticalAudioPreset(CombatMusicMode.ForceInGameCombatTheme)
     });
 
@@ -565,12 +575,7 @@ public static class BuiltInCombatPresets
         },
         Loot = CreateLootPreset(LootPresetMode.SupplyLine),
         SmokeAndWeather = VerdureSiegeProtocol.SmokeAndWeather,
-        Grenades = new GrenadeSettings
-        {
-            EnableNpcGrenades = true,
-            EnableNpcFlashbangSubstitute = true,
-            GrenadeFrequencySeconds = StatSetting.Fixed(18.0)
-        },
+        Grenades = CreateProtectedCombatGrenades(enableNpcGrenades: true, enableFlashbangSub: true, frequencySeconds: 18.0),
         Modes = new CombatModesSettings
         {
             Waves = new WaveDirectorSettings { Enabled = true, IntervalMinutes = StatSetting.Fixed(4.0), EscalateOverTime = true },
@@ -578,6 +583,7 @@ public static class BuiltInCombatPresets
         },
         Operations = new WorldOperationsSettings
         {
+            GridCapture = new GridCaptureSettings { EnableOffensiveGridCapture = true },
             Evacuation = new EmergencyEvacuationSettings { Enabled = true, CountdownMinutes = StatSetting.Fixed(10.0), ExtractionDistanceKilometers = StatSetting.Fixed(2.5) },
             LandingEncounters = new LandingEncounterSettings { Enabled = true, IntervalMinutes = StatSetting.Fixed(6.0), SquadSize = StatSetting.Fixed(6.0) },
             BaseEscalation = new BaseSiegeEscalationSettings
@@ -598,7 +604,188 @@ public static class BuiltInCombatPresets
             Wingman = new WingmanSettings { Enabled = true, GenderMode = WingmanGenderMode.DuoMaleAndFemale, Callsign = "Fireteam-Omega" },
             Nemesis = new NemesisSystemSettings { Enabled = true }
         },
+        Safety = CombatSafetyDefaults,
         Audio = CreateTacticalAudioPreset(CombatMusicMode.ForceInGameCombatTheme)
+    });
+
+    /// <summary>
+    /// Builds the 1-button "WAR DEMO — Operation: Shock &amp; Awe" live showcase profile (<c>F-01</c>):
+    /// heavily buffed player survivability (650 HP, 78% damage reduction, fast regen/medkits, scoped sniper rifle),
+    /// talkative SPERA Wingman buddy (Valkyrie-1), randomized hostile squads + Ghost Snipers + Jetpack troopers,
+    /// storms/fog, smoke, grenades, paratroopers, supply air-drops, and voxel-safe explosions.
+    /// </summary>
+    public static CombatDirectorProfile CreateWarDemoProfile() => CombatProfileSanitizer.Sanitize(new CombatDirectorProfile
+    {
+        PresetId = WarDemoId,
+        ProfileName = "WAR DEMO — Shock & Awe",
+        Description = "Live 1-button battlefield showcase: 650 HP hero survivability, talkative Valkyrie-1 buddy, randomized squads, Ghost Snipers, Jetpack troopers, paratroopers, supply air-drops, storms/fog, and explosions.",
+        Npc = new NpcCombatSettings
+        {
+            SightRangeMeters = StatSetting.Random(115.0, 190.0),
+            EngagementRangeMeters = StatSetting.Random(85.0, 155.0),
+            FieldOfViewDegrees = StatSetting.Fixed(125.0),
+            HearingRangeMeters = StatSetting.Fixed(140.0),
+            ReactionTimeSeconds = StatSetting.Random(0.18, 0.35),
+            AccuracyMultiplier = StatSetting.Random(0.9, 1.5),
+            HealthMultiplier = StatSetting.Random(0.8, 2.3),
+            MoveSpeedMultiplier = StatSetting.Random(0.95, 1.35),
+            SquadAlertRadiusMeters = StatSetting.Fixed(95.0),
+            SquadSize = StatSetting.Random(3.0, 7.0),
+            BoatmanRatioPercent = StatSetting.Random(25.0, 45.0),
+            JetpackRatioPercent = StatSetting.Random(30.0, 55.0),
+            EnableExtraSpawns = true,
+            UseGridSizeScaling = true,
+            SmarterTactics = true,
+            CoverWaitMultiplier = StatSetting.Fixed(0.6),
+            GhostSnipers = new GhostSniperSettings
+            {
+                Enabled = true,
+                SniperSharePercent = StatSetting.Fixed(25.0),
+                SightRangeMeters = StatSetting.Fixed(280.0),
+                EngagementRangeMeters = StatSetting.Fixed(230.0),
+                AccuracyMultiplier = StatSetting.Fixed(1.65),
+                PrioritizeCover = true
+            }
+        },
+        Player = new PlayerCombatSettings
+        {
+            MaxHealth = StatSetting.Fixed(650.0),
+            DamageTakenMultiplier = StatSetting.Fixed(0.22),
+            BulletDamageVsNpcMultiplier = StatSetting.Fixed(1.65),
+            MedkitHealAmount = StatSetting.Fixed(400.0),
+            MedkitCooldownSeconds = StatSetting.Fixed(2.0),
+            MedkitDurationSeconds = StatSetting.Fixed(1.5),
+            JetpackFuelCapacity = StatSetting.Fixed(250.0),
+            JetpackFuelRestoreAmount = StatSetting.Fixed(200.0),
+            OxygenCapacityMultiplier = StatSetting.Fixed(2.5),
+            SuitEnergyCapacityMultiplier = StatSetting.Fixed(2.5),
+            HealthRegenPerSecond = StatSetting.Fixed(20.0),
+            MoveSpeedMultiplier = StatSetting.Fixed(1.18)
+        },
+        SniperRifle = new SniperRifleSettings
+        {
+            Enabled = true,
+            RangeMeters = StatSetting.Fixed(260.0),
+            AdsDeviationRadians = StatSetting.Fixed(0.003),
+            MinDeviationRadians = StatSetting.Fixed(0.005),
+            RoundsPerMinute = StatSetting.Fixed(680.0),
+            ScopeZoomMultiplier = StatSetting.Fixed(2.25),
+            ScaleAdsSensitivityWithZoom = true,
+            MatchHudHealthBarDistanceToRange = true
+        },
+        Loot = CreateLootPreset(LootPresetMode.SupplyLine),
+        SmokeAndWeather = new SmokeAndWeatherSettings
+        {
+            EnableNpcSmoke = true,
+            SmokeOnWaveArrival = true,
+            SmokeDurationSeconds = StatSetting.Fixed(25.0),
+            SmokeRadiusMeters = StatSetting.Fixed(9.0),
+            SmokeParticleScale = StatSetting.Fixed(2.8),
+            SmokeBlocksNpcSight = true,
+            WeatherMode = WeatherDirectiveMode.Random,
+            StormRollsInWithWave = true,
+            WeatherDurationMinutes = StatSetting.Fixed(6.0),
+            FogDensityMultiplier = StatSetting.Fixed(1.45),
+            WeatherReducesNpcSight = true
+        },
+        Grenades = new GrenadeSettings
+        {
+            EnableNativeKeenGrenadesWhenDetected = true,
+            EnableNpcGrenades = true,
+            GrenadeFrequencySeconds = StatSetting.Fixed(12.0),
+            GrenadeFuseSeconds = StatSetting.Fixed(2.8),
+            GrenadeDamageMultiplier = StatSetting.Fixed(1.0),
+            EnableNpcFlashbangSubstitute = true,
+            EnableSimulatedGrenadeExplosions = true,
+            ProtectPlayerGridsFromSimulatedGrenades = true,
+            DisableGrenadeVoxelDamage = true,
+            DisableVoxelCraterDamage = true,
+            DisableJetpackExplosionVoxelDamage = true,
+            GrenadeMaxVoxelHardness = 0,
+            MaxRocketVoxelHardness = 0
+        },
+        Modes = new CombatModesSettings
+        {
+            Waves = new WaveDirectorSettings
+            {
+                Enabled = true,
+                IntervalMinutes = StatSetting.Fixed(3.0),
+                Formation = WaveFormationMode.Pincer,
+                Target = WaveTargetMode.Player,
+                EscalateOverTime = true,
+                EscalationPercentPerWave = 15.0
+            },
+            Paratroopers = new ParatrooperSettings
+            {
+                Enabled = true,
+                DropTarget = ParatrooperDropTarget.Player,
+                DropPattern = ParatrooperDropPattern.Randomize,
+                DropHeightMeters = StatSetting.Fixed(35.0),
+                SquadSize = StatSetting.Random(4.0, 6.0),
+                SpawnArrivalSmokeAndFlare = true,
+                UseJetpackAirborneTroopers = true,
+                JetpackTrooperSharePercent = 65.0
+            },
+            Boss = new BossSettings
+            {
+                Enabled = false,
+                WeaponMode = RamboWeaponMode.RocketAndRifleHybrid,
+                BossHealth = StatSetting.Fixed(1600.0),
+                BossSightRangeMeters = StatSetting.Fixed(140.0),
+                BossAccuracyMultiplier = StatSetting.Fixed(1.35),
+                BossSpeedMultiplier = StatSetting.Fixed(1.2),
+                EscortGuardCount = StatSetting.Fixed(2.0),
+                EnableJetpackBoss = true,
+                JetpackEscortSharePercent = 100.0
+            },
+            SupplyDrops = new SupplyDropSettings
+            {
+                Enabled = true,
+                IntervalMinutes = StatSetting.Fixed(4.0),
+                DropMinDistanceMeters = 45.0,
+                DropMaxDistanceMeters = 75.0
+            }
+        },
+        Operations = new WorldOperationsSettings
+        {
+            GridCapture = new GridCaptureSettings { EnableOffensiveGridCapture = true },
+            BaseEscalation = new BaseSiegeEscalationSettings
+            {
+                Enabled = true,
+                EnableArtilleryBombardmentAtHighTier = true,
+                EnableJumpPackRoofFlankers = true,
+                UseNativeJetpackRoofFlankers = true
+            },
+            NightStealth = new NightStealthSettings { CoverDoctrine = CoverMovementDoctrine.TacticalCoverBound }
+        },
+        Campaign = new AlliesAndCampaignSettings
+        {
+            Wingman = new WingmanSettings
+            {
+                Enabled = true,
+                GenderMode = WingmanGenderMode.Female,
+                Callsign = "Valkyrie-1",
+                Order = WingmanOrderMode.FollowAndAssist,
+                HealthMultiplier = StatSetting.Fixed(6.5),
+                AccuracyMultiplier = StatSetting.Fixed(1.65),
+                AutoBoardPlayerVehicle = true,
+                EnableLastStandPlayerRevive = true,
+                RespawnCooldownSeconds = StatSetting.Fixed(30.0),
+                EnableTalkativeComms = true
+            }
+        },
+        Safety = new SafetyGuardSettings
+        {
+            MaxActivePluginNpcs = 32,
+            AutoDespawnDistanceMeters = 350.0,
+            MaxSpawnsPerFrame = BridgeProtocolConstants.MaxSpawnsPerFrame,
+            DespawnPluginNpcsOnSaveOrUnload = true,
+            DeadNpcCleanup = DeadNpcCleanupMode.Every30Seconds
+        },
+        Audio = CreateTacticalAudioPreset(CombatMusicMode.HybridBoth, peacefulAmbient: false) with
+        {
+            RadioCalloutCooldownSeconds = 1.5
+        }
     });
 
     public static IReadOnlyList<CombatDirectorProfile> All { get; } =
@@ -794,6 +981,20 @@ public static class BuiltInCombatPresets
             })
         };
     }
+
+    private static GrenadeSettings CreateProtectedCombatGrenades(
+        bool enableNpcGrenades = false,
+        bool enableFlashbangSub = false,
+        double frequencySeconds = 25.0) => new()
+    {
+        EnableNativeKeenGrenadesWhenDetected = true,
+        EnableNpcGrenades = enableNpcGrenades,
+        EnableNpcFlashbangSubstitute = enableFlashbangSub,
+        GrenadeFrequencySeconds = StatSetting.Fixed(frequencySeconds),
+        DisableGrenadeVoxelDamage = true,
+        GrenadeMaxVoxelHardness = 4,
+        DisableJetpackExplosionVoxelDamage = true
+    };
 
     private static TacticalAudioSettings CreateTacticalAudioPreset(
         CombatMusicMode musicMode,

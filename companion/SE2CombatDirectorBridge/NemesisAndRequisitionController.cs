@@ -188,7 +188,8 @@ internal sealed class NemesisAndRequisitionController
         }
 
         LoadRosterFromDisk();
-        var requestedId = Se2DefinitionHelper.TryReadString(parameters, "nemesisId");
+        var requestedId = Se2DefinitionHelper.TryReadString(parameters, "nemesisId")
+            ?? Se2DefinitionHelper.TryReadString(parameters, "rivalId");
 
         NemesisRecord? rival = null;
         if (!string.IsNullOrWhiteSpace(requestedId))
@@ -220,6 +221,15 @@ internal sealed class NemesisAndRequisitionController
         }
 
         return SpawnRivalEntity(serverSession, clientSession, player, rival);
+    }
+
+    public (bool Ok, string Message) ResetRosterNow(Session? serverSession)
+    {
+        ClearTrackedState(serverSession);
+        _roster = new NemesisRosterDocument();
+        SaveRosterToDisk();
+        BridgeDiagnosticsLogger.Info("Nemesis", "Reset persistent Nemesis roster and requisition points.");
+        return (true, "Reset Nemesis roster and Requisition Points.");
     }
 
     public (bool Ok, string Message) CallRequisitionSupport(

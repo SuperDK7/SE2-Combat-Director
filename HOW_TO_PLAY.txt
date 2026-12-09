@@ -1,0 +1,67 @@
+================================================================
+  SE2 COMBAT DIRECTOR v1.1.0 — HOW TO INSTALL & PLAY (60 SECONDS)
+  For Space Engineers 2 (Verified on 4.1.1 "Grenades, Grids & Jetpacks")
+================================================================
+
+1. EXTRACT THE ENTIRE ZIP FIRST (IMPORTANT!)
+   - Right-click the downloaded ZIP file and choose "Extract All..."
+     into any normal folder (for example: Documents\SE2 Combat Director).
+   - Keep SE2CombatDirector.App.exe and SE2CombatDirectorBridge.dll
+     together in the same folder. Do NOT run the .exe from inside
+     the unextracted ZIP preview!
+
+2. RUN THE CONTROL PANEL
+   - Double-click:  SE2CombatDirector.App.exe
+   - First-launch Windows SmartScreen note:
+     Because this is a free, open-source community tool without a paid
+     commercial certificate, Windows may show "Windows protected your PC".
+     Click "More info" -> "Run anyway".
+   - Optional: Click "? Guide" in the top-right bar and click
+     "Create Desktop Shortcut" to pin an icon to your Desktop.
+
+3. LAUNCH SPACE ENGINEERS 2
+   - Click the green "Launch Proto SE2" button on the left sidebar.
+     (The app automatically finds Steam libraries on C:, D:, E:, etc.
+      If SE2 is in a custom folder, it will prompt you to pick it once.)
+   - Steam Confirmation Popup (COMPLETELY NORMAL):
+     Steam may pop up "Space Engineers 2 is attempting to launch with
+     optional parameters: -plugins:...\SE2CombatDirectorBridge.dll".
+     Click OK / Allow.
+   - Load any Survival or Creative world in Space Engineers 2.
+     The status dot on the left sidebar turns green ("Connected · In World").
+
+4. TRY "WAR DEMO" FOR INSTANT SHOCK & AWE!
+   - Once you are loaded into your world, click the "WAR DEMO" button
+     at the top of the Control Panel, click Yes, and Alt+Tab straight
+     back into Space Engineers 2!
+   - Your talkative SPERA Buddy Companion (Valkyrie-1) deploys beside you
+     immediately, your health is boosted to 650 HP with 78% armor + fast
+     regen (and terrain craters are turned OFF to protect your base), and
+     a 15-second countdown kicks off a 5-stage live battle with storms,
+     fog, Ghost Snipers, Jetpack troopers, paratroopers, supply air-drops,
+     smoke, grenades, explosions, and a heavy Boatman boss!
+
+5. CUSTOMIZE LIVE WHILE PLAYING
+   - Pick any of the 12 built-in presets or tweak sliders across all 8 tabs,
+     then click "Apply Live" (use the countdown timer next to Apply Live
+     to give yourself time to Alt+Tab back into the game).
+
+6. STANDALONE MODE (WITHOUT RUNNING THE CONTROL PANEL)
+   - Once you click "Apply Live", your settings are saved automatically to:
+     %LocalAppData%\SE2 Combat Director\active-profile.json
+   - If you ever want to launch straight from Steam without opening the app,
+     paste this into Steam -> Space Engineers 2 -> Properties -> Launch Options:
+       -plugins:"C:\Full\Path\To\SE2CombatDirectorBridge.dll"
+
+7. HOW TO RETURN TO 100% VANILLA SE2 (OR UNINSTALL)
+   - World-Save Safe: Zero GameData files are ever modified on disk, and
+     your world saves remain 100% vanilla-compatible.
+   - In-game reset: Click "Reset Standard" at the top of the Control Panel.
+   - Turn off completely: Close Space Engineers 2 and launch it normally
+     from Steam (without -plugins:).
+   - Uninstall: Simply delete this folder (and optionally delete
+     %LocalAppData%\SE2 Combat Director).
+
+================================================================
+  Project & Updates: https://github.com/SuperDK7/SE2-Combat-Director
+================================================================

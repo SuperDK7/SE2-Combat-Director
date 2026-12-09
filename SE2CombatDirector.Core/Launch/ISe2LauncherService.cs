@@ -14,6 +14,19 @@ public sealed record Se2LaunchRequest(
     string BuildConfiguration = "Release");
 
 /// <summary>
+/// Categorized reason a launch attempt did not start Space Engineers 2, enabling targeted gamer-friendly recovery (<c>R-01</c>, <c>R-06</c>).
+/// </summary>
+public enum Se2LaunchFailureKind
+{
+    None = 0,
+    InvalidToken = 1,
+    Se2NotFound = 2,
+    PluginMissingUnextractedZip = 3,
+    PluginMissing = 4,
+    ProcessFailed = 5
+}
+
+/// <summary>
 /// Outcome of attempting to launch Space Engineers 2 with the companion plugin.
 /// </summary>
 public sealed record Se2LaunchResult(
@@ -23,7 +36,8 @@ public sealed record Se2LaunchResult(
     string? ExecutablePath,
     string? PluginDllPath,
     string StatusMessage,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    Se2LaunchFailureKind FailureKind = Se2LaunchFailureKind.None);
 
 /// <summary>
 /// Abstraction over <see cref="Process.Start(ProcessStartInfo)"/> for testable process launching.

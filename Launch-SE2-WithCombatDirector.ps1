@@ -102,6 +102,7 @@ try {
         Join-Path $rootDir "companion\SE2CombatDirectorBridge\bin\$Configuration\net9.0\SE2CombatDirectorBridge.dll"
     }
 
+    $explicitTokenProvided = ![string]::IsNullOrWhiteSpace($Token)
     $effectiveToken = $Token.Trim()
     if ($Mode -eq "Both" -and [string]::IsNullOrWhiteSpace($effectiveToken)) {
         $effectiveToken = New-RandomHexToken
@@ -146,6 +147,12 @@ try {
     if ($Mode -eq "App" -or $Mode -eq "Both") {
         if (!(Test-Path $appExePath)) {
             throw "SE2CombatDirector.App.exe not found at '$appExePath'. Build SE2CombatDirector.slnx first."
+        }
+
+        # A-07: Do not inject an auto-generated -Mode Both session token as a permanent SE2_COMBAT_DIRECTOR_TOKEN
+        # env var into the WPF app; launch-session.json passes it cleanly while preserving 401 bridge.token rotation.
+        if ($Mode -eq "Both" -and !$explicitTokenProvided) {
+            if ($null -eq $prevToken) { Remove-Item Env:SE2_COMBAT_DIRECTOR_TOKEN -ErrorAction SilentlyContinue } else { $env:SE2_COMBAT_DIRECTOR_TOKEN = $prevToken }
         }
 
         Write-Host "Launching SE2 Combat Director Control Panel..." -ForegroundColor Green

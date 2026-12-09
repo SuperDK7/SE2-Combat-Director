@@ -19,6 +19,7 @@ public static class CoreServiceCollectionExtensions
         services.TryAddSingleton<IProfileStore>(static sp =>
             new ProfileStore(sp.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<INemesisRosterStore>(static _ => new NemesisRosterStore());
+        services.TryAddSingleton<IAppUserSettingsStore>(static _ => new FileAppUserSettingsStore());
         services.TryAddSingleton<IBridgeSessionTokenReader>(static _ => new FileBridgeSessionTokenReader());
         services.TryAddSingleton<ILaunchSessionTokenStore>(static sp =>
             new FileLaunchSessionTokenStore(sp.GetRequiredService<TimeProvider>()));

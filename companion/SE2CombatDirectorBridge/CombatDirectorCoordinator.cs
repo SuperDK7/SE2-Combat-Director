@@ -3,6 +3,7 @@ namespace SE2CombatDirectorBridge;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using Keen.Game2.Client.WorldObjects.Weather;
@@ -44,6 +45,7 @@ internal sealed class CombatDirectorCoordinator
 {
     private static readonly TimeSpan RuntimeTickInterval = TimeSpan.FromMilliseconds(500);
     private static readonly UTF8Encoding Utf8NoBom = new(false);
+    private static readonly string PluginVersionString = ResolvePluginVersion();
 
     private readonly VanillaDefinitionSnapshotStore _snapshots;
     private readonly VirtualEffectiveHpController _virtualHp;
@@ -65,10 +67,11 @@ internal sealed class CombatDirectorCoordinator
     private readonly NemesisAndRequisitionController _nemesisController;
     private readonly WingmanCompanionController _wingmanController;
     private readonly CombatAudioAndVoiceController _audioController;
+    private readonly WarDemoDirector _warDemoDirector;
     private readonly Func<Action, TimeSpan, bool> _tryEnqueueDelayed;
     private readonly Random _rng = new();
 
-    private CombatDirectorProfile _activeProfile = BuiltInCombatPresets.VanillaStandard;
+    private volatile CombatDirectorProfile _activeProfile = BuiltInCombatPresets.VanillaStandard;
     private bool _hasPendingApply;
     private bool _runtimeTickScheduled;
     private Session? _lastServerSession;
@@ -98,6 +101,15 @@ internal sealed class CombatDirectorCoordinator
         _nemesisController = new NemesisAndRequisitionController(_virtualHp, _npcPatcher, _smokeAndWeatherDirector, tryEnqueueDelayed);
         _wingmanController = new WingmanCompanionController(_virtualHp, _npcPatcher, _smokeAndWeatherDirector, tryEnqueueDelayed);
         _audioController = new CombatAudioAndVoiceController(_snapshots);
+        _warDemoDirector = new WarDemoDirector(
+            _npcPatcher,
+            _smokeAndWeatherDirector,
+            _grenadeSupport,
+            _waveDirector,
+            _paratrooperController,
+            _supplyDropController,
+            _bossController,
+            _wingmanController);
 
         _gridCaptureController.GridCapturedByPlayer += (name, _) =>
         {
@@ -111,6 +123,8 @@ internal sealed class CombatDirectorCoordinator
         _nightStealthController.AmbushCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
         _nemesisController.NemesisCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
         _wingmanController.WingmanTacticalCueRaised += (cue, persona, pan) => _audioController.PublishCue(cue, preferredPersona: persona, stereoPan: pan, isPilotingGrid: _lastPlayerPilotingGrid);
+        _wingmanController.WingmanSpatialBarkRequested += wt => _audioController.PlaySpatialWingmanCombatBark(wt, _rng);
+        _warDemoDirector.DemoCueRaised += (cue, persona) => _audioController.PublishCue(cue, preferredPersona: persona, isPilotingGrid: _lastPlayerPilotingGrid);
         _grenadeSupport.GrenadeCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
         _grenadeSupport.SpatialGrenadeBarkRequested += (wt, isFlash) => _audioController.PlaySpatialGrenadeOrFlashBark(wt, isFlash, _rng);
         _bossController.BossCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
@@ -149,13 +163,13 @@ internal sealed class CombatDirectorCoordinator
 
     public BridgeHealthResponse BuildHealthResponse(int port, string? appDataPath, bool gameReady)
     {
-        var dm = gameReady ? Singleton<DefinitionManager>.Instance : null;
+        // B-06: Never call Singleton<DefinitionManager>.Instance off VRageCore.UpdateQueue; read the game-thread cached flag.
         return new BridgeHealthResponse
         {
             Status = "ok",
             Plugin = "SE2CombatDirectorBridge",
             Phase = "Phase3Directors",
-            Version = "0.3.0-phase3",
+            Version = PluginVersionString,
             GameReady = gameReady,
             Port = port,
             AppDataPath = appDataPath,
@@ -165,7 +179,7 @@ internal sealed class CombatDirectorCoordinator
                 ProfileSync = true,
                 Telemetry = true,
                 Actions = true,
-                NativeKeenGrenadesDetected = _grenadeSupport.RefreshDetection(dm),
+                NativeKeenGrenadesDetected = _grenadeSupport.NativeKeenGrenadesDetected,
                 NpcFragSubstituteSupported = BridgeProtocolConstants.IsNpcFragSubstituteSupported
             }
         };
@@ -520,6 +534,67 @@ internal sealed class CombatDirectorCoordinator
             return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
         }
 
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ResetNemesisRoster, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _nemesisController.ResetRosterNow(server);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.StartWarDemo, StringComparison.OrdinalIgnoreCase))
+        {
+            if (server is null || server.IsUnloading || !player.PlayerPosition.HasValue)
+            {
+                const string msg = "Load into a Space Engineers 2 world first before starting WAR DEMO.";
+                return new BridgeActionResponse { Ok = false, Action = actionName, Message = msg, Error = msg };
+            }
+
+            CombatDirectorProfile? requestedDemoProfile = null;
+            var countdown = 15;
+            if (parameters is { ValueKind: JsonValueKind.Object } root)
+            {
+                if (root.TryGetProperty("profile", out var profProp) && profProp.ValueKind == JsonValueKind.Object)
+                {
+                    try
+                    {
+                        requestedDemoProfile = JsonSerializer.Deserialize<CombatDirectorProfile>(profProp.GetRawText(), CombatJsonOptions.Default);
+                    }
+                    catch
+                    {
+                        requestedDemoProfile = null;
+                    }
+                }
+
+                if (root.TryGetProperty("countdownSeconds", out var cdProp) && cdProp.TryGetInt32(out var parsedCd))
+                {
+                    countdown = parsedCd;
+                }
+            }
+
+            var demoProfile = CombatProfileSanitizer.Sanitize(requestedDemoProfile ?? BuiltInCombatPresets.CreateWarDemoProfile());
+            _warDemoDirector.Reset();
+            _npcPatcher.DespawnPluginNpcs(server);
+            _gridCaptureController.Reset(server);
+            _worldOperationsDirector.Reset(server);
+            _baseEscalationDirector.Reset(server);
+            _smokeAndWeatherDirector.ClearWeather(server);
+            _smokeAndWeatherDirector.RemoveAllSmokeAndEffects(server);
+
+            var applied = ApplyProfileOnGameThread(demoProfile, persistToDisk: false);
+            if (!applied.Ok)
+            {
+                return new BridgeActionResponse { Ok = false, Action = actionName, Message = applied.Error, Error = applied.Error };
+            }
+
+            var (ok, message) = _warDemoDirector.Start(server, client, player, _activeProfile, countdown, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.StopWarDemo, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _warDemoDirector.Stop();
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
         if (string.Equals(actionName, BridgeProtocolConstants.Actions.CallRequisitionSupport, StringComparison.OrdinalIgnoreCase))
         {
             var (ok, message) = _nemesisController.CallRequisitionSupport(server, client, player, _activeProfile, _wingmanController, parameters, _rng);
@@ -697,6 +772,11 @@ internal sealed class CombatDirectorCoordinator
             EvacuationCountdownSeconds = _worldOperationsDirector.EvacuationCountdownSeconds.HasValue
                 ? Math.Round(_worldOperationsDirector.EvacuationCountdownSeconds.Value, 1)
                 : null,
+            IsWarDemoActive = _warDemoDirector.IsActive,
+            WarDemoCountdownSeconds = _warDemoDirector.CountdownSecondsRemaining,
+            WarDemoStage = _warDemoDirector.CurrentStage,
+            WarDemoTotalStages = WarDemoDirector.TotalStages,
+            WarDemoStatusText = _warDemoDirector.StatusText,
             InCombatMusicState = _audioController.InCombatMusicState,
             LatestTacticalEventCue = _audioController.LatestTacticalEventCue,
             RecentTacticalCues = _audioController.RecentTacticalCues,
@@ -757,6 +837,7 @@ internal sealed class CombatDirectorCoordinator
             _nightStealthController.Reset(serverSession, clientSession);
             _nemesisController.Reset(serverSession);
             _wingmanController.Reset(serverSession);
+            _warDemoDirector.Reset();
             _audioController.Reset(clientSession);
         }
 
@@ -807,6 +888,7 @@ internal sealed class CombatDirectorCoordinator
                 _nightStealthController.Reset(_lastServerSession, clientSession);
                 _nemesisController.Reset(_lastServerSession);
                 _wingmanController.Reset(_lastServerSession);
+                _warDemoDirector.Reset();
                 _audioController.Reset(clientSession);
                 _lastServerSession = null;
                 _hasPendingApply = true;
@@ -844,9 +926,10 @@ internal sealed class CombatDirectorCoordinator
                 _worldOperationsDirector.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _nightStealthController.IsNighttime, _baseEscalationDirector.ActiveBroadcastingAntennasCount, _rng);
                 _nemesisController.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
                 _wingmanController.ProcessRuntimeTick(serverSession, clientSession, player, _rng);
+                _warDemoDirector.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
                 _npcPatcher.ProcessDeadNpcCleanup(serverSession, player);
 
-                var isHighIntensity = _npcPatcher.HostilesAliveCount > 0 || _worldOperationsDirector.IsHighIntensityOperationActive;
+                var isHighIntensity = _npcPatcher.HostilesAliveCount > 0 || _worldOperationsDirector.IsHighIntensityOperationActive || _warDemoDirector.IsActive;
                 var isBossOrNemesis = _bossController.IsBossAlive || _nemesisController.IsNemesisAlive;
                 var isEvac = _worldOperationsDirector.EvacuationCountdownSeconds.HasValue;
                 var isNightStealth = _activeProfile.Operations.NightStealth.EnableNightDarknessAmbush ||
@@ -925,5 +1008,18 @@ internal sealed class CombatDirectorCoordinator
         var json = JsonSerializer.Serialize(profile, CombatJsonOptions.Default);
         File.WriteAllText(tempPath, json, Utf8NoBom);
         File.Move(tempPath, path, overwrite: true);
+    }
+
+    private static string ResolvePluginVersion()
+    {
+        var asm = typeof(CombatDirectorCoordinator).Assembly;
+        var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plusIdx = info.IndexOf('+');
+            return plusIdx > 0 ? info[..plusIdx] : info;
+        }
+
+        return asm.GetName().Version?.ToString(3) ?? "1.1.0";
     }
 }

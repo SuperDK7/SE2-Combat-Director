@@ -36,7 +36,18 @@ public sealed class NemesisRosterStore : INemesisRosterStore
 
         try
         {
+            var info = new FileInfo(RosterFilePath);
+            if (!info.Exists || info.Length <= 0 || info.Length > BridgeProtocolConstants.MaxProfileFileBytes)
+            {
+                return new NemesisRosterDocument();
+            }
+
             var json = await File.ReadAllTextAsync(RosterFilePath, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return new NemesisRosterDocument();
+            }
+
             var doc = CombatJsonOptions.DeserializeNemesisRoster(json);
             return doc ?? new NemesisRosterDocument();
         }
@@ -44,7 +55,7 @@ public sealed class NemesisRosterStore : INemesisRosterStore
         {
             throw;
         }
-        catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException)
+        catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException or UnauthorizedAccessException)
         {
             return new NemesisRosterDocument();
         }

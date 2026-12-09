@@ -52,7 +52,9 @@ public sealed class Se2411CompatibilityTests
         Assert.True(p.Grenades.EnableNativeKeenGrenadesWhenDetected);
         Assert.False(p.Grenades.EnableNpcNativeFlashbangs);
         Assert.False(p.Grenades.StripVanillaNpcGrenadesWhenDisabled);
-        Assert.True(p.Grenades.DisableJetpackExplosionVoxelDamage);
+        Assert.False(p.Grenades.DisableJetpackExplosionVoxelDamage);
+        Assert.False(p.Grenades.DisableGrenadeVoxelDamage);
+        Assert.Equal(6, p.Grenades.GrenadeMaxVoxelHardness);
 
         Assert.False(p.Modes.Paratroopers.UseJetpackAirborneTroopers);
         Assert.False(p.Modes.Boss.EnableJetpackBoss);

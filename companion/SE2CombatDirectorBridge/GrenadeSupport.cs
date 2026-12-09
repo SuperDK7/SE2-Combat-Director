@@ -57,7 +57,7 @@ internal sealed class GrenadeSupport
     private DateTime _nextNativeThrowTypeRollUtc = DateTime.MinValue;
     private bool _nativeThrowerCurrentlyFlashbang;
     private bool _explosionFusePending;
-    private bool _nativeGrenadesDetected;
+    private volatile bool _nativeGrenadesDetected;
     private int _activeGrenadeOverrideCount;
     private int _grenadeGeneration;
 

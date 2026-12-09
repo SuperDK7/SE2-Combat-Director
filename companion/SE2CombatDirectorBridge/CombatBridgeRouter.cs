@@ -19,6 +19,17 @@ internal sealed class CombatBridgeRouter
 {
     private static readonly JsonSerializerOptions JsonOptions = CombatJsonOptions.Compact;
 
+    private static bool IsSpikeEndpointEnabled()
+    {
+#if DEBUG
+        return true;
+#else
+        var flag = Environment.GetEnvironmentVariable("SE2_COMBAT_DIRECTOR_ENABLE_SPIKE");
+        return string.Equals(flag, "1", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase);
+#endif
+    }
+
     private readonly Func<BridgeHealthResponse> _getHealth;
     private readonly Func<CancellationToken, Task<BridgeProfileStateResponse>> _getProfileAsync;
     private readonly Func<CombatDirectorProfile, bool, CancellationToken, Task<BridgeOperationResponse>> _applyProfileAsync;
@@ -79,7 +90,7 @@ internal sealed class CombatBridgeRouter
 
         if (isGet &&
             (path.Equals(BridgeProtocolConstants.Routes.Telemetry, StringComparison.OrdinalIgnoreCase) ||
-             path.Equals(BridgeProtocolConstants.Routes.SpikeStatus, StringComparison.OrdinalIgnoreCase)))
+             (IsSpikeEndpointEnabled() && path.Equals(BridgeProtocolConstants.Routes.SpikeStatus, StringComparison.OrdinalIgnoreCase))))
         {
             return Ok(await _getTelemetryAsync(ct).ConfigureAwait(false));
         }
@@ -95,7 +106,7 @@ internal sealed class CombatBridgeRouter
         }
 
         if (isPost &&
-            (path.Equals(BridgeProtocolConstants.Routes.SpikeRun, StringComparison.OrdinalIgnoreCase) ||
+            ((IsSpikeEndpointEnabled() && path.Equals(BridgeProtocolConstants.Routes.SpikeRun, StringComparison.OrdinalIgnoreCase)) ||
              path.StartsWith(BridgeProtocolConstants.Routes.ActionsPrefix, StringComparison.OrdinalIgnoreCase)))
         {
             return await HandleActionAsync(path, request.Body, ct).ConfigureAwait(false);

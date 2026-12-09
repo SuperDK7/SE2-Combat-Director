@@ -14,6 +14,13 @@ namespace SE2CombatDirector.Core.Storage;
 /// </summary>
 public sealed class ProfileStore : IProfileStore
 {
+    private const int MaxSlugLength = 64;
+    private static readonly HashSet<string> WindowsReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private readonly TimeProvider _timeProvider;
 
@@ -41,7 +48,7 @@ public sealed class ProfileStore : IProfileStore
             return BuiltInCombatPresets.VanillaStandard;
         }
 
-        var json = await File.ReadAllTextAsync(ActiveProfilePath, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+        var json = await ReadBoundedJsonFileAsync(ActiveProfilePath, cancellationToken).ConfigureAwait(false);
         return ParseAndSanitizeProfile(json, ActiveProfilePath);
     }
 
@@ -67,7 +74,7 @@ public sealed class ProfileStore : IProfileStore
         {
             throw;
         }
-        catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException)
+        catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException or UnauthorizedAccessException)
         {
             return new ProfileLoadOutcome(
                 Profile: BuiltInCombatPresets.VanillaStandard,
@@ -108,14 +115,14 @@ public sealed class ProfileStore : IProfileStore
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var json = await File.ReadAllTextAsync(file, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+                var json = await ReadBoundedJsonFileAsync(file, cancellationToken).ConfigureAwait(false);
                 presets.Add(ParseAndSanitizeProfile(json, file));
             }
             catch (OperationCanceledException)
             {
                 throw;
             }
-            catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException)
+            catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException or UnauthorizedAccessException)
             {
                 // Skip unreadable user preset files instead of breaking preset listing.
             }
@@ -157,7 +164,7 @@ public sealed class ProfileStore : IProfileStore
             return null;
         }
 
-        var json = await File.ReadAllTextAsync(path, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+        var json = await ReadBoundedJsonFileAsync(path, cancellationToken).ConfigureAwait(false);
         return ParseAndSanitizeProfile(json, path);
     }
 
@@ -206,12 +213,50 @@ public sealed class ProfileStore : IProfileStore
         }
 
         var result = sb.ToString().Trim('-');
+        if (result.Length > MaxSlugLength)
+        {
+            result = result[..MaxSlugLength].TrimEnd('-');
+        }
+
         if (string.IsNullOrWhiteSpace(result))
         {
             throw new ArgumentException("Preset identifier produced an empty filename slug.", nameof(rawSlug));
         }
 
+        if (WindowsReservedDeviceNames.Contains(result))
+        {
+            throw new ArgumentException($"Preset identifier '{result}' is a reserved Windows device name.", nameof(rawSlug));
+        }
+
         return result;
+    }
+
+    private static async Task<string> ReadBoundedJsonFileAsync(string path, CancellationToken cancellationToken)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            throw new FileNotFoundException($"Profile file not found at '{path}'.", path);
+        }
+
+        if (info.Length <= 0)
+        {
+            throw new InvalidDataException($"Profile JSON file at '{path}' is empty.");
+        }
+
+        if (info.Length > BridgeProtocolConstants.MaxProfileFileBytes)
+        {
+            throw new InvalidDataException(
+                $"Profile JSON file at '{path}' exceeds maximum allowed size ({BridgeProtocolConstants.MaxProfileFileBytes} bytes).");
+        }
+
+        var json = await File.ReadAllTextAsync(path, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            throw new InvalidDataException($"Profile JSON file at '{path}' contains only whitespace.");
+        }
+
+        return json;
     }
 
     private string ResolveSafePresetPath(string sanitizedSlug)

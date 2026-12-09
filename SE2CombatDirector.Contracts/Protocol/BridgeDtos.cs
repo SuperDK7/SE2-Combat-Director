@@ -114,6 +114,26 @@ public sealed record BridgeOperationResponse
 public sealed record BridgeActionRequest(string ActionName, JsonElement? Parameters = null);
 
 /// <summary>
+/// Typed payload for <see cref="BridgeProtocolConstants.Actions.ReloadSurvivingBoss"/> (<c>B-04</c>).
+/// </summary>
+public sealed record ReloadNemesisActionRequest(string? NemesisId = null);
+
+/// <summary>
+/// Typed payload for <see cref="BridgeProtocolConstants.Actions.CallRequisitionSupport"/> (<c>B-04</c>).
+/// </summary>
+public sealed record CallRequisitionActionRequest(string SupportKind);
+
+/// <summary>
+/// Typed payload for <see cref="BridgeProtocolConstants.Actions.IssueWingmanOrder"/> (<c>B-04</c>).
+/// </summary>
+public sealed record IssueWingmanOrderActionRequest(string Order);
+
+/// <summary>
+/// Typed payload for <see cref="BridgeProtocolConstants.Actions.StartWarDemo"/> (<c>F-01</c>).
+/// </summary>
+public sealed record StartWarDemoActionRequest(CombatDirectorProfile? Profile = null, int CountdownSeconds = 15);
+
+/// <summary>
 /// Response returned by <c>/api/v1/actions/*</c> or <c>/api/v1/spike/run</c>.
 /// </summary>
 public sealed record BridgeActionResponse
@@ -203,6 +223,16 @@ public sealed record CombatTelemetrySnapshot
     public int RequisitionPoints { get; init; }
 
     public double? EvacuationCountdownSeconds { get; init; }
+
+    public bool IsWarDemoActive { get; init; }
+
+    public int? WarDemoCountdownSeconds { get; init; }
+
+    public int WarDemoStage { get; init; }
+
+    public int WarDemoTotalStages { get; init; }
+
+    public string? WarDemoStatusText { get; init; }
 
     public string InCombatMusicState { get; init; } = "Ambient";
 

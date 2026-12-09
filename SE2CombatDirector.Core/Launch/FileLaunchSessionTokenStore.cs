@@ -1,6 +1,3 @@
-using System.Runtime.Versioning;
-using System.Security.AccessControl;
-using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using SE2CombatDirector.Contracts;
@@ -64,37 +61,7 @@ public sealed class FileLaunchSessionTokenStore : ILaunchSessionTokenStore
         };
 
         var json = JsonSerializer.Serialize(payload, CombatJsonOptions.Default);
-        var tempPath = $"{SessionFilePath}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                WriteProtectedWindowsFile(tempPath, json);
-            }
-            else
-            {
-                File.WriteAllText(tempPath, json, Utf8NoBom);
-            }
-
-            File.Move(tempPath, SessionFilePath, overwrite: true);
-            if (OperatingSystem.IsWindows())
-            {
-                TryApplyUserOnlyAcl(SessionFilePath);
-            }
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
-            {
-                try
-                {
-                    File.Delete(tempPath);
-                }
-                catch
-                {
-                }
-            }
-        }
+        WindowsUserOnlyFileAcl.WriteAtomicallyWithUserOnlyAcl(SessionFilePath, json);
     }
 
     public BridgeLaunchHandoff? TryReadSession(int port)
@@ -142,45 +109,5 @@ public sealed class FileLaunchSessionTokenStore : ILaunchSessionTokenStore
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
         }
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static void WriteProtectedWindowsFile(string path, string content)
-    {
-        var security = CreateUserOnlySecurity();
-        using var stream = new FileInfo(path).Create(
-            FileMode.CreateNew,
-            FileSystemRights.Write | FileSystemRights.ReadPermissions | FileSystemRights.ChangePermissions,
-            FileShare.None,
-            bufferSize: 4096,
-            FileOptions.None,
-            security);
-        var bytes = Utf8NoBom.GetBytes(content);
-        stream.Write(bytes, 0, bytes.Length);
-        stream.Flush(flushToDisk: true);
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static void TryApplyUserOnlyAcl(string path)
-    {
-        try
-        {
-            new FileInfo(path).SetAccessControl(CreateUserOnlySecurity());
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static FileSecurity CreateUserOnlySecurity()
-    {
-        var user = WindowsIdentity.GetCurrent().User
-                   ?? throw new InvalidOperationException("Unable to resolve current Windows user SID for token ACL.");
-
-        var security = new FileSecurity();
-        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-        security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
-        return security;
     }
 }

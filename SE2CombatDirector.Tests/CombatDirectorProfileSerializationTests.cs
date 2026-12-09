@@ -62,8 +62,8 @@ public sealed class CombatDirectorProfileSerializationTests
         Assert.False(sanitized.Grenades.EnableNpcFragSubstitute);
         Assert.Equal(5, sanitized.Grenades.MaxGrenadesPerNpc);
         Assert.Equal(1.5, sanitized.Grenades.SimulatedGrenadeExplosionRadiusMeters);
-        Assert.True(sanitized.Grenades.DisableGrenadeVoxelDamage);
-        Assert.Equal(4, sanitized.Grenades.GrenadeMaxVoxelHardness);
+        Assert.False(sanitized.Grenades.DisableGrenadeVoxelDamage);
+        Assert.Equal(6, sanitized.Grenades.GrenadeMaxVoxelHardness);
         Assert.Equal(1.0, sanitized.Grenades.ExplosionRadiusScale);
         Assert.False(sanitized.Grenades.DisableVoxelCraterDamage);
         Assert.Equal(10, sanitized.Grenades.MaxRocketVoxelHardness);

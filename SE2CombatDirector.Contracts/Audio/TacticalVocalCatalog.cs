@@ -76,6 +76,15 @@ public static class TacticalVocalCatalog
         // 4.1.1.84 Jetpack & Malfunction tactical cues
         public const string JetpackHostileInbound = "JetpackHostileInbound";
         public const string BackpackMalfunction = "BackpackMalfunction";
+
+        // F-01 War Demo & Talkative Buddy Comms cues
+        public const string WingmanWarDemoReady = "WingmanWarDemoReady";
+        public const string WingmanSniperCallout = "WingmanSniperCallout";
+        public const string WingmanParatrooperCallout = "WingmanParatrooperCallout";
+        public const string WingmanStormCallout = "WingmanStormCallout";
+        public const string WingmanSupplyCallout = "WingmanSupplyCallout";
+        public const string WingmanBossCallout = "WingmanBossCallout";
+        public const string WingmanGrenadeCallout = "WingmanGrenadeCallout";
     }
 
     private sealed record CuePoolDefinition(
@@ -587,6 +596,77 @@ public static class TacticalVocalCatalog
                     "Direct hit on their thruster pack! Hostile jetpack is going haywire!",
                     "Pack ruptured — hostile thruster array is cooking off!",
                     "Got their backpack! Watch out for the jetpack detonation!"
+                ]),
+
+            // === F-01 War Demo & Talkative SWAT Buddy Comms ===
+            [CueKeys.WingmanWarDemoReady] = new(
+                TacticalVoicePersona.ValkyrieFemaleSwat,
+                TacticalCuePriority.HighAlert,
+                UseRadioSquelch: true,
+                [
+                    "Valkyrie-1 on station! Shock and awe hits in fifteen seconds — check your rifle and stick with me, Lead!",
+                    "Squad link hot! Full battlefield inbound in fifteen seconds — I've got your six, Commander!",
+                    "Locked, loaded, and right beside you! Brace for shock and awe — fifteen seconds to contact!"
+                ]),
+
+            [CueKeys.WingmanSniperCallout] = new(
+                TacticalVoicePersona.ValkyrieFemaleSwat,
+                TacticalCuePriority.HighAlert,
+                UseRadioSquelch: true,
+                [
+                    "Sniper glint on the ridge! Keep moving, Lead — I'm laying down suppressing fire!",
+                    "Watch the high ground — Ghost Snipers tracking our perimeter!",
+                    "Long-range shooter spotted! Stay behind hard cover and scope them out!"
+                ]),
+
+            [CueKeys.WingmanParatrooperCallout] = new(
+                TacticalVoicePersona.ValkyrieFemaleSwat,
+                TacticalCuePriority.HighAlert,
+                UseRadioSquelch: true,
+                [
+                    "Eyes up, Lead! Paratroopers and jetpack troopers dropping hot right over us!",
+                    "Look to the sky — airborne assault squad descending through the smoke!",
+                    "Hostile paratroopers in the air! Light them up before they touch dirt!"
+                ]),
+
+            [CueKeys.WingmanStormCallout] = new(
+                TacticalVoicePersona.ValkyrieFemaleSwat,
+                TacticalCuePriority.Operations,
+                UseRadioSquelch: true,
+                [
+                    "Storm front rolling in fast — visibility's dropping, stay tight on my wing!",
+                    "Heavy weather and battlefield fog moving in! Keep your eyes on the muzzle flashes!",
+                    "Weather just turned ugly — perfect cover for an ambush, stay sharp!"
+                ]),
+
+            [CueKeys.WingmanSupplyCallout] = new(
+                TacticalVoicePersona.ValkyrieFemaleSwat,
+                TacticalCuePriority.Operations,
+                UseRadioSquelch: true,
+                [
+                    "Supply air-drop just touched down nearby! Fresh ammo and medkits if we push the beacon!",
+                    "See that smoke flare? Allied supply crate is on the deck — hostiles moving to contest it!",
+                    "Air-drop crate down! Covering your advance if you want to grab the supplies!"
+                ]),
+
+            [CueKeys.WingmanBossCallout] = new(
+                TacticalVoicePersona.ValkyrieFemaleSwat,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: true,
+                [
+                    "Heavy armored Boatman commander breaching the smoke! Focus fire, Lead!",
+                    "Big boy incoming — heavy vanguard boss with escorts! Keep moving and unload!",
+                    "Priority target on field! Heavy Boatman pushing our line — watch for rockets!"
+                ]),
+
+            [CueKeys.WingmanGrenadeCallout] = new(
+                TacticalVoicePersona.ValkyrieFemaleSwat,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: true,
+                [
+                    "Grenade out! Clear the blast zone, Lead!",
+                    "Incoming explosives — watch your footing, stay fluid!",
+                    "Frag and flashbangs popping nearby — push through the smoke!"
                 ])
         };
 

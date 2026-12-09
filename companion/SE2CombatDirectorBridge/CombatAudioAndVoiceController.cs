@@ -311,6 +311,12 @@ internal sealed class CombatAudioAndVoiceController
         PlayInGameSpatialEvent(JetpackSfxEvents[idx], worldTransform, 0.80f);
     }
 
+    public void PlaySpatialWingmanCombatBark(WorldTransform worldTransform, Random rng)
+    {
+        if (!_settings.EnableEnhancedNpcVoiceBarks && !_settings.EnableSwatWingmanComms) return;
+        PlayInGameSpatialEvent(EnemyFemaleCombatBarkEvents[rng.Next(EnemyFemaleCombatBarkEvents.Length)], worldTransform, 0.90f);
+    }
+
     public void Reset(Session? clientSession)
     {
         EndPreAmbushWindSilence(clientSession);

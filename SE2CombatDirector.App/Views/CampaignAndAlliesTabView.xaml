@@ -53,6 +53,9 @@
                               Margin="0,6,0,3" />
                     <CheckBox Content="Last-Stand Emergency Revive (+65 HP + smoke screen on critical HP)"
                               IsChecked="{Binding EnableLastStandPlayerRevive, Mode=TwoWay}"
+                              Margin="0,0,0,3" />
+                    <CheckBox Content="Talkative Buddy Comms (frequent SWAT callouts &amp; 3D combat chatter)"
+                              IsChecked="{Binding EnableTalkativeComms, Mode=TwoWay}"
                               Margin="0,0,0,4" />
                 </StackPanel>
 

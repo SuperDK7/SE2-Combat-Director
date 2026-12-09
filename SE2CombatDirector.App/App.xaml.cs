@@ -1,4 +1,5 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,9 +17,13 @@ namespace SE2CombatDirector.App;
 /// </summary>
 public partial class App : Application
 {
+    private const string SingleInstanceMutexName = @"Local\SE2CombatDirector_SingleInstance_v1";
+
     private readonly DispatcherExceptionThrottler _exceptionThrottler = new();
     private ServiceProvider? _serviceProvider;
+    private Mutex? _singleInstanceMutex;
     private bool _isSmokeRun;
+    private bool _isScreenshotRun;
     private string? _smokeTempDir;
 
     public static IServiceCollection ConfigureServices(IServiceCollection services)
@@ -26,6 +31,7 @@ public partial class App : Application
         ArgumentNullException.ThrowIfNull(services);
 
         services.AddCombatDirectorCore();
+        services.TryAddSingleton<IAppLogger>(static _ => new FileAppLogger());
         services.TryAddSingleton<IUiDispatcher, WpfUiDispatcher>();
         services.TryAddSingleton<IErrorDialogService, WpfErrorDialogService>();
         services.TryAddSingleton<IShellService, WpfShellService>();
@@ -68,19 +74,37 @@ public partial class App : Application
         base.OnStartup(e);
 
         DispatcherUnhandledException += OnDispatcherUnhandledException;
+        AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
+        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
 
         try
         {
+            _isSmokeRun = e.Args.Length >= 1 && string.Equals(e.Args[0], "--smoke-test", StringComparison.OrdinalIgnoreCase);
+            _isScreenshotRun = e.Args.Length >= 1 && string.Equals(e.Args[0], "--capture-screenshots", StringComparison.OrdinalIgnoreCase);
+
+            // R-02: Enforce user-scoped single-instance Mutex on interactive launch (bypassed in automated runs).
+            if (!_isSmokeRun && !_isScreenshotRun)
+            {
+                _singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var createdNew);
+                if (!createdNew)
+                {
+                    TryActivateExistingMainWindow();
+                    Shutdown(0);
+                    return;
+                }
+            }
+
             var services = new ServiceCollection();
             ConfigureServices(services);
 
-            _isSmokeRun = e.Args.Length >= 1 && string.Equals(e.Args[0], "--smoke-test", StringComparison.OrdinalIgnoreCase);
-            if (_isSmokeRun)
+            if (_isSmokeRun || _isScreenshotRun)
             {
                 _smokeTempDir = Path.Combine(Path.GetTempPath(), "SE2CombatDirectorSmoke_" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(_smokeTempDir);
+                services.AddSingleton<IAppLogger>(NullAppLogger.Instance);
                 services.AddSingleton<IProfileStore>(sp => new ProfileStore(sp.GetRequiredService<TimeProvider>(), _smokeTempDir));
                 services.AddSingleton<INemesisRosterStore>(_ => new NemesisRosterStore(_smokeTempDir));
+                services.AddSingleton<IAppUserSettingsStore>(_ => new FileAppUserSettingsStore(_smokeTempDir));
                 services.AddSingleton<ICombatBridgeClient>(_ => new AppSmokeRunner.SmokeOfflineBridgeClient());
                 services.AddSingleton<IErrorDialogService>(NullErrorDialogService.Instance);
                 services.AddSingleton<IShellService>(NullShellService.Instance);
@@ -104,6 +128,17 @@ public partial class App : Application
                 return;
             }
 
+            if (_isScreenshotRun)
+            {
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                var outDir = e.Args.Length >= 2 ? e.Args[1] : Path.Combine(Environment.CurrentDirectory, "docs", "images");
+                _ = RunScreenshotCaptureAndShutdownAsync(_serviceProvider, outDir);
+                return;
+            }
+
+            var logger = _serviceProvider.GetRequiredService<IAppLogger>();
+            logger.Info("App", "SE2 Combat Director starting up.");
+
             var mainWindow = _serviceProvider.GetRequiredService<MainWindow>();
             MainWindow = mainWindow;
             mainWindow.Show();
@@ -113,7 +148,8 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            if (!_isSmokeRun)
+            _serviceProvider?.GetService<IAppLogger>()?.Error("App", "Fatal startup failure.", ex);
+            if (!_isSmokeRun && !_isScreenshotRun)
             {
                 MessageBox.Show(
                     $"SE2 Combat Director failed during startup:\n\n{ex.Message}",
@@ -139,15 +175,44 @@ public partial class App : Application
         }
     }
 
+    private async Task RunScreenshotCaptureAndShutdownAsync(IServiceProvider serviceProvider, string outputDirectory)
+    {
+        var exitCode = 1;
+        try
+        {
+            exitCode = await AppSmokeRunner.CaptureScreenshotsAsync(serviceProvider, outputDirectory);
+        }
+        finally
+        {
+            Shutdown(exitCode);
+        }
+    }
+
+    private void OnDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)
+    {
+        var ex = e.ExceptionObject as Exception;
+        _serviceProvider?.GetService<IAppLogger>()?.Error(
+            "AppDomain",
+            $"Unhandled domain exception (IsTerminating={e.IsTerminating}).",
+            ex);
+    }
+
+    private void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+    {
+        _serviceProvider?.GetService<IAppLogger>()?.Error("TaskScheduler", "Unobserved task exception.", e.Exception);
+        e.SetObserved();
+    }
+
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
+        _serviceProvider?.GetService<IAppLogger>()?.Error("Dispatcher", "Unhandled UI dispatcher exception.", e.Exception);
         if (e.Exception is OutOfMemoryException or StackOverflowException)
         {
             e.Handled = false;
             return;
         }
 
-        if (_isSmokeRun)
+        if (_isSmokeRun || _isScreenshotRun)
         {
             e.Handled = true;
             Shutdown(1);
@@ -170,9 +235,22 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         DispatcherUnhandledException -= OnDispatcherUnhandledException;
+        AppDomain.CurrentDomain.UnhandledException -= OnDomainUnhandledException;
+        TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;
 
         var sp = Interlocked.Exchange(ref _serviceProvider, null);
         sp?.Dispose();
+
+        try
+        {
+            _singleInstanceMutex?.ReleaseMutex();
+        }
+        catch
+        {
+        }
+
+        _singleInstanceMutex?.Dispose();
+        _singleInstanceMutex = null;
 
         if (!string.IsNullOrWhiteSpace(_smokeTempDir) && Directory.Exists(_smokeTempDir))
         {
@@ -187,4 +265,29 @@ public partial class App : Application
 
         base.OnExit(e);
     }
+
+    private static void TryActivateExistingMainWindow()
+    {
+        try
+        {
+            var hwnd = FindWindowW(null, "SE2 Combat Director");
+            if (hwnd != IntPtr.Zero)
+            {
+                ShowWindow(hwnd, 9); // SW_RESTORE
+                SetForegroundWindow(hwnd);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr FindWindowW(string? lpClassName, string? lpWindowName);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 }

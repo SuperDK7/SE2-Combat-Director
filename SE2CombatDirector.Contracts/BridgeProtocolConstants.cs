@@ -15,15 +15,18 @@ public static class BridgeProtocolConstants
     public const string AppDataFolderName = "SE2 Combat Director";
     public const string ActiveProfileFileName = "active-profile.json";
     public const string NemesisRosterFileName = "nemesis-roster.json";
+    public const string UiSettingsFileName = "ui-settings.json";
     public const string LaunchHandoffFileName = "bridge-session.json";
     public const string LaunchSessionFileName = "launch-session.json";
     public const string SessionTokenFileName = "bridge.token";
     public const int MaxSessionTokenFileBytes = 4096;
+    public const int MaxProfileFileBytes = 1024 * 1024;
     public const int LaunchHandoffMaxAgeSeconds = 180;
     public const string PresetsFolderName = "presets";
     public const string LogsFolderName = "logs";
     public const string AudioFolderName = "audio";
     public const string DefaultBridgeLogFileName = "bridge.log";
+    public const string DefaultAppLogFileName = "app.log";
 
     public const int MinActiveNpcCap = 8;
     public const int MaxActiveNpcCap = 60;
@@ -83,8 +86,11 @@ public static class BridgeProtocolConstants
         public const string IssueWingmanOrder = "issue-wingman-order";
         public const string SpawnNemesis = "spawn-nemesis";
         public const string ReloadSurvivingBoss = "reload-surviving-boss";
+        public const string ResetNemesisRoster = "reset-nemesis-roster";
         public const string CallRequisitionSupport = "call-requisition-support";
         public const string ClearEncounters = "clear-encounters";
         public const string ToggleNightVision = "toggle-night-vision";
+        public const string StartWarDemo = "start-war-demo";
+        public const string StopWarDemo = "stop-war-demo";
     }
 }

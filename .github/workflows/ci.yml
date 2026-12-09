@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9 & .NET 10 SDKs
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            9.0.x
+            10.0.x
+
+      - name: Restore solution
+        run: dotnet restore SE2CombatDirector.slnx
+
+      - name: Build Debug (zero warnings)
+        run: dotnet build SE2CombatDirector.slnx -c Debug -warnaserror --no-restore
+
+      - name: Build Release (zero warnings)
+        run: dotnet build SE2CombatDirector.slnx -c Release -warnaserror --no-restore
+
+      - name: Run Unit & WPF STA Binding Tests (Release)
+        run: dotnet test SE2CombatDirector.slnx -c Release --no-build --verbosity normal
+
+      - name: Run Live WPF Smoke Test
+        run: |
+          $exe = "SE2CombatDirector.App\bin\Release\net10.0-windows\SE2CombatDirector.App.exe"
+          $report = "artifacts\ci-smoke-report.txt"
+          New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
+          $proc = Start-Process -FilePath $exe -ArgumentList "--smoke-test", $report -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($proc.ExitCode -ne 0) { throw "Smoke test failed with exit code $($proc.ExitCode)" }

@@ -6,6 +6,7 @@ using SE2CombatDirector.Contracts;
 using SE2CombatDirector.Contracts.Audio;
 using SE2CombatDirector.Contracts.Campaign;
 using SE2CombatDirector.Contracts.Profiles;
+using SE2CombatDirector.Contracts.Protocol;
 using SE2CombatDirector.Core.Bridge;
 using SE2CombatDirector.Core.Storage;
 
@@ -24,6 +25,7 @@ public sealed partial class CampaignAndAlliesTabViewModel : SettingsSectionViewM
     private readonly IFileDialogService _fileDialogService;
     private readonly ICombatBridgeClient? _bridgeClient;
     private readonly IUiDispatcher _uiDispatcher;
+    private readonly IErrorDialogService _errorDialogService;
 
     private bool _wingmanEnabled;
     private WingmanGenderMode _wingmanGender = WingmanGenderMode.Female;
@@ -31,6 +33,7 @@ public sealed partial class CampaignAndAlliesTabViewModel : SettingsSectionViewM
     private WingmanOrderMode _wingmanOrder = WingmanOrderMode.FollowAndAssist;
     private bool _autoBoardPlayerVehicle = true;
     private bool _enableLastStandPlayerRevive = true;
+    private bool _enableTalkativeComms;
 
     private bool _nemesisEnabled;
     private bool _autoAmbushReturningNemesis = true;
@@ -42,7 +45,7 @@ public sealed partial class CampaignAndAlliesTabViewModel : SettingsSectionViewM
     private int _rosterRequisitionPoints;
     private string _chronicleSummary = "No Nemesis rivalries recorded yet.";
 
-    private bool _baseEscalationEnabled = true;
+    private bool _baseEscalationEnabled;
     private bool _scaleByBlockFootprint = true;
     private bool _scaleByPowerOutput = true;
     private bool _scaleByActiveTurrets = true;
@@ -85,7 +88,8 @@ public sealed partial class CampaignAndAlliesTabViewModel : SettingsSectionViewM
         IShellService? shellService = null,
         ICombatBridgeClient? bridgeClient = null,
         IUiDispatcher? uiDispatcher = null,
-        IFileDialogService? fileDialogService = null)
+        IFileDialogService? fileDialogService = null,
+        IErrorDialogService? errorDialogService = null)
     {
         Bridge = bridge;
         _rosterStore = rosterStore;
@@ -94,6 +98,19 @@ public sealed partial class CampaignAndAlliesTabViewModel : SettingsSectionViewM
         _fileDialogService = fileDialogService ?? NullFileDialogService.Instance;
         _bridgeClient = bridgeClient;
         _uiDispatcher = uiDispatcher ?? new WpfUiDispatcher();
+        _errorDialogService = errorDialogService ?? NullErrorDialogService.Instance;
+
+        if (Bridge is not null)
+        {
+            Bridge.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName is nameof(BridgeConnectionViewModel.CanRunWorldDirectorActions) or nameof(BridgeConnectionViewModel.IsConnected) or nameof(BridgeConnectionViewModel.IsInWorld) or nameof(BridgeConnectionViewModel.IsBusy))
+                {
+                    ReloadSelectedBossCommand.NotifyCanExecuteChanged();
+                    CallSupportCommand.NotifyCanExecuteChanged();
+                }
+            };
+        }
 
         var campaignDefaults = new AlliesAndCampaignSettings();
         var opsDefaults = new WorldOperationsSettings();
@@ -245,6 +262,12 @@ public sealed partial class CampaignAndAlliesTabViewModel : SettingsSectionViewM
     {
         get => _enableLastStandPlayerRevive;
         set => SetSectionProperty(ref _enableLastStandPlayerRevive, value);
+    }
+
+    public bool EnableTalkativeComms
+    {
+        get => _enableTalkativeComms;
+        set => SetSectionProperty(ref _enableTalkativeComms, value);
     }
 
     public bool NemesisEnabled
@@ -674,20 +697,45 @@ public sealed partial class CampaignAndAlliesTabViewModel : SettingsSectionViewM
         }
     }
 
+    public bool CanRunBridgeWorldActions => Bridge is { CanRunWorldDirectorActions: true };
+
     [RelayCommand]
     private async Task ResetRosterAsync(CancellationToken cancellationToken)
     {
         if (_rosterStore is null) return;
+        if (!_errorDialogService.Confirm(
+                "Reset Nemesis Roster",
+                "Clear all recorded Nemesis rivals, chronicle entries, and Requisition Points?\n\nThis cannot be undone."))
+        {
+            return;
+        }
+
         var doc = await _rosterStore.ResetRosterAsync(cancellationToken);
+        if (Bridge is { IsConnected: true } && _bridgeClient is not null)
+        {
+            try
+            {
+                await _bridgeClient.InvokeActionAsync(
+                    BridgeProtocolConstants.Actions.ResetNemesisRoster,
+                    parameters: null,
+                    cancellationToken);
+            }
+            catch
+            {
+            }
+        }
+
         await _uiDispatcher.InvokeAsync(() => ApplyRosterDocument(doc));
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanRunBridgeWorldActions))]
     private Task ReloadSelectedBossAsync(CancellationToken cancellationToken)
     {
         if (Bridge is null) return Task.CompletedTask;
         JsonElement? parameters = SelectedRival is not null
-            ? JsonSerializer.SerializeToElement(new { rivalId = SelectedRival.Id })
+            ? JsonSerializer.SerializeToElement(
+                new ReloadNemesisActionRequest(SelectedRival.Id),
+                SE2CombatDirector.Contracts.Serialization.CombatJsonOptions.Compact)
             : null;
         return Bridge.InvokeParameterizedActionAsync(
             BridgeProtocolConstants.Actions.ReloadSurvivingBoss,
@@ -696,11 +744,13 @@ public sealed partial class CampaignAndAlliesTabViewModel : SettingsSectionViewM
             cancellationToken);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanRunBridgeWorldActions))]
     private Task CallSupportAsync(CancellationToken cancellationToken)
     {
         if (Bridge is null) return Task.CompletedTask;
-        var parameters = JsonSerializer.SerializeToElement(new { supportKind = SelectedSupportKind.ToString() });
+        var parameters = JsonSerializer.SerializeToElement(
+            new CallRequisitionActionRequest(SelectedSupportKind.ToString()),
+            SE2CombatDirector.Contracts.Serialization.CombatJsonOptions.Compact);
         return Bridge.InvokeParameterizedActionAsync(
             BridgeProtocolConstants.Actions.CallRequisitionSupport,
             $"Calling Requisition Support ({SelectedSupportKind})...",
@@ -843,6 +893,7 @@ public sealed partial class CampaignAndAlliesTabViewModel : SettingsSectionViewM
             WingmanAccuracyMultiplier.Load(campaign.Wingman.AccuracyMultiplier);
             AutoBoardPlayerVehicle = campaign.Wingman.AutoBoardPlayerVehicle;
             EnableLastStandPlayerRevive = campaign.Wingman.EnableLastStandPlayerRevive;
+            EnableTalkativeComms = campaign.Wingman.EnableTalkativeComms;
             WingmanRespawnCooldownSeconds.Load(campaign.Wingman.RespawnCooldownSeconds);
 
             NemesisEnabled = campaign.Nemesis.Enabled;
@@ -909,6 +960,7 @@ public sealed partial class CampaignAndAlliesTabViewModel : SettingsSectionViewM
                 AccuracyMultiplier = WingmanAccuracyMultiplier.ToStatSetting(),
                 AutoBoardPlayerVehicle = AutoBoardPlayerVehicle,
                 EnableLastStandPlayerRevive = EnableLastStandPlayerRevive,
+                EnableTalkativeComms = EnableTalkativeComms,
                 RespawnCooldownSeconds = WingmanRespawnCooldownSeconds.ToStatSetting()
             },
             Nemesis = new NemesisSystemSettings

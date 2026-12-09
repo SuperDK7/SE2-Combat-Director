@@ -101,6 +101,10 @@ public sealed class TacticalSpeechAndAudioDeckTests
         public string? NextPickedFolder { get; set; }
 
         public string? PickFolder(string title, string? initialDirectory = null) => NextPickedFolder;
+
+        public string? PickFile(string title, string filter, string? initialDirectory = null) => null;
+
+        public string? SaveFile(string title, string filter, string defaultFileName, string? initialDirectory = null) => null;
     }
 
     private sealed class RecordingTacticalAudioService : ITacticalAudioService

@@ -224,10 +224,10 @@ public sealed class CombatProfileSanitizerTests
         Assert.Equal(5, result.Warnings.Count);
 
         var defaults = new GrenadeSettings();
-        Assert.True(defaults.DisableGrenadeVoxelDamage);
+        Assert.False(defaults.DisableGrenadeVoxelDamage);
         Assert.False(defaults.DisableVoxelCraterDamage);
         Assert.Equal(1.5, defaults.SimulatedGrenadeExplosionRadiusMeters);
-        Assert.Equal(4, defaults.GrenadeMaxVoxelHardness);
+        Assert.Equal(6, defaults.GrenadeMaxVoxelHardness);
         Assert.Equal(5, defaults.MaxGrenadesPerNpc);
         Assert.Equal(1.0, defaults.ExplosionRadiusScale);
         Assert.Equal(10, defaults.MaxRocketVoxelHardness);
@@ -255,9 +255,10 @@ public sealed class CombatProfileSanitizerTests
     public void Sanitize_ValidatesDeadNpcCleanupModeAndSupplyDropSingleBurnSeconds()
     {
         var defaults = new CombatDirectorProfile();
-        Assert.Equal(DeadNpcCleanupMode.Every30Seconds, defaults.Safety.DeadNpcCleanup);
+        Assert.Equal(DeadNpcCleanupMode.Off, defaults.Safety.DeadNpcCleanup);
         Assert.Equal(90.0, defaults.Modes.SupplyDrops.FireBurnDurationSeconds);
         Assert.Equal(DeadNpcCleanupMode.Off, SE2CombatDirector.Contracts.Presets.BuiltInCombatPresets.VanillaStandard.Safety.DeadNpcCleanup);
+        Assert.Equal(DeadNpcCleanupMode.Every30Seconds, SE2CombatDirector.Contracts.Presets.BuiltInCombatPresets.EagleEyePatrol.Safety.DeadNpcCleanup);
 
         var dirty = new CombatDirectorProfile
         {

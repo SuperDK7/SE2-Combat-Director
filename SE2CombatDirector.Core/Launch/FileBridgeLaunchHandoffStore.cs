@@ -62,25 +62,7 @@ public sealed class FileBridgeLaunchHandoffStore : IBridgeLaunchHandoffStore
         };
 
         var json = JsonSerializer.Serialize(handoff, CombatJsonOptions.Default);
-        var tempPath = $"{HandoffFilePath}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(tempPath, json, Utf8NoBom);
-            File.Move(tempPath, HandoffFilePath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
-            {
-                try
-                {
-                    File.Delete(tempPath);
-                }
-                catch
-                {
-                }
-            }
-        }
+        WindowsUserOnlyFileAcl.WriteAtomicallyWithUserOnlyAcl(HandoffFilePath, json);
     }
 
     public BridgeLaunchHandoff? TryConsumeFreshHandoff()

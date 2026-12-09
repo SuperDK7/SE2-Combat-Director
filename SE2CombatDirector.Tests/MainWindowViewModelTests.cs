@@ -503,6 +503,18 @@ public sealed class MainWindowViewModelTests : IDisposable
             errorMessage = NextResult ? null : NextError;
             return NextResult;
         }
+
+        public bool TryCreateDesktopShortcut(
+            string shortcutName,
+            string targetExePath,
+            string description,
+            out string? createdShortcutPath,
+            out string? errorMessage)
+        {
+            createdShortcutPath = NextResult ? $"{shortcutName}.lnk" : null;
+            errorMessage = NextResult ? null : NextError;
+            return NextResult;
+        }
     }
 
     private sealed class RecordingErrorDialogService : IErrorDialogService
@@ -531,10 +543,13 @@ public sealed class MainWindowViewModelTests : IDisposable
         public CombatDirectorProfile? ActiveRemoteProfile { get; set; }
         public List<CombatDirectorProfile> AppliedProfiles { get; } = [];
         public CombatBridgeClientOptions CurrentOptions { get; private set; } = new();
+        public bool HasExplicitBearerTokenOverride => !string.IsNullOrWhiteSpace(CurrentOptions.BearerToken);
         public string? LaunchSessionToken { get; private set; }
 
         public void Configure(CombatBridgeClientOptions options) => CurrentOptions = options;
         public void SetLaunchSessionToken(string? bearerToken) => LaunchSessionToken = bearerToken;
+        public Task<BridgeCampaignStateResponse> GetCampaignStateAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new BridgeCampaignStateResponse { Ok = IsReachable, Error = IsReachable ? null : "Offline" });
 
         public Task<BridgeHealthCheckResult> ProbeHealthAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new BridgeHealthCheckResult(

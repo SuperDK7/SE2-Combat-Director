@@ -119,6 +119,8 @@ internal sealed class WingmanCompanionController
 
     public event Action<string, TacticalVoicePersona, double>? WingmanTacticalCueRaised;
 
+    public event Action<WorldTransform>? WingmanSpatialBarkRequested;
+
     public bool IsFriendlyWingman(Entity? entity)
     {
         if (entity is null) return false;
@@ -605,13 +607,15 @@ internal sealed class WingmanCompanionController
             var pan = ComputeStereoPan(player, curWt.Position);
 
             // Track Wingman taking heavy fire
+            var talkative = _settings.EnableTalkativeComms;
             var wLife = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(w.Entity);
             if (wLife is not null && wLife.IsAlive && wLife.MaxHealth > 1f)
             {
-                if (w.LastKnownHealth > 0f && (w.LastKnownHealth - wLife.Health) >= (wLife.MaxHealth * 0.15f) && now >= w.NextTakingFireCueUtc)
+                if (w.LastKnownHealth > 0f && (w.LastKnownHealth - wLife.Health) >= (wLife.MaxHealth * (talkative ? 0.08f : 0.15f)) && now >= w.NextTakingFireCueUtc)
                 {
-                    w.NextTakingFireCueUtc = now.AddSeconds(25.0);
+                    w.NextTakingFireCueUtc = now.AddSeconds(talkative ? 11.0 : 25.0);
                     RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanTakingFire, w.IsFemale, pan);
+                    if (talkative) WingmanSpatialBarkRequested?.Invoke(curWt);
                 }
 
                 w.LastKnownHealth = wLife.Health;
@@ -649,19 +653,21 @@ internal sealed class WingmanCompanionController
 
             if (i == 0)
             {
-                if (nearbyHostilesCount > 0 && _previousEngagedHostileCount == 0 && now >= _nextContactCalloutAtUtc)
+                if (nearbyHostilesCount > 0 && (_previousEngagedHostileCount == 0 || talkative) && now >= _nextContactCalloutAtUtc)
                 {
-                    _nextContactCalloutAtUtc = now.AddSeconds(35.0);
+                    _nextContactCalloutAtUtc = now.AddSeconds(talkative ? 13.0 : 35.0);
                     RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanContactIncoming, w.IsFemale, pan);
+                    if (talkative) WingmanSpatialBarkRequested?.Invoke(curWt);
                 }
                 else if (nearbyHostilesCount < _previousEngagedHostileCount && _previousEngagedHostileCount > 0 && now >= _nextTangoDownAtUtc)
                 {
-                    _nextTangoDownAtUtc = now.AddSeconds(10.0);
+                    _nextTangoDownAtUtc = now.AddSeconds(talkative ? 5.0 : 10.0);
                     RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanTangoDown, w.IsFemale, pan);
+                    if (talkative) WingmanSpatialBarkRequested?.Invoke(curWt);
                 }
                 else if (nearbyHostilesCount == 0 && _settings.Order == WingmanOrderMode.FollowAndAssist && now >= _nextSixCheckAtUtc)
                 {
-                    _nextSixCheckAtUtc = now.AddSeconds(85.0);
+                    _nextSixCheckAtUtc = now.AddSeconds(talkative ? 16.0 : 85.0);
                     RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanSixCheck, w.IsFemale, pan);
                 }
 

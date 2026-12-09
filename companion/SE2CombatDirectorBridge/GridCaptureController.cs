@@ -234,6 +234,7 @@ internal sealed class GridCaptureController
         var hackNeeded = Math.Clamp(_settings.EnemyAntennaHackSeconds.Value, 5.0, 300.0);
         var contested = false;
         var contestedPos = Vector3D.Zero;
+        Entity? hackedGridEntity = null;
 
         foreach (var ant in antennas)
         {
@@ -256,6 +257,7 @@ internal sealed class GridCaptureController
             {
                 contested = true;
                 contestedPos = ant.WorldPosition;
+                hackedGridEntity = ant.OwningGrid?.Entity;
                 break;
             }
         }
@@ -278,19 +280,41 @@ internal sealed class GridCaptureController
         _defendFlagProgressSeconds = 0.0;
         _nextDefenseHackCooldownUtc = now.AddSeconds(90);
 
-        TriggerBaseBrownout(serverSession, now, durationSeconds: 45.0);
+        TriggerBaseBrownout(serverSession, hackedGridEntity, contestedPos, now, durationSeconds: 45.0);
         paratroopers.SpawnParatroopersNow(serverSession, clientSession, player, profile, null, rng);
         BaseAntennaHacked?.Invoke(contestedPos);
-        BridgeDiagnosticsLogger.Warn("GridCapture", "Enemy completed Base Antenna hack: triggered 45 s power brownout + paratrooper reinforcement.");
+        BridgeDiagnosticsLogger.Warn("GridCapture", "Enemy completed Base Antenna hack: triggered 45 s base-scoped power brownout + paratrooper reinforcement.");
     }
 
-    private void TriggerBaseBrownout(Session serverSession, DateTime now, double durationSeconds)
+    private void TriggerBaseBrownout(
+        Session serverSession,
+        Entity? hackedGridEntity,
+        Vector3D hackedAntennaPos,
+        DateTime now,
+        double durationSeconds)
     {
         RestoreBrownedOutBlocks();
-        foreach (var powerable in Se2WorldContextScanner.FindAllComponents<PowerableBlockComponent>(serverSession))
+
+        // B-06: Scope brownout strictly to PowerableBlockComponents on the hacked base grid (never world-wide).
+        if (hackedGridEntity is not null)
         {
-            if (powerable.Enabled)
+            foreach (var powerable in ProceduralEncounterGridFactory.FindComponentsOnGrid<PowerableBlockComponent>(serverSession, hackedGridEntity))
             {
+                if (powerable.Enabled)
+                {
+                    _brownedOutBlocks[powerable] = true;
+                    powerable.Enabled = false;
+                }
+            }
+        }
+        else
+        {
+            foreach (var powerable in Se2WorldContextScanner.FindAllComponents<PowerableBlockComponent>(serverSession))
+            {
+                if (!powerable.Enabled || powerable.Entity is null) continue;
+                if (!Se2WorldContextScanner.TryReadWorldTransform(powerable.Entity, out var pWt)) continue;
+                if (Se2DefinitionHelper.DistanceBetween(pWt.Position, hackedAntennaPos) > 120.0) continue;
+
                 _brownedOutBlocks[powerable] = true;
                 powerable.Enabled = false;
             }

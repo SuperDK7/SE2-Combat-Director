@@ -29,8 +29,10 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     private readonly IUiDispatcher _uiDispatcher;
     private readonly IErrorDialogService _errorDialogService;
     private readonly IShellService _shellService;
+    private readonly IFileDialogService _fileDialogService;
     private readonly ITacticalAudioService _tacticalAudioService;
     private readonly TimeProvider _timeProvider;
+    private bool _suppressSettingsChanged;
 
     private CancellationTokenSource? _pollingCts;
     private int _disposed;
@@ -249,6 +251,15 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [ObservableProperty]
     private string _inCombatMusicState = "Ambient";
 
+    [ObservableProperty]
+    private bool _isWarDemoActive;
+
+    [ObservableProperty]
+    private string _warDemoBadgeText = string.Empty;
+
+    [ObservableProperty]
+    private string _warDemoStatusText = string.Empty;
+
     public BridgeConnectionViewModel(
         ICombatBridgeClient bridgeClient,
         ISe2LauncherService launcherService,
@@ -256,13 +267,15 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         IErrorDialogService errorDialogService,
         IShellService shellService,
         TimeProvider? timeProvider = null,
-        ITacticalAudioService? tacticalAudioService = null)
+        ITacticalAudioService? tacticalAudioService = null,
+        IFileDialogService? fileDialogService = null)
     {
         _bridgeClient = bridgeClient ?? throw new ArgumentNullException(nameof(bridgeClient));
         _launcherService = launcherService ?? throw new ArgumentNullException(nameof(launcherService));
         _uiDispatcher = uiDispatcher ?? throw new ArgumentNullException(nameof(uiDispatcher));
         _errorDialogService = errorDialogService ?? throw new ArgumentNullException(nameof(errorDialogService));
         _shellService = shellService ?? throw new ArgumentNullException(nameof(shellService));
+        _fileDialogService = fileDialogService ?? NullFileDialogService.Instance;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _tacticalAudioService = tacticalAudioService ?? NullTacticalAudioService.Instance;
 
@@ -284,6 +297,8 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     public event Action? ClearPluginNpcsRequested;
 
     public event Action<CombatTelemetrySnapshot>? TelemetrySnapshotUpdated;
+
+    public event Action? UserSettingsChanged;
 
     public ObservableCollection<ActiveNpcTelemetryDto> ActiveNpcs { get; } = [];
 
@@ -318,8 +333,45 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     public void UpdateMaxNpcCapDisplay(int maxCap) =>
         MaxActivePluginNpcs = Math.Clamp(maxCap, BridgeProtocolConstants.MinActiveNpcCap, BridgeProtocolConstants.MaxActiveNpcCap);
 
+    public void ApplyPersistedUiSettings(int port, string? se2InstallDirOverride, string? pluginDllPathOverride, bool autoPollTelemetry)
+    {
+        _suppressSettingsChanged = true;
+        try
+        {
+            if (port is > 0 and <= 65535)
+            {
+                Port = port;
+            }
+
+            Se2InstallDirOverride = se2InstallDirOverride ?? string.Empty;
+            PluginDllPathOverride = pluginDllPathOverride ?? string.Empty;
+            AutoPollTelemetry = autoPollTelemetry;
+        }
+        finally
+        {
+            _suppressSettingsChanged = false;
+        }
+    }
+
+    partial void OnPortChanged(int value)
+    {
+        if (!_suppressSettingsChanged) UserSettingsChanged?.Invoke();
+    }
+
+    partial void OnSe2InstallDirOverrideChanged(string value)
+    {
+        if (!_suppressSettingsChanged) UserSettingsChanged?.Invoke();
+    }
+
+    partial void OnPluginDllPathOverrideChanged(string value)
+    {
+        if (!_suppressSettingsChanged) UserSettingsChanged?.Invoke();
+    }
+
     partial void OnAutoPollTelemetryChanged(bool value)
     {
+        if (!_suppressSettingsChanged) UserSettingsChanged?.Invoke();
+
         if (value && IsConnected)
         {
             StartLiveTelemetryLoop();
@@ -519,13 +571,40 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
                     PluginDllPathOverride: string.IsNullOrWhiteSpace(PluginDllPathOverride) ? null : PluginDllPathOverride),
                 cancellationToken);
 
+            // R-01: Auto-open Folder Picker when Space Engineers 2 is installed in a non-standard folder.
+            if (!launchResult.Launched && launchResult.FailureKind == Se2LaunchFailureKind.Se2NotFound)
+            {
+                string? pickedFolder = null;
+                await _uiDispatcher.InvokeAsync(() =>
+                {
+                    pickedFolder = _fileDialogService.PickFolder(
+                        "Locate your Space Engineers 2 Install Folder (contains Game2\\SpaceEngineers2.exe)",
+                        string.IsNullOrWhiteSpace(Se2InstallDirOverride) ? null : Se2InstallDirOverride);
+                });
+
+                if (!string.IsNullOrWhiteSpace(pickedFolder))
+                {
+                    await _uiDispatcher.InvokeAsync(() => Se2InstallDirOverride = pickedFolder);
+                    launchResult = await _launcherService.LaunchAsync(
+                        new Se2LaunchRequest(
+                            Port: Port,
+                            BearerToken: requestedToken,
+                            Se2InstallDirOverride: pickedFolder,
+                            PluginDllPathOverride: string.IsNullOrWhiteSpace(PluginDllPathOverride) ? null : PluginDllPathOverride),
+                        cancellationToken);
+                }
+            }
+
             if (!launchResult.Launched)
             {
                 await _uiDispatcher.InvokeAsync(() =>
                 {
                     MarkOffline(launchResult.ErrorMessage ?? launchResult.StatusMessage);
                     PublishStatus(BridgeSummaryText);
-                    _errorDialogService.ShowWarning("Launch SE2 Failed", launchResult.StatusMessage);
+                    var dialogTitle = launchResult.FailureKind == Se2LaunchFailureKind.PluginMissingUnextractedZip
+                        ? "Extract ZIP First"
+                        : "Launch Proto SE2 Failed";
+                    _errorDialogService.ShowWarning(dialogTitle, launchResult.StatusMessage);
                 });
                 return;
             }
@@ -537,16 +616,16 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
                     BearerToken: requestedToken));
                 _bridgeClient.SetLaunchSessionToken(requestedToken is null ? launchResult.BearerToken : null);
 
-                ConnectionBadgeText = "Launching SE2...";
+                ConnectionBadgeText = "Launching Proto SE2...";
                 ConnectionStateKind = "Checking";
                 BridgeSummaryText = launchResult.StatusMessage;
-                PublishStatus($"{launchResult.StatusMessage} Waiting for plugin handshake...");
+                PublishStatus($"{launchResult.StatusMessage} Click Allow/OK if Steam prompts for -plugins:. Waiting for handshake...");
                 StartPostLaunchPolling();
             });
         }
         catch (OperationCanceledException)
         {
-            _uiDispatcher.InvokeOrPost(() => PublishStatus("SE2 launch cancelled."));
+            _uiDispatcher.InvokeOrPost(() => PublishStatus("Proto SE2 launch cancelled."));
         }
         catch (Exception ex)
         {
@@ -554,7 +633,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
             {
                 MarkOffline($"Launch failed: {ex.Message}");
                 PublishStatus(BridgeSummaryText);
-                _errorDialogService.ShowError("Launch SE2 Error", ex.Message);
+                _errorDialogService.ShowError("Launch Proto SE2 Error", ex.Message);
             });
         }
         finally
@@ -666,6 +745,36 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [RelayCommand(CanExecute = nameof(CanRunWorldDirectorActions))]
     private Task ToggleNightVisionAsync(CancellationToken cancellationToken) =>
         RunBridgeActionAsync(BridgeProtocolConstants.Actions.ToggleNightVision, "Toggling SE2 4.1.1 Tactical Suit Night Vision...", cancellationToken);
+
+    [RelayCommand]
+    private void BrowseSe2InstallDir()
+    {
+        var picked = _fileDialogService.PickFolder(
+            "Select Space Engineers 2 Install Folder",
+            string.IsNullOrWhiteSpace(Se2InstallDirOverride) ? null : Se2InstallDirOverride);
+        if (!string.IsNullOrWhiteSpace(picked))
+        {
+            Se2InstallDirOverride = picked;
+            PublishStatus($"Set Space Engineers 2 install folder to '{picked}'.");
+        }
+    }
+
+    [RelayCommand]
+    private void BrowsePluginDll()
+    {
+        var initialDir = string.IsNullOrWhiteSpace(PluginDllPathOverride)
+            ? AppContext.BaseDirectory
+            : Path.GetDirectoryName(PluginDllPathOverride);
+        var picked = _fileDialogService.PickFile(
+            "Select SE2CombatDirectorBridge.dll",
+            "SE2 Plugin DLL (*.dll)|*.dll|All files (*.*)|*.*",
+            initialDir);
+        if (!string.IsNullOrWhiteSpace(picked))
+        {
+            PluginDllPathOverride = picked;
+            PublishStatus($"Set plugin DLL path to '{picked}'.");
+        }
+    }
 
     [RelayCommand]
     private void OpenLogsFolder()
@@ -911,6 +1020,13 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         EvacuationCountdownText = snapshot.EvacuationCountdownSeconds is { } evacSec
             ? FormatCountdown(evacSec)
             : "--";
+        IsWarDemoActive = snapshot.IsWarDemoActive;
+        WarDemoStatusText = snapshot.WarDemoStatusText ?? string.Empty;
+        WarDemoBadgeText = !snapshot.IsWarDemoActive
+            ? string.Empty
+            : snapshot.WarDemoCountdownSeconds is > 0
+                ? $"WAR DEMO T-{snapshot.WarDemoCountdownSeconds}s"
+                : $"WAR DEMO {snapshot.WarDemoStage}/{Math.Max(1, snapshot.WarDemoTotalStages)}";
         InCombatMusicState = string.IsNullOrWhiteSpace(snapshot.InCombatMusicState) ? "Ambient" : snapshot.InCombatMusicState;
 
         _tacticalAudioService.UpdateFromTelemetry(InCombatMusicState, snapshot.LatestTacticalEventCue, snapshot.RecentTacticalCues);
@@ -948,6 +1064,9 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         ActiveNemesisName = "None";
         RequisitionPoints = 0;
         EvacuationCountdownText = "--";
+        IsWarDemoActive = false;
+        WarDemoBadgeText = string.Empty;
+        WarDemoStatusText = string.Empty;
         InCombatMusicState = "Ambient";
         _tacticalAudioService.UpdateFromTelemetry("Ambient", null);
         LiveDefinitionsSummaryText = "SE2 is offline. Edit settings and click Apply Live to save active-profile.json for standalone startup.";

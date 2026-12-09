@@ -87,14 +87,19 @@ public sealed class BuiltInCombatPresetsTests
         Assert.Equal(250.0, rambo.Player.MaxHealth.Value);
         Assert.True(rambo.SniperRifle.Enabled);
 
-        // Verify D6-1 consumable defaults while keeping vanilla ammo untouched (1-5)
+        // Verify B-02 vanilla-inert defaults on new LootDropSettings() and D6-1 SupplyLine preset values
         var defaultLoot = new LootDropSettings();
-        Assert.Equal(LootPresetMode.SupplyLine, defaultLoot.PresetMode);
+        Assert.Equal(LootPresetMode.Vanilla, defaultLoot.PresetMode);
         Assert.Equal(1, defaultLoot.AmmoMinStack);
         Assert.Equal(5, defaultLoot.AmmoMaxStack);
-        Assert.Equal(0.0, defaultLoot.ConsumableNoItemProbability);
-        Assert.Equal(2, defaultLoot.MedkitMinStack);
-        Assert.Equal(4, defaultLoot.MedkitMaxStack);
+        Assert.Equal(0.7, defaultLoot.ConsumableNoItemProbability);
+        Assert.False(defaultLoot.EnableBoatmanRicherLoot);
+
+        var supplyLineLoot = BuiltInCombatPresets.CreateLootPreset(LootPresetMode.SupplyLine);
+        Assert.Equal(LootPresetMode.SupplyLine, supplyLineLoot.PresetMode);
+        Assert.Equal(0.0, supplyLineLoot.ConsumableNoItemProbability);
+        Assert.Equal(2, supplyLineLoot.MedkitMinStack);
+        Assert.Equal(4, supplyLineLoot.MedkitMaxStack);
         Assert.Equal(1, eagle.Loot.AmmoMinStack);
         Assert.Equal(5, eagle.Loot.AmmoMaxStack);
 

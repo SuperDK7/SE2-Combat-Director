@@ -37,7 +37,7 @@ public interface ICombatBridgeClient
     /// Indicates whether <see cref="CurrentOptions"/> currently holds an explicit manual Bearer token
     /// override (as opposed to an auto-discovered environment, launcher, or <c>bridge.token</c> session token).
     /// </summary>
-    bool HasExplicitBearerTokenOverride => !string.IsNullOrWhiteSpace(CurrentOptions.BearerToken);
+    bool HasExplicitBearerTokenOverride { get; }
 
     void Configure(CombatBridgeClientOptions options);
 
@@ -46,14 +46,13 @@ public interface ICombatBridgeClient
     /// as a manual user override (allowing automatic <c>bridge.token</c> rotation on <c>HTTP 401</c>
     /// if SE2 later restarts standalone).
     /// </summary>
-    void SetLaunchSessionToken(string? bearerToken) { }
+    void SetLaunchSessionToken(string? bearerToken);
 
     Task<BridgeHealthCheckResult> ProbeHealthAsync(CancellationToken cancellationToken = default);
 
     Task<BridgeTelemetryResult> GetTelemetryAsync(CancellationToken cancellationToken = default);
 
-    Task<BridgeCampaignStateResponse> GetCampaignStateAsync(CancellationToken cancellationToken = default) =>
-        Task.FromResult(new BridgeCampaignStateResponse { Ok = false, Error = "Campaign endpoint not implemented by stub." });
+    Task<BridgeCampaignStateResponse> GetCampaignStateAsync(CancellationToken cancellationToken = default);
 
     Task<BridgeProfileStateResponse> GetActiveBridgeProfileAsync(CancellationToken cancellationToken = default);
 

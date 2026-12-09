@@ -1,0 +1,13 @@
+<Project>
+  <PropertyGroup>
+    <Version>1.1.0</Version>
+    <AssemblyVersion>1.1.0.0</AssemblyVersion>
+    <FileVersion>1.1.0.0</FileVersion>
+    <InformationalVersion>1.1.0</InformationalVersion>
+    <Authors>John Jacques (SuperDK7)</Authors>
+    <Product>SE2 Combat Director</Product>
+    <Description>AI combat difficulty, encounter director, and loadout tuner for Space Engineers 2.</Description>
+    <Copyright>Copyright (c) 2026 John Jacques (MIT License)</Copyright>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+</Project>

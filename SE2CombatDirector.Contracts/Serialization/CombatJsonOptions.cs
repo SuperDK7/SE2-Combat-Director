@@ -22,7 +22,11 @@ public static class CombatJsonOptions
 
     public static CombatDirectorProfile? DeserializeProfile(string json)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(json);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
         return JsonSerializer.Deserialize<CombatDirectorProfile>(json, Default);
     }
 
@@ -34,7 +38,11 @@ public static class CombatJsonOptions
 
     public static NemesisRosterDocument? DeserializeNemesisRoster(string json)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(json);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
         return JsonSerializer.Deserialize<NemesisRosterDocument>(json, Default);
     }
 

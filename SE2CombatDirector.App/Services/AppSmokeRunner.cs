@@ -4,6 +4,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using SE2CombatDirector.App.ViewModels;
@@ -56,6 +57,7 @@ internal static class AppSmokeRunner
             vm.Bridge.IsConnectionSettingsExpanded = true;
             vm.IsSavePresetFlyoutOpen = true;
             vm.IsApplyTimerFlyoutOpen = true;
+            vm.IsQuickGuideOpen = true;
             vm.IsLiveDrawerOpen = true;
             await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
 
@@ -78,6 +80,7 @@ internal static class AppSmokeRunner
             vm.Bridge.IsConnectionSettingsExpanded = false;
             vm.IsSavePresetFlyoutOpen = false;
             vm.IsApplyTimerFlyoutOpen = false;
+            vm.IsQuickGuideOpen = false;
             vm.IsLiveDrawerOpen = false;
             await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
 
@@ -167,6 +170,97 @@ internal static class AppSmokeRunner
         return exitCode;
     }
 
+    /// <summary>
+    /// Renders clean high-resolution PNG screenshots of the WPF Control Panel for <c>README.md</c> and GitHub Releases (<c>R-05</c>).
+    /// </summary>
+    public static async Task<int> CaptureScreenshotsAsync(IServiceProvider services, string outputDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        Directory.CreateDirectory(outputDirectory);
+
+        MainWindow? window = null;
+        try
+        {
+            window = services.GetRequiredService<MainWindow>();
+            var vm = services.GetRequiredService<MainWindowViewModel>();
+            window.Width = 1320;
+            window.Height = 820;
+            window.ShowInTaskbar = false;
+            window.ShowActivated = false;
+            window.Left = -2400;
+            window.Top = 40;
+            window.Show();
+
+            await vm.InitializeAsync();
+            await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
+
+            // Shot 1: Hero — Verdure Siege Protocol + Enemies tab + Live Director Drawer open
+            var siege = vm.Presets.FirstOrDefault(p => p.PresetId == BuiltInCombatPresets.VerdureSiegeProtocolId);
+            if (siege is not null) vm.SelectedPreset = siege;
+            vm.HasUnsavedEdits = false;
+            vm.SelectedTabIndex = 0;
+            vm.IsLiveDrawerOpen = true;
+            await SaveWindowPngAsync(window, Path.Combine(outputDirectory, "control-panel-hero.png"));
+
+            // Shot 2: World Operations & Planetary Warfare tab (Planetary Convoy & Outpost War)
+            var convoy = vm.Presets.FirstOrDefault(p => p.PresetId == BuiltInCombatPresets.PlanetaryConvoyOutpostWarId);
+            if (convoy is not null) vm.SelectedPreset = convoy;
+            vm.HasUnsavedEdits = false;
+            vm.SelectedTabIndex = 6;
+            vm.IsLiveDrawerOpen = false;
+            await SaveWindowPngAsync(window, Path.Combine(outputDirectory, "operations-tab.png"));
+
+            // Shot 3: Allies, Campaign, Wingman & Audio Deck tab (Nemesis Uprising)
+            var nemesis = vm.Presets.FirstOrDefault(p => p.PresetId == BuiltInCombatPresets.NemesisUprisingId);
+            if (nemesis is not null) vm.SelectedPreset = nemesis;
+            vm.HasUnsavedEdits = false;
+            vm.SelectedTabIndex = 7;
+            vm.IsLiveDrawerOpen = false;
+            await SaveWindowPngAsync(window, Path.Combine(outputDirectory, "allies-campaign-tab.png"));
+
+            return 0;
+        }
+        catch
+        {
+            return 1;
+        }
+        finally
+        {
+            try
+            {
+                window?.Close();
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static async Task SaveWindowPngAsync(Window window, string pngPath)
+    {
+        window.UpdateLayout();
+        await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
+        await Task.Delay(120);
+        await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
+
+        if (window.Content is not FrameworkElement root)
+        {
+            return;
+        }
+
+        var dpi = VisualTreeHelper.GetDpi(root);
+        var widthPx = Math.Max(1, (int)Math.Round(root.ActualWidth * dpi.DpiScaleX));
+        var heightPx = Math.Max(1, (int)Math.Round(root.ActualHeight * dpi.DpiScaleY));
+
+        var rtb = new RenderTargetBitmap(widthPx, heightPx, dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+        rtb.Render(root);
+
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(rtb));
+        await using var fs = File.Create(pngPath);
+        encoder.Save(fs);
+    }
+
     private static IEnumerable<T> FindVisualChildren<T>(DependencyObject root) where T : DependencyObject
     {
         var count = VisualTreeHelper.GetChildrenCount(root);
@@ -189,7 +283,14 @@ internal static class AppSmokeRunner
     {
         public CombatBridgeClientOptions CurrentOptions { get; private set; } = new();
 
+        public bool HasExplicitBearerTokenOverride => !string.IsNullOrWhiteSpace(CurrentOptions.BearerToken);
+
         public void Configure(CombatBridgeClientOptions options) => CurrentOptions = options;
+
+        public void SetLaunchSessionToken(string? bearerToken) { }
+
+        public Task<BridgeCampaignStateResponse> GetCampaignStateAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new BridgeCampaignStateResponse { Ok = false, Error = "Smoke-test offline mode" });
 
         public Task<BridgeHealthCheckResult> ProbeHealthAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new BridgeHealthCheckResult(

@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.IO;
+using System.Text;
 using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -6,6 +8,8 @@ using SE2CombatDirector.App.Services;
 using SE2CombatDirector.Contracts;
 using SE2CombatDirector.Contracts.Presets;
 using SE2CombatDirector.Contracts.Profiles;
+using SE2CombatDirector.Contracts.Protocol;
+using SE2CombatDirector.Contracts.Serialization;
 using SE2CombatDirector.Contracts.Threat;
 using SE2CombatDirector.Contracts.Validation;
 using SE2CombatDirector.Core.Bridge;
@@ -24,7 +28,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly IProfileStore _profileStore;
     private readonly IUiDispatcher _uiDispatcher;
     private readonly IErrorDialogService _errorDialogService;
+    private readonly IAppUserSettingsStore? _userSettingsStore;
+    private readonly IFileDialogService _fileDialogService;
+    private readonly IShellService _shellService;
     private readonly TimeProvider _timeProvider;
+
+    private CombatDirectorProfile _lastPersistedOrAppliedProfile = BuiltInCombatPresets.VanillaStandard;
+    private bool _suppressUiSettingsPersistence;
 
     private CancellationTokenSource? _applyCountdownCts;
     private Task? _activeApplyTask;
@@ -89,6 +99,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private bool _isLiveDrawerOpen;
 
     [ObservableProperty]
+    private bool _isQuickGuideOpen;
+
+    [ObservableProperty]
     private string _currentDpiScaleText = "100% DPI";
 
     // Live Threat Rating & Codename Badge properties
@@ -130,12 +143,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         BossTabViewModel boss,
         TimeProvider? timeProvider = null,
         OperationsTabViewModel? operations = null,
-        CampaignAndAlliesTabViewModel? campaignAndAllies = null)
+        CampaignAndAlliesTabViewModel? campaignAndAllies = null,
+        IAppUserSettingsStore? userSettingsStore = null,
+        IFileDialogService? fileDialogService = null,
+        IShellService? shellService = null)
     {
         _bridgeClient = bridgeClient ?? throw new ArgumentNullException(nameof(bridgeClient));
         _profileStore = profileStore ?? throw new ArgumentNullException(nameof(profileStore));
         _uiDispatcher = uiDispatcher ?? throw new ArgumentNullException(nameof(uiDispatcher));
         _errorDialogService = errorDialogService ?? throw new ArgumentNullException(nameof(errorDialogService));
+        _userSettingsStore = userSettingsStore;
+        _fileDialogService = fileDialogService ?? NullFileDialogService.Instance;
+        _shellService = shellService ?? NullShellService.Instance;
         _timeProvider = timeProvider ?? TimeProvider.System;
 
         _statusMessage = $"Bridge target: {bridgeClient.CurrentOptions.BaseUrl}";
@@ -145,6 +164,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Bridge.StatusPublished += OnBridgeStatusPublished;
         Bridge.NativeGrenadesDetectedChanged += OnNativeGrenadesDetectedChanged;
         Bridge.ClearPluginNpcsRequested += OnClearPluginNpcsRequested;
+        Bridge.UserSettingsChanged += PersistUiSettings;
         Bridge.PropertyChanged += OnBridgePropertyChanged;
 
         Enemies = enemies ?? throw new ArgumentNullException(nameof(enemies));
@@ -154,7 +174,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         SmokeWeatherGrenades = smokeWeatherGrenades ?? throw new ArgumentNullException(nameof(smokeWeatherGrenades));
         Boss = boss ?? throw new ArgumentNullException(nameof(boss));
         Operations = operations ?? new OperationsTabViewModel(Bridge);
-        CampaignAndAllies = campaignAndAllies ?? new CampaignAndAlliesTabViewModel(Bridge);
+        CampaignAndAllies = campaignAndAllies ?? new CampaignAndAlliesTabViewModel(Bridge, uiDispatcher: _uiDispatcher, fileDialogService: _fileDialogService, errorDialogService: _errorDialogService);
+
+        LoadPersistedUiSettings();
 
         Sections =
         [
@@ -226,7 +248,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (clamped != value)
         {
             ApplyCountdownSeconds = clamped;
+            return;
         }
+
+        PersistUiSettings();
     }
 
     public bool ConfirmCloseIfUnsaved()
@@ -308,6 +333,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             await _uiDispatcher.InvokeAsync(() =>
             {
                 PopulatePresets(customPresets);
+                _lastPersistedOrAppliedProfile = CombatProfileSanitizer.Sanitize(loadOutcome.Profile);
                 LoadProfileIntoViewModels(loadOutcome.Profile, syncPresetSelection: true, markUnsaved: false);
 
                 if (loadOutcome.UsedFallback && !string.IsNullOrWhiteSpace(loadOutcome.WarningMessage))
@@ -492,6 +518,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (!health.IsReachable)
             {
                 var savedOffline = await _profileStore.SaveActiveProfileAsync(sanitized, cancellationToken);
+                _lastPersistedOrAppliedProfile = savedOffline;
                 await _uiDispatcher.InvokeAsync(() =>
                 {
                     HasUnsavedEdits = false;
@@ -603,6 +630,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             });
 
             var saved = await _profileStore.SaveActiveProfileAsync(finalProfile, cancellationToken);
+            _lastPersistedOrAppliedProfile = saved;
             var applyResult = await _bridgeClient.ApplyProfileAsync(saved, persistToDisk: true, cancellationToken);
             await Bridge.RefreshTelemetryAfterBridgeMutationAsync(cancellationToken);
 
@@ -660,6 +688,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         try
         {
             var saved = await _profileStore.SaveActiveProfileAsync(rolled, cancellationToken);
+            _lastPersistedOrAppliedProfile = saved;
             var health = await _bridgeClient.ProbeHealthAsync(cancellationToken);
             if (health.IsReachable)
             {
@@ -689,6 +718,250 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand(CanExecute = nameof(CanRunProfileMutation))]
+    private async Task StartWarDemoAsync(CancellationToken cancellationToken)
+    {
+        CancelPendingApplyCountdown(updateStatus: false);
+        if (Bridge.IsBusy)
+        {
+            return;
+        }
+
+        if (!Bridge.IsConnected || !Bridge.IsInWorld)
+        {
+            const string guidance =
+                "Load into a Space Engineers 2 world first!\n\n" +
+                "1. Click 'Launch Proto SE2' on the left.\n" +
+                "2. Click Allow/OK if Steam prompts for -plugins:.\n" +
+                "3. Load any survival or creative world.\n" +
+                "4. Once 'Connected · In World' turns green, click 'WAR DEMO'!";
+            _errorDialogService.ShowWarning("WAR DEMO — Load Into a World First", guidance);
+            StatusMessage = "WAR DEMO requires an active Space Engineers 2 world. Click 'Launch Proto SE2' and load a world first.";
+            return;
+        }
+
+        const string briefing =
+            "PREPARE FOR SHOCK & AWE!\n\n" +
+            "WAR DEMO launches a staged live battlefield showcase with:\n" +
+            "• Storms & battlefield fog\n" +
+            "• Randomized-strength squads, Ghost Snipers & Jetpack troopers\n" +
+            "• Orbital paratroopers, supply air-drops, smoke, grenades & explosions\n" +
+            "• Heavy Boatman commander climax\n\n" +
+            "SURVIVABILITY BUFFS ENABLED:\n" +
+            "• Your health is boosted to 650 HP with 78% damage reduction, fast regen & scoped rifle\n" +
+            "• Planet voxel crater damage is disabled to protect your terrain/base\n" +
+            "• Your talkative SPERA Buddy Companion (Valkyrie-1) deploys RIGHT AWAY\n\n" +
+            "Click YES to continue, then ALT+TAB straight back into Space Engineers 2!\n" +
+            "Full combat begins after a 15-second countdown. (Existing plugin NPCs will be cleared.)";
+
+        if (!_errorDialogService.Confirm("WAR DEMO — Operation: Shock & Awe", briefing))
+        {
+            StatusMessage = "WAR DEMO cancelled.";
+            return;
+        }
+
+        var demoProfile = BuiltInCombatPresets.CreateWarDemoProfile();
+        await _uiDispatcher.InvokeAsync(() =>
+        {
+            LoadProfileIntoViewModels(demoProfile, syncPresetSelection: false, markUnsaved: false);
+            IsLiveDrawerOpen = true;
+            Bridge.IsBusy = true;
+        });
+
+        try
+        {
+            var payload = new StartWarDemoActionRequest(demoProfile, CountdownSeconds: 15);
+            var response = await _bridgeClient.InvokeActionAsync(
+                BridgeProtocolConstants.Actions.StartWarDemo,
+                payload,
+                cancellationToken);
+            await Bridge.RefreshTelemetryAfterBridgeMutationAsync(cancellationToken);
+
+            await _uiDispatcher.InvokeAsync(() =>
+            {
+                if (response.Ok)
+                {
+                    StatusMessage = response.Message ?? "WAR DEMO armed! Valkyrie-1 deployed — Alt+Tab into Space Engineers 2 (15s countdown)!";
+                }
+                else
+                {
+                    StatusMessage = $"WAR DEMO failed: {response.Error ?? response.Message}";
+                    _errorDialogService.ShowWarning("WAR DEMO Warning", response.Error ?? response.Message ?? "Failed to start WAR DEMO.");
+                }
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            _uiDispatcher.InvokeOrPost(() => StatusMessage = "WAR DEMO cancelled.");
+        }
+        catch (Exception ex)
+        {
+            _uiDispatcher.InvokeOrPost(() =>
+            {
+                StatusMessage = $"WAR DEMO error: {ex.Message}";
+                _errorDialogService.ShowError("WAR DEMO Error", ex.Message);
+            });
+        }
+        finally
+        {
+            _uiDispatcher.InvokeOrPost(() => Bridge.IsBusy = false);
+        }
+    }
+
+    [RelayCommand]
+    private async Task StopWarDemoAsync(CancellationToken cancellationToken)
+    {
+        if (!Bridge.IsConnected || Bridge.IsBusy)
+        {
+            return;
+        }
+
+        await _uiDispatcher.InvokeAsync(() => Bridge.IsBusy = true);
+        try
+        {
+            var response = await _bridgeClient.InvokeActionAsync(
+                BridgeProtocolConstants.Actions.StopWarDemo,
+                parameters: null,
+                cancellationToken);
+            await Bridge.RefreshTelemetryAfterBridgeMutationAsync(cancellationToken);
+            await _uiDispatcher.InvokeAsync(() =>
+                StatusMessage = response.Ok
+                    ? (response.Message ?? "Stopped WAR DEMO sequence.")
+                    : $"Stop WAR DEMO failed: {response.Error}");
+        }
+        finally
+        {
+            _uiDispatcher.InvokeOrPost(() => Bridge.IsBusy = false);
+        }
+    }
+
+    [RelayCommand]
+    private void CreateDesktopShortcut()
+    {
+        var exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath))
+        {
+            StatusMessage = "Could not locate current executable path for Desktop shortcut.";
+            return;
+        }
+
+        if (_shellService.TryCreateDesktopShortcut(
+                "SE2 Combat Director",
+                exePath,
+                "Space Engineers 2 Combat Director Control Panel",
+                out var createdPath,
+                out var error))
+        {
+            StatusMessage = $"Created Desktop shortcut: {createdPath}";
+        }
+        else
+        {
+            StatusMessage = $"Could not create Desktop shortcut: {error}";
+            _errorDialogService.ShowWarning("Desktop Shortcut", error ?? "Failed to create Desktop shortcut.");
+        }
+    }
+
+    [RelayCommand]
+    private void OpenAppDataFolder()
+    {
+        if (!_shellService.TryOpenFolder(_profileStore.BaseDirectoryPath, out var error))
+        {
+            StatusMessage = $"Could not open data folder: {error}";
+        }
+    }
+
+    [RelayCommand]
+    private async Task ImportPresetAsync(CancellationToken cancellationToken)
+    {
+        var filePath = _fileDialogService.PickFile(
+            "Import Combat Director Preset (.json)",
+            "Preset JSON (*.json)|*.json|All files (*.*)|*.*",
+            _profileStore.PresetsDirectoryPath);
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return;
+        }
+
+        try
+        {
+            var info = new FileInfo(filePath);
+            if (!info.Exists || info.Length <= 0 || info.Length > BridgeProtocolConstants.MaxProfileFileBytes)
+            {
+                _errorDialogService.ShowWarning("Import Preset", "Selected preset file is empty or exceeds the 1 MB limit.");
+                return;
+            }
+
+            var json = await File.ReadAllTextAsync(filePath, Encoding.UTF8, cancellationToken);
+            var imported = CombatJsonOptions.DeserializeProfile(json);
+            if (imported is null)
+            {
+                _errorDialogService.ShowWarning("Import Preset", "Selected file does not contain a valid Combat Director preset.");
+                return;
+            }
+
+            var presetName = string.IsNullOrWhiteSpace(imported.ProfileName)
+                ? Path.GetFileNameWithoutExtension(filePath)
+                : imported.ProfileName.Trim();
+            var slug = ProfileStore.SanitizeSlug(string.IsNullOrWhiteSpace(imported.PresetId) || imported.PresetId == "custom"
+                ? presetName
+                : imported.PresetId);
+
+            var saved = await _profileStore.SaveCustomPresetAsync(
+                imported with { PresetId = slug, ProfileName = presetName },
+                slug,
+                cancellationToken);
+            var customPresets = await _profileStore.ListCustomPresetsAsync(cancellationToken);
+
+            await _uiDispatcher.InvokeAsync(() =>
+            {
+                PopulatePresets(customPresets);
+                LoadProfileIntoViewModels(saved, syncPresetSelection: true, markUnsaved: true);
+                StatusMessage = $"Imported preset '{saved.ProfileName}'. Click Apply Live to push it to SE2.";
+            });
+        }
+        catch (Exception ex)
+        {
+            _uiDispatcher.InvokeOrPost(() =>
+            {
+                StatusMessage = $"Import preset failed: {ex.Message}";
+                _errorDialogService.ShowError("Import Preset Error", ex.Message);
+            });
+        }
+    }
+
+    [RelayCommand]
+    private async Task ExportPresetAsync(CancellationToken cancellationToken)
+    {
+        CombatDirectorProfile current = null!;
+        await _uiDispatcher.InvokeAsync(() => current = BuildCurrentProfile());
+
+        var defaultFileName = $"{ProfileStore.SanitizeSlug(string.IsNullOrWhiteSpace(current.ProfileName) ? "combat-preset" : current.ProfileName)}.json";
+        var targetPath = _fileDialogService.SaveFile(
+            "Export Combat Director Preset (.json)",
+            "Preset JSON (*.json)|*.json",
+            defaultFileName,
+            _profileStore.PresetsDirectoryPath);
+        if (string.IsNullOrWhiteSpace(targetPath))
+        {
+            return;
+        }
+
+        try
+        {
+            var json = CombatJsonOptions.SerializeProfile(current, indented: true);
+            await File.WriteAllTextAsync(targetPath, json, new UTF8Encoding(false), cancellationToken);
+            await _uiDispatcher.InvokeAsync(() => StatusMessage = $"Exported preset '{current.ProfileName}' to '{targetPath}'.");
+        }
+        catch (Exception ex)
+        {
+            _uiDispatcher.InvokeOrPost(() =>
+            {
+                StatusMessage = $"Export preset failed: {ex.Message}";
+                _errorDialogService.ShowError("Export Preset Error", ex.Message);
+            });
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanRunProfileMutation))]
     private async Task ResetBackToStandardAsync(CancellationToken cancellationToken)
     {
         CancelPendingApplyCountdown(updateStatus: false);
@@ -707,6 +980,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         try
         {
             await _profileStore.SaveActiveProfileAsync(vanilla, cancellationToken);
+            _lastPersistedOrAppliedProfile = vanilla;
             var health = await _bridgeClient.ProbeHealthAsync(cancellationToken);
             if (!health.IsReachable)
             {
@@ -793,6 +1067,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private async Task DeleteSelectedCustomPresetAsync(CancellationToken cancellationToken)
     {
         if (SelectedPreset is not { IsBuiltIn: false } target)
+        {
+            return;
+        }
+
+        if (!_errorDialogService.Confirm(
+                "Delete Custom Preset",
+                $"Delete custom preset '{target.DisplayName}' permanently?"))
         {
             return;
         }
@@ -975,14 +1256,31 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         try
         {
-            var profile = CombatProfileSanitizer.Sanitize(BuildCurrentProfile());
-            var saved = await _profileStore.SaveActiveProfileAsync(profile);
+            // B-05: Patch ONLY Campaign.Wingman onto the last persisted/applied baseline profile so
+            // toggling Wingman never silently saves or pushes unapplied edits from other tabs.
+            WingmanSettings wingmanSlice = null!;
+            var priorUnsaved = false;
+            await _uiDispatcher.InvokeAsync(() =>
+            {
+                wingmanSlice = CampaignAndAllies.BuildCampaignSettings().Wingman;
+                priorUnsaved = HasUnsavedEdits;
+            });
+
+            var baseline = _lastPersistedOrAppliedProfile;
+            var patched = CombatProfileSanitizer.Sanitize(baseline with
+            {
+                Campaign = baseline.Campaign with { Wingman = wingmanSlice }
+            });
+
+            var saved = await _profileStore.SaveActiveProfileAsync(patched);
+            _lastPersistedOrAppliedProfile = saved;
+            var otherTabsStillDirty = priorUnsaved && !AreNonWingmanSlicesEqual(BuildCurrentProfile(), saved);
 
             if (!Bridge.IsConnected || Bridge.IsBusy || IsApplyCountdownRunning)
             {
                 await _uiDispatcher.InvokeAsync(() =>
                 {
-                    HasUnsavedEdits = false;
+                    HasUnsavedEdits = otherTabsStillDirty;
                     StatusMessage = enabled
                         ? $"Wingman '{saved.Campaign.Wingman.Callsign}' armed — will deploy automatically when SE2 connects."
                         : "Wingman disabled in active-profile.json.";
@@ -997,7 +1295,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 await Bridge.RefreshTelemetryAfterBridgeMutationAsync();
                 await _uiDispatcher.InvokeAsync(() =>
                 {
-                    HasUnsavedEdits = false;
+                    HasUnsavedEdits = otherTabsStillDirty;
                     StatusMessage = applyResult.Ok
                         ? (enabled
                             ? $"Deployed friendly SPERA Wingman '{saved.Campaign.Wingman.Callsign}' ({saved.Campaign.Wingman.Order})."
@@ -1020,24 +1318,102 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         try
         {
-            var profile = CombatProfileSanitizer.Sanitize(BuildCurrentProfile());
-            await _profileStore.SaveActiveProfileAsync(profile);
+            // B-05: Patch only Wingman.Order on the persisted baseline and preserve HasUnsavedEdits for other tabs.
+            var priorUnsaved = false;
+            WingmanSettings wingmanSlice = null!;
+            await _uiDispatcher.InvokeAsync(() =>
+            {
+                priorUnsaved = HasUnsavedEdits;
+                wingmanSlice = CampaignAndAllies.BuildCampaignSettings().Wingman with { Order = order };
+            });
+
+            var baseline = _lastPersistedOrAppliedProfile;
+            var patched = CombatProfileSanitizer.Sanitize(baseline with
+            {
+                Campaign = baseline.Campaign with { Wingman = wingmanSlice }
+            });
+
+            var saved = await _profileStore.SaveActiveProfileAsync(patched);
+            _lastPersistedOrAppliedProfile = saved;
+            var otherTabsStillDirty = priorUnsaved && !AreNonWingmanSlicesEqual(BuildCurrentProfile(), saved);
 
             if (!Bridge.IsConnected || !Bridge.IsInWorld || Bridge.IsBusy || IsApplyCountdownRunning)
             {
+                await _uiDispatcher.InvokeAsync(() => HasUnsavedEdits = otherTabsStillDirty);
                 return;
             }
 
-            var parameters = JsonSerializer.SerializeToElement(new { order = order.ToString() });
+            var parameters = JsonSerializer.SerializeToElement(
+                new IssueWingmanOrderActionRequest(order.ToString()),
+                CombatJsonOptions.Compact);
             await Bridge.InvokeParameterizedActionAsync(
                 BridgeProtocolConstants.Actions.IssueWingmanOrder,
                 $"Setting Wingman order to {order}...",
                 parameters);
-            await _uiDispatcher.InvokeAsync(() => HasUnsavedEdits = false);
+            await _uiDispatcher.InvokeAsync(() => HasUnsavedEdits = otherTabsStillDirty);
         }
         catch
         {
         }
+    }
+
+    private static bool AreNonWingmanSlicesEqual(CombatDirectorProfile a, CombatDirectorProfile b)
+    {
+        var normalizedA = a with { LastModifiedUtc = null, Campaign = a.Campaign with { Wingman = b.Campaign.Wingman } };
+        var normalizedB = b with { LastModifiedUtc = null };
+        return string.Equals(
+            CombatJsonOptions.SerializeProfile(normalizedA, indented: false),
+            CombatJsonOptions.SerializeProfile(normalizedB, indented: false),
+            StringComparison.Ordinal);
+    }
+
+    partial void OnIsLiveDrawerOpenChanged(bool value) => PersistUiSettings();
+
+    partial void OnIsApplyCountdownEnabledChanged(bool value) => PersistUiSettings();
+
+    private void LoadPersistedUiSettings()
+    {
+        if (_userSettingsStore is null)
+        {
+            return;
+        }
+
+        _suppressUiSettingsPersistence = true;
+        try
+        {
+            var settings = _userSettingsStore.Load();
+            Bridge.ApplyPersistedUiSettings(
+                settings.Port,
+                settings.Se2InstallDirOverride,
+                settings.PluginDllPathOverride,
+                settings.AutoPollTelemetry);
+            IsLiveDrawerOpen = settings.IsLiveDrawerOpen;
+            IsApplyCountdownEnabled = settings.ApplyCountdownEnabled;
+            ApplyCountdownSeconds = settings.ApplyCountdownSeconds;
+        }
+        finally
+        {
+            _suppressUiSettingsPersistence = false;
+        }
+    }
+
+    private void PersistUiSettings()
+    {
+        if (_suppressUiSettingsPersistence || _userSettingsStore is null || Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        _userSettingsStore.Save(new AppUserSettings
+        {
+            Port = Bridge.Port,
+            Se2InstallDirOverride = string.IsNullOrWhiteSpace(Bridge.Se2InstallDirOverride) ? null : Bridge.Se2InstallDirOverride.Trim(),
+            PluginDllPathOverride = string.IsNullOrWhiteSpace(Bridge.PluginDllPathOverride) ? null : Bridge.PluginDllPathOverride.Trim(),
+            AutoPollTelemetry = Bridge.AutoPollTelemetry,
+            IsLiveDrawerOpen = IsLiveDrawerOpen,
+            ApplyCountdownEnabled = IsApplyCountdownEnabled,
+            ApplyCountdownSeconds = Math.Clamp(ApplyCountdownSeconds, 0, 120)
+        });
     }
 
     private async Task TryAutoSyncProfileOnConnectAsync()
@@ -1111,6 +1487,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             ApplyImmediatelyCommand.NotifyCanExecuteChanged();
             CancelApplyCountdownCommand.NotifyCanExecuteChanged();
             ChaosRollCommand.NotifyCanExecuteChanged();
+            StartWarDemoCommand.NotifyCanExecuteChanged();
             ResetBackToStandardCommand.NotifyCanExecuteChanged();
             DeleteSelectedCustomPresetCommand.NotifyCanExecuteChanged();
 
@@ -1170,6 +1547,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Bridge.StatusPublished -= OnBridgeStatusPublished;
         Bridge.NativeGrenadesDetectedChanged -= OnNativeGrenadesDetectedChanged;
         Bridge.ClearPluginNpcsRequested -= OnClearPluginNpcsRequested;
+        Bridge.UserSettingsChanged -= PersistUiSettings;
         Bridge.PropertyChanged -= OnBridgePropertyChanged;
         Bridge.Dispose();
     }

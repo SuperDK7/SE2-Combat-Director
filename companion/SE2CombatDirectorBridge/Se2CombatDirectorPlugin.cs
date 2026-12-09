@@ -161,6 +161,21 @@ public sealed class Se2CombatDirectorPlugin : IPlugin, IDisposable
                     return actionResult;
                 }
 
+#if !DEBUG
+                var spikeFlag = Environment.GetEnvironmentVariable("SE2_COMBAT_DIRECTOR_ENABLE_SPIKE");
+                var spikeEnabled = string.Equals(spikeFlag, "1", StringComparison.OrdinalIgnoreCase) ||
+                                   string.Equals(spikeFlag, "true", StringComparison.OrdinalIgnoreCase);
+                if (!spikeEnabled)
+                {
+                    return new BridgeActionResponse
+                    {
+                        Ok = false,
+                        Action = id,
+                        Error = $"Unknown Combat Director action '{id}'."
+                    };
+                }
+#endif
+
                 return _spikeRunner?.RunSpikeTestOnGameThread(id, args)
                        ?? new { ok = false, error = "Spike runner unavailable." };
             },

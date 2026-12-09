@@ -5,9 +5,9 @@
         xmlns:views="clr-namespace:SE2CombatDirector.App.Views"
         xmlns:validation="clr-namespace:SE2CombatDirector.App.Validation"
         Title="{Binding Title}"
-        Width="1260"
+        Width="1320"
         Height="820"
-        MinWidth="860"
+        MinWidth="960"
         MinHeight="540"
         WindowStartupLocation="CenterScreen">
     <Window.Resources>
@@ -82,7 +82,7 @@
                                Margin="0,0,12,0" />
 
                     <ComboBox x:Name="PresetComboBox"
-                              Width="185"
+                              Width="165"
                               ItemsSource="{Binding Presets}"
                               SelectedItem="{Binding SelectedPreset, Mode=TwoWay}"
                               DisplayMemberPath="PickerLabel"
@@ -132,6 +132,25 @@
                                         Command="{Binding SaveCustomPresetCommand}"
                                         HorizontalAlignment="Right"
                                         Padding="14,5" />
+                                <Border BorderBrush="{StaticResource BorderCardInnerBrush}"
+                                        BorderThickness="0,1,0,0"
+                                        Margin="0,10,0,8" />
+                                <UniformGrid Columns="2">
+                                    <Button x:Name="ImportPresetButton"
+                                            Content="Import .json..."
+                                            Command="{Binding ImportPresetCommand}"
+                                            Margin="0,0,4,0"
+                                            Padding="8,4"
+                                            FontSize="11"
+                                            ToolTip="Import a shared Combat Director preset JSON file." />
+                                    <Button x:Name="ExportPresetButton"
+                                            Content="Export .json..."
+                                            Command="{Binding ExportPresetCommand}"
+                                            Margin="4,0,0,0"
+                                            Padding="8,4"
+                                            FontSize="11"
+                                            ToolTip="Export your current settings as a shareable JSON preset." />
+                                </UniformGrid>
                             </StackPanel>
                         </Border>
                     </Popup>
@@ -209,7 +228,7 @@
                                        FontSize="11"
                                        FontWeight="SemiBold"
                                        Foreground="{StaticResource TextPrimaryBrush}"
-                                       MaxWidth="170"
+                                       MaxWidth="138"
                                        TextTrimming="CharacterEllipsis" />
                             <Border Visibility="{Binding HasChaosArchetype, Converter={StaticResource BoolToVis}}"
                                     Background="{StaticResource PurpleSurfaceBrush}"
@@ -223,6 +242,54 @@
                                            Foreground="{StaticResource PurpleAccentBrush}"
                                            FontWeight="SemiBold" />
                             </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <Button x:Name="WarDemoButton"
+                            Style="{StaticResource DangerOutlineButtonStyle}"
+                            Command="{Binding StartWarDemoCommand}"
+                            Margin="0,0,6,0"
+                            Padding="9,5"
+                            ToolTip="Launch Operation: Shock &amp; Awe — a 1-button live warzone showcase with 650 HP hero survivability, talkative Valkyrie-1 buddy, storms/fog, snipers, paratroopers, supply air-drops &amp; explosions.">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Viewbox Width="13" Height="13" Margin="0,0,5,0">
+                                <Path Width="24"
+                                      Height="24"
+                                      Stretch="Uniform"
+                                      Fill="{StaticResource AccentAmberBrush}"
+                                      Data="{StaticResource IconBoltApply}" />
+                            </Viewbox>
+                            <TextBlock Text="WAR DEMO"
+                                       FontSize="11.5"
+                                       FontWeight="Bold"
+                                       Foreground="{StaticResource AccentAmberBrush}" />
+                        </StackPanel>
+                    </Button>
+
+                    <Border x:Name="WarDemoActiveBadge"
+                            Visibility="{Binding Bridge.IsWarDemoActive, Converter={StaticResource BoolToVis}}"
+                            Background="{StaticResource DangerSurfaceBrush}"
+                            BorderBrush="{StaticResource AccentAmberBrush}"
+                            BorderThickness="1"
+                            CornerRadius="5"
+                            Padding="7,3"
+                            Margin="0,0,6,0"
+                            VerticalAlignment="Center"
+                            ToolTip="{Binding Bridge.WarDemoStatusText}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Bridge.WarDemoBadgeText}"
+                                       Style="{StaticResource TabularTextStyle}"
+                                       Foreground="{StaticResource AccentAmberBrush}"
+                                       FontSize="10.5"
+                                       FontWeight="Bold"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,6,0" />
+                            <Button Content="Stop"
+                                    Style="{StaticResource SubtleIconButtonStyle}"
+                                    Command="{Binding StopWarDemoCommand}"
+                                    Padding="5,1"
+                                    FontSize="10"
+                                    ToolTip="Stop remaining WAR DEMO stages." />
                         </StackPanel>
                     </Border>
 
@@ -258,7 +325,7 @@
                                       Fill="{StaticResource DangerLightBrush}"
                                       Data="{StaticResource IconRotateReset}" />
                             </Viewbox>
-                            <TextBlock Text="Reset Standard" FontSize="11.5" />
+                            <TextBlock Text="Reset" FontSize="11.5" />
                         </StackPanel>
                     </Button>
 
@@ -395,6 +462,7 @@
 
                     <ToggleButton x:Name="LiveDirectorToggleButton"
                                   IsChecked="{Binding IsLiveDrawerOpen, Mode=TwoWay}"
+                                  Margin="0,0,4,0"
                                   Padding="8,4"
                                   MinHeight="28"
                                   ToolTip="Show or hide the Live Director telemetry and tactical trigger drawer.">
@@ -422,6 +490,62 @@
                             </Border>
                         </StackPanel>
                     </ToggleButton>
+
+                    <!-- Quick Start Gamer Guide Flyout (R-07) -->
+                    <ToggleButton x:Name="QuickGuideToggleButton"
+                                  IsChecked="{Binding IsQuickGuideOpen, Mode=TwoWay}"
+                                  Padding="8,4"
+                                  MinHeight="28"
+                                  ToolTip="Quick Start Guide, Steam launch prompt help, and 1-click Desktop Shortcut.">
+                        <TextBlock Text="? Guide" FontSize="11.5" FontWeight="SemiBold" />
+                    </ToggleButton>
+
+                    <Popup x:Name="QuickGuidePopup"
+                           IsOpen="{Binding IsQuickGuideOpen, Mode=TwoWay}"
+                           PlacementTarget="{Binding ElementName=QuickGuideToggleButton}"
+                           Placement="Bottom"
+                           VerticalOffset="4"
+                           StaysOpen="False"
+                           AllowsTransparency="True"
+                           PopupAnimation="Fade">
+                        <Border Style="{StaticResource FlyoutCardBorderStyle}" Width="350">
+                            <StackPanel>
+                                <TextBlock Text="Quick Start Guide (60 Seconds)"
+                                           Style="{StaticResource SectionHeaderStyle}"
+                                           Margin="0,0,0,6" />
+                                <TextBlock Text="1. Click 'Launch Proto SE2' on the left sidebar."
+                                           Style="{StaticResource SecondaryLabelStyle}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,0,4" />
+                                <TextBlock Text="2. If Steam asks 'Allow game launch?' for -plugins:, click OK / Allow — that's completely normal."
+                                           Style="{StaticResource SecondaryLabelStyle}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,0,4" />
+                                <TextBlock Text="3. Load any survival or creative world. Once 'Connected · In World' turns green, try clicking WAR DEMO for instant Shock &amp; Awe — or pick any preset and click Apply Live!"
+                                           Style="{StaticResource SecondaryLabelStyle}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,0,4" />
+                                <TextBlock Text="4. 100% Save-Safe: Want vanilla SE2 back? Click Reset Standard, or simply close SE2 and launch it normally from Steam."
+                                           Style="{StaticResource MutedLabelStyle}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,0,10" />
+                                <UniformGrid Columns="2">
+                                    <Button x:Name="CreateDesktopShortcutButton"
+                                            Content="Create Desktop Shortcut"
+                                            Style="{StaticResource PrimaryAccentButtonStyle}"
+                                            Command="{Binding CreateDesktopShortcutCommand}"
+                                            Margin="0,0,4,0"
+                                            Padding="8,5"
+                                            FontSize="11" />
+                                    <Button Content="Open Data Folder"
+                                            Command="{Binding OpenAppDataFolderCommand}"
+                                            Margin="4,0,0,0"
+                                            Padding="8,5"
+                                            FontSize="11" />
+                                </UniformGrid>
+                            </StackPanel>
+                        </Border>
+                    </Popup>
                 </StackPanel>
             </Grid>
         </Border>
@@ -519,7 +643,7 @@
                                               Fill="{StaticResource PureWhiteBrush}"
                                               Data="{StaticResource IconRocketLaunch}" />
                                     </Viewbox>
-                                    <TextBlock Text="Launch SE2" FontSize="12" />
+                                    <TextBlock Text="Launch Proto SE2" FontSize="12" />
                                 </StackPanel>
                             </Button>
 
@@ -567,14 +691,40 @@
 
                                         <StackPanel Margin="0,0,0,8">
                                             <TextBlock Text="SE2 Install Directory Override" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,3" />
-                                            <TextBox Text="{Binding Bridge.Se2InstallDirOverride, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                     ToolTip="Defaults to C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers2" />
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="6" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox Grid.Column="0"
+                                                         Text="{Binding Bridge.Se2InstallDirOverride, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                         ToolTip="Auto-detects Steam libraries on all drives; set manually only if needed." />
+                                                <Button Grid.Column="2"
+                                                        Content="Browse..."
+                                                        Command="{Binding Bridge.BrowseSe2InstallDirCommand}"
+                                                        Padding="8,3"
+                                                        FontSize="11" />
+                                            </Grid>
                                         </StackPanel>
 
                                         <StackPanel Margin="0,0,0,10">
                                             <TextBlock Text="Plugin DLL Path Override" Style="{StaticResource MutedLabelStyle}" Margin="0,0,0,3" />
-                                            <TextBox Text="{Binding Bridge.PluginDllPathOverride, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                     ToolTip="Auto-resolves beside app executable or under companion\SE2CombatDirectorBridge\bin." />
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="6" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox Grid.Column="0"
+                                                         Text="{Binding Bridge.PluginDllPathOverride, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                         ToolTip="Auto-resolves SE2CombatDirectorBridge.dll next to the app executable." />
+                                                <Button Grid.Column="2"
+                                                        Content="Browse..."
+                                                        Command="{Binding Bridge.BrowsePluginDllCommand}"
+                                                        Padding="8,3"
+                                                        FontSize="11" />
+                                            </Grid>
                                         </StackPanel>
 
                                         <CheckBox Content="Auto-poll live telemetry (2.5 s)"
