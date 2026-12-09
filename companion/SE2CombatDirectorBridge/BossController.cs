@@ -166,6 +166,7 @@ internal sealed class BossController
             overrideWeaponMode: null,
             overrideHealth: null,
             overrideEscorts: null,
+            overrideSpawnDistanceMeters: null,
             rng);
 
         if (ok)
