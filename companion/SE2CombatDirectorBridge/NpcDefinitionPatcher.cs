@@ -49,9 +49,7 @@ using SE2CombatDirector.Contracts.Profiles;
 /// </summary>
 internal sealed class NpcDefinitionPatcher
 {
-    private const int MaxActiveGhostSnipers = 2;
-    private const string JetpackFlightHoldFireReason = "jetpack-flight";
-    private static readonly TimeSpan JetpackFireLockTickInterval = TimeSpan.FromMilliseconds(33);
+    private const int MaxActiveGhostSnipers = 3;
     private static readonly TimeSpan GhostSniperShotCooldown = TimeSpan.FromSeconds(1.85);
     private static readonly TimeSpan GhostSniperReloadTime = TimeSpan.FromSeconds(3.0);
     private const int GhostSniperMagazineCapacity = 3;
@@ -74,7 +72,6 @@ internal sealed class NpcDefinitionPatcher
 
     private readonly VanillaDefinitionSnapshotStore _snapshots;
     private readonly VirtualEffectiveHpController _virtualHp;
-    private readonly Func<Action, TimeSpan, bool>? _tryEnqueueDelayed;
 
     private readonly HashSet<Entity> _configuredNpcs = new();
     private readonly HashSet<Entity> _rifleSpreadConfiguredNpcs = new(ReferenceEqualityComparer.Instance);
@@ -85,7 +82,6 @@ internal sealed class NpcDefinitionPatcher
     private readonly Dictionary<Entity, HashSet<string>> _weaponSuppressionReasons = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Entity, (int Ammo, bool HasUnlimitedAmmo, TimeSpan CooldownTime)> _savedWeaponSuppressionState = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Entity, float> _npcAccuracyMultipliers = new(ReferenceEqualityComparer.Instance);
-    private bool _jetpackFireLockLoopScheduled;
     private readonly HashSet<Entity> _malfunctionShieldedNpcs = new();
     private readonly HashSet<Entity> _announcedMalfunctionNpcs = new();
     private readonly Dictionary<NPCComponent, NPCDefinition> _originalNpcDefinitions = new();
@@ -127,7 +123,7 @@ internal sealed class NpcDefinitionPatcher
     {
         _snapshots = snapshots ?? throw new ArgumentNullException(nameof(snapshots));
         _virtualHp = virtualHp ?? throw new ArgumentNullException(nameof(virtualHp));
-        _tryEnqueueDelayed = tryEnqueueDelayed;
+        _ = tryEnqueueDelayed;
     }
 
     public int TrackedPluginNpcCount
@@ -254,6 +250,17 @@ internal sealed class NpcDefinitionPatcher
             ?? Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, fallbackGuid);
     }
 
+    public PrefabDefinition? PickNativeBoatmanGroundPrefab(DefinitionManager dm, Random rng)
+    {
+        if (Se2DefinitionHelper.TryGetDef<NPCSpawnTableDefinition>(dm, Se2DefinitionHelper.VanillaGuids.BoatmanColourVariants) is { } tbl &&
+            tbl.Pick(rng) is { } picked)
+        {
+            return picked;
+        }
+
+        return Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, Se2DefinitionHelper.VanillaGuids.BoatmanMalePrefab);
+    }
+
     public BehaviorTreeDefinition? ResolveDefaultTreeForPrefab(
         DefinitionManager dm,
         PrefabDefinition? npcPrefab,
@@ -333,7 +340,6 @@ internal sealed class NpcDefinitionPatcher
         RefreshPendingInitialThreats(serverSession);
         ProcessTacticalTargetPriorities(serverSession, player);
         MaintainGhostSnipersWeaponAndStandoff(serverSession, player);
-        MaintainAirborneJetpackFireLock(serverSession);
         MaintainBackpackMalfunctionShields();
     }
 
@@ -610,16 +616,14 @@ internal sealed class NpcDefinitionPatcher
     {
         try
         {
-            // Clear active target lock so ShootAtTargetNode immediately stops firing bursts while airborne on jetpacks or blinded by smoke.
+            // Only wipe perception targets when smoke genuinely blinds the shooter; generic suppression should not strip target lock.
             if (serverSession is not null &&
+                string.Equals(latestReason, "smoke", StringComparison.Ordinal) &&
                 Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession) is { } perception &&
                 perception.GetPerceptionState(npcEntity) is { } percState)
             {
                 percState.ClearTargets();
-                if (string.Equals(latestReason, "smoke", StringComparison.Ordinal))
-                {
-                    percState.RestoreAlertness(AlertnessState.Cautious, 0.35f);
-                }
+                percState.RestoreAlertness(AlertnessState.Cautious, 0.35f);
             }
 
             var tools = Se2DefinitionHelper.FindComponentOnEntity<ToolsComponent>(npcEntity);
@@ -682,71 +686,6 @@ internal sealed class NpcDefinitionPatcher
         catch
         {
         }
-    }
-
-    private void MaintainAirborneJetpackFireLock(Session serverSession)
-    {
-        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
-        if (identities is null) return;
-
-        var dm = Singleton<DefinitionManager>.Instance;
-        var anyJetpackHostileAlive = false;
-
-        foreach (var life in Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities))
-        {
-            var entity = life.Entity;
-            if (entity is null) continue;
-
-            var isJetpack = Se2DefinitionHelper.IsJetpackNpc(dm, entity);
-            if (isJetpack)
-            {
-                anyJetpackHostileAlive = true;
-            }
-
-            var charPhys = Se2DefinitionHelper.FindComponentOnEntity<CharacterPhysicsComponent>(entity);
-            var isUsingJetpackInAir = false;
-            if (charPhys is not null && charPhys.Data.TryGet<CharacterPhysicsState>(out var physState))
-            {
-                isUsingJetpackInAir = physState.State == CharacterState.Floating ||
-                                      (isJetpack && !physState.Supported && physState.State != CharacterState.OnGround);
-            }
-
-            if (isUsingJetpackInAir)
-            {
-                SetWeaponFireSuppressed(entity, JetpackFlightHoldFireReason, suppressed: true, serverSession);
-            }
-            else if (_weaponSuppressionReasons.TryGetValue(entity, out var reasons) &&
-                     reasons.Contains(JetpackFlightHoldFireReason))
-            {
-                SetWeaponFireSuppressed(entity, JetpackFlightHoldFireReason, suppressed: false, serverSession);
-            }
-        }
-
-        if (anyJetpackHostileAlive)
-        {
-            ScheduleJetpackFireLockLoopIfNeeded();
-        }
-    }
-
-    private void ScheduleJetpackFireLockLoopIfNeeded()
-    {
-        if (_jetpackFireLockLoopScheduled || _tryEnqueueDelayed is null) return;
-        if (_tryEnqueueDelayed(TickJetpackFireLockOnGameThread, JetpackFireLockTickInterval))
-        {
-            _jetpackFireLockLoopScheduled = true;
-        }
-    }
-
-    private void TickJetpackFireLockOnGameThread()
-    {
-        _jetpackFireLockLoopScheduled = false;
-        var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene());
-        if (serverSession is null || serverSession.IsUnloading)
-        {
-            return;
-        }
-
-        MaintainAirborneJetpackFireLock(serverSession);
     }
 
     public void RegisterCustomBossEntity(Entity bossEntity, PerceptionProfileDefinition? customBaselinePerception, float baseVisionMeters)

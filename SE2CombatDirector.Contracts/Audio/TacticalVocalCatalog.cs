@@ -86,6 +86,16 @@ public static class TacticalVocalCatalog
         public const string WingmanBossCallout = "WingmanBossCallout";
         public const string WingmanGrenadeCallout = "WingmanGrenadeCallout";
         public const string WingmanCooldownClear = "WingmanCooldownClear";
+
+        // Guided War Demo 5-Wave Male Announcer Broadcasts
+        public const string WarDemoAnnouncePrep = "WarDemoAnnouncePrep";
+        public const string WarDemoAnnounceWave1 = "WarDemoAnnounceWave1";
+        public const string WarDemoAnnounceWave2 = "WarDemoAnnounceWave2";
+        public const string WarDemoAnnounceWave3 = "WarDemoAnnounceWave3";
+        public const string WarDemoAnnounceWave4 = "WarDemoAnnounceWave4";
+        public const string WarDemoAnnounceWave5 = "WarDemoAnnounceWave5";
+        public const string WarDemoAnnounceCooldown = "WarDemoAnnounceCooldown";
+        public const string WarDemoAnnounceComplete = "WarDemoAnnounceComplete";
     }
 
     private sealed record CuePoolDefinition(
@@ -617,7 +627,7 @@ public static class TacticalVocalCatalog
                 [
                     "Sniper on the ridgeline — watch your cover! Riflemen closing in!",
                     "Heads up, sniper on the ridgeline and a pincer squad pushing close!",
-                    "Incoming threat: close pincer squad with two Ghost Snipers on the ridgeline!"
+                    "Incoming threat: close pincer squad with three Ghost Snipers on the ridgeline!"
                 ]),
 
             [CueKeys.WingmanParatrooperCallout] = new(
@@ -626,7 +636,7 @@ public static class TacticalVocalCatalog
                 UseRadioSquelch: true,
                 [
                     "Heads up, incoming paratroopers — look up at a hundred meters!",
-                    "Incoming paratroopers! Eight gliding down slow overhead!",
+                    "Incoming paratroopers! Ten gliding down slow overhead!",
                     "Eyes to the sky — incoming paratroopers descending from a hundred meters!"
                 ]),
 
@@ -665,9 +675,9 @@ public static class TacticalVocalCatalog
                 TacticalCuePriority.HighAlert,
                 UseRadioSquelch: true,
                 [
-                    "Incoming threat: smoke screen and armored Boatman jetpack squad!",
-                    "Next wave: tactical smoke and jetpack Boatmen pushing in!",
-                    "Brace up — orbital smoke and armored jetpack assault incoming!"
+                    "Incoming threat: downward rocket strikes and armored Boatman jetpack squad!",
+                    "Next wave: ground and jetpack Boatmen pushing in — stay mobile!",
+                    "Brace up — armored Boatman assault and downward rocket bombardment inbound!"
                 ]),
 
             [CueKeys.WingmanCooldownClear] = new(
@@ -675,9 +685,74 @@ public static class TacticalVocalCatalog
                 TacticalCuePriority.Operations,
                 UseRadioSquelch: true,
                 [
-                    "Wave clear! One-minute breather — reload and check medkits.",
-                    "Area clear! Taking a sixty-second cooldown — ammo topped up.",
-                    "Hostiles cleared! One minute until next threat — catch your breath."
+                    "Wave clear! Thirty-second breather — reload and check medkits.",
+                    "Area clear! Taking a thirty-second cooldown — ammo topped up.",
+                    "Hostiles cleared! Thirty seconds until next threat — catch your breath."
+                ]),
+
+            // === Guided War Demo Male Wave Announcer Broadcasts ===
+            [CueKeys.WarDemoAnnouncePrep] = new(
+                TacticalVoicePersona.WarAnnouncerMale,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: false,
+                [
+                    "Attention! War Demo active. Fifteen seconds to equip your rifle and medkits. Wave one imminent!"
+                ]),
+
+            [CueKeys.WarDemoAnnounceWave1] = new(
+                TacticalVoicePersona.WarAnnouncerMale,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: false,
+                [
+                    "Wave one! Pincer riflemen and three Ghost Snipers advancing!"
+                ]),
+
+            [CueKeys.WarDemoAnnounceWave2] = new(
+                TacticalVoicePersona.WarAnnouncerMale,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: false,
+                [
+                    "Wave two! Ten paratroopers dropping overhead!"
+                ]),
+
+            [CueKeys.WarDemoAnnounceWave3] = new(
+                TacticalVoicePersona.WarAnnouncerMale,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: false,
+                [
+                    "Wave three! Contested supply air-drop inbound — raiders closing fast!"
+                ]),
+
+            [CueKeys.WarDemoAnnounceWave4] = new(
+                TacticalVoicePersona.WarAnnouncerMale,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: false,
+                [
+                    "Wave four! Heavy Boatmen and jetpack squad inbound!"
+                ]),
+
+            [CueKeys.WarDemoAnnounceWave5] = new(
+                TacticalVoicePersona.WarAnnouncerMale,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: false,
+                [
+                    "Final wave! Heavy Boatman Commander and escort guards entering the battle!"
+                ]),
+
+            [CueKeys.WarDemoAnnounceCooldown] = new(
+                TacticalVoicePersona.WarAnnouncerMale,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: false,
+                [
+                    "Wave clear! Thirty-second cooldown. Gather supplies and prepare for the next wave."
+                ]),
+
+            [CueKeys.WarDemoAnnounceComplete] = new(
+                TacticalVoicePersona.WarAnnouncerMale,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: false,
+                [
+                    "War Demo complete! Outstanding combat performance, pilot!"
                 ])
         };
 
@@ -706,7 +781,8 @@ public static class TacticalVocalCatalog
                 ? pool.Lines[picker.Next(pool.Lines.Length)]
                 : explicitSpokenText.Trim();
             var persona = ApplyVoiceStyle(preferredPersona ?? pool.DefaultPersona, voiceStyle);
-            var squelch = pool.UseRadioSquelch || persona != TacticalVoicePersona.AthenaShipAi;
+            var isDirectVoice = persona is TacticalVoicePersona.AthenaShipAi or TacticalVoicePersona.WarAnnouncerMale;
+            var squelch = !isDirectVoice && (pool.UseRadioSquelch || persona != pool.DefaultPersona);
             return new ResolvedTacticalVocal(effectiveKey, line, persona, pool.Priority, squelch);
         }
 
@@ -714,16 +790,21 @@ public static class TacticalVocalCatalog
             ? effectiveKey.Replace('_', ' ')
             : explicitSpokenText.Trim();
         var fallbackPersona = ApplyVoiceStyle(preferredPersona ?? TacticalVoicePersona.AthenaShipAi, voiceStyle);
+        var isDirectFallback = fallbackPersona is TacticalVoicePersona.AthenaShipAi or TacticalVoicePersona.WarAnnouncerMale;
         return new ResolvedTacticalVocal(
             effectiveKey,
             fallbackText,
             fallbackPersona,
             TacticalCuePriority.Operations,
-            fallbackPersona != TacticalVoicePersona.AthenaShipAi);
+            !isDirectFallback);
     }
 
     public static bool IsSwatBuddyCue(string cueKey) =>
         cueKey.StartsWith("Wingman", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsWarDemoAnnouncerCue(string cueKey) =>
+        !string.IsNullOrWhiteSpace(cueKey) &&
+        cueKey.StartsWith("WarDemoAnnounce", StringComparison.OrdinalIgnoreCase);
 
     public static bool IsOrdnanceCue(string cueKey) =>
         string.Equals(cueKey, CueKeys.ArtilleryInbound, StringComparison.OrdinalIgnoreCase) ||
@@ -732,12 +813,20 @@ public static class TacticalVocalCatalog
         string.Equals(cueKey, CueKeys.ShipCombatEvasive, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(cueKey, CueKeys.GrenadeInbound, StringComparison.OrdinalIgnoreCase);
 
-    private static TacticalVoicePersona ApplyVoiceStyle(TacticalVoicePersona candidate, TacticalRadioVoiceStyle style) => style switch
+    private static TacticalVoicePersona ApplyVoiceStyle(TacticalVoicePersona candidate, TacticalRadioVoiceStyle style)
     {
-        TacticalRadioVoiceStyle.ShipAiAthenaOnly => TacticalVoicePersona.AthenaShipAi,
-        TacticalRadioVoiceStyle.MilitaryCommandAndSwat => candidate == TacticalVoicePersona.AthenaShipAi
-            ? TacticalVoicePersona.ArtemisOverwatch
-            : candidate,
-        _ => candidate
-    };
+        if (candidate == TacticalVoicePersona.WarAnnouncerMale)
+        {
+            return TacticalVoicePersona.WarAnnouncerMale;
+        }
+
+        return style switch
+        {
+            TacticalRadioVoiceStyle.ShipAiAthenaOnly => TacticalVoicePersona.AthenaShipAi,
+            TacticalRadioVoiceStyle.MilitaryCommandAndSwat => candidate == TacticalVoicePersona.AthenaShipAi
+                ? TacticalVoicePersona.ArtemisOverwatch
+                : candidate,
+            _ => candidate
+        };
+    }
 }

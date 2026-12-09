@@ -699,19 +699,34 @@ internal sealed class WingmanCompanionController
 
             var pan = ComputeStereoPan(player, curWt.Position);
 
-            // Track Wingman taking heavy fire
+            // Track Wingman taking heavy fire (checks virtual HP shield pool first, then native CharacterLifeComponent HP).
             var talkative = _settings.EnableTalkativeComms;
-            var wLife = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(w.Entity);
-            if (wLife is not null && wLife.IsAlive && wLife.MaxHealth > 1f)
+            var dropFrac = talkative ? 0.12 : 0.15;
+            if (_virtualHp.TryGetState(w.Entity, out var curVHp, out var maxVHp) && maxVHp > 1.0)
             {
-                if (w.LastKnownHealth > 0f && (w.LastKnownHealth - wLife.Health) >= (wLife.MaxHealth * (talkative ? 0.12f : 0.15f)) && now >= w.NextTakingFireCueUtc)
+                if (w.LastKnownHealth > 0f && (w.LastKnownHealth - curVHp) >= (maxVHp * dropFrac) && now >= w.NextTakingFireCueUtc)
                 {
                     w.NextTakingFireCueUtc = now.AddSeconds(talkative ? 19.0 : 25.0);
                     RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanTakingFire, w.IsFemale, pan);
                     if (talkative) WingmanSpatialBarkRequested?.Invoke(curWt);
                 }
 
-                w.LastKnownHealth = wLife.Health;
+                w.LastKnownHealth = (float)curVHp;
+            }
+            else
+            {
+                var wLife = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(w.Entity);
+                if (wLife is not null && wLife.IsAlive && wLife.MaxHealth > 1f)
+                {
+                    if (w.LastKnownHealth > 0f && (w.LastKnownHealth - wLife.Health) >= (wLife.MaxHealth * dropFrac) && now >= w.NextTakingFireCueUtc)
+                    {
+                        w.NextTakingFireCueUtc = now.AddSeconds(talkative ? 19.0 : 25.0);
+                        RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanTakingFire, w.IsFemale, pan);
+                        if (talkative) WingmanSpatialBarkRequested?.Invoke(curWt);
+                    }
+
+                    w.LastKnownHealth = wLife.Health;
+                }
             }
 
             // 2. Select highest-priority living hostile (favoring threats close to the player or Wingman)
@@ -1053,7 +1068,6 @@ internal sealed class WingmanCompanionController
 
         Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(w.Entity)?.Stop();
         _smokeAndWeather.SpawnFlashBurst(clientSession, startPos + (localUp * 0.6), Quaternion.Identity);
-        _smokeAndWeather.SpawnSmokeCloud(clientSession, startPos + (localUp * 0.5), Quaternion.Identity, 2.0, 2.0, 0.55f, "CD_WingmanJetpackIgnite");
 
         _activeJetpackArcs.Add(new WingmanJetpackArc(
             w,
@@ -1120,12 +1134,6 @@ internal sealed class WingmanCompanionController
                     ? arc.TargetPos + (camFwd * 5.0)
                     : arc.TargetPos;
                 wtComp.WorldTransform = Se2DefinitionHelper.CreateOrientedTransform(pos, facePos, arc.LocalUp);
-            }
-
-            if (!arc.MidFlightPuffSpawned && t >= 0.48)
-            {
-                arc.MidFlightPuffSpawned = true;
-                _smokeAndWeather.SpawnSmokeCloud(clientSession, pos, Quaternion.Identity, 1.5, 1.8, 0.45f, "CD_WingmanJetpackTrail");
             }
 
             if (t >= 1.0)
@@ -1220,6 +1228,5 @@ internal sealed class WingmanCompanionController
         public DateTime StartUtc { get; } = startUtc;
         public double DurationSeconds { get; } = durationSeconds;
         public double ArcApexMeters { get; } = arcApexMeters;
-        public bool MidFlightPuffSpawned { get; set; }
     }
 }

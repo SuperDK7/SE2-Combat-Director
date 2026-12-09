@@ -321,7 +321,7 @@ internal sealed class SmokeAndWeatherDirector
         return (fireHandle, smokeHandle);
     }
 
-    public void ExtinguishSupplyBeacon(ParticleEffectHandle? fireHandle, ParticleEffectHandle? smokeHandle)
+    public void ExtinguishSupplyBeacon(ParticleEffectHandle? fireHandle, ParticleEffectHandle? smokeHandle, bool killParticlesImmediately = false)
     {
         for (var i = _activeAuxiliaryEffects.Count - 1; i >= 0; i--)
         {
@@ -334,12 +334,14 @@ internal sealed class SmokeAndWeatherDirector
 
         if (fireHandle is not null)
         {
-            StopAndDisposeGracefully(fireHandle);
+            if (killParticlesImmediately) DisposeEffectNow(fireHandle);
+            else StopAndDisposeGracefully(fireHandle);
         }
 
         if (smokeHandle is not null)
         {
-            StopAndDisposeGracefully(smokeHandle);
+            if (killParticlesImmediately) DisposeEffectNow(smokeHandle);
+            else StopAndDisposeGracefully(smokeHandle);
         }
     }
 

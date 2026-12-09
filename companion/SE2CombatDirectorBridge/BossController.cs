@@ -303,7 +303,7 @@ internal sealed class BossController
         var escortsCount = Math.Clamp(
             overrideEscorts ?? (int)Math.Round(_settings.EscortGuardCount.Resolve(rng), MidpointRounding.AwayFromZero),
             0,
-            Math.Min(4, Math.Max(0, cap - 1)));
+            Math.Min(8, Math.Max(0, cap - 1)));
 
         var playerPos = player.PlayerPosition!.Value;
         var anchorUp = Se2DefinitionHelper.ResolveLocalUp(player);

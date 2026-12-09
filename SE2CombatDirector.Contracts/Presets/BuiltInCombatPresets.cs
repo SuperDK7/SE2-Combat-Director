@@ -618,7 +618,7 @@ public static class BuiltInCombatPresets
     {
         PresetId = WarDemoId,
         ProfileName = "WAR DEMO — Shock & Awe",
-        Description = "Guided 5-wave battlefield showcase (2-min waves, 10 NPC max, 1-min clear/cooldown between waves): starter Rifle/Ammo/Medkit loadout, 650 HP hero survivability, talkative Valkyrie-1 buddy, auto Night Vision when dark, and random later-wave storms/fog.",
+        Description = "Guided 5-wave battlefield showcase (1-min waves, 12 NPC max, 30s cooldown between waves, Male Wave Announcer, downward rocket bombardment): starter Rifle/Ammo/Medkit loadout, 650 HP hero survivability, talkative Valkyrie-1 buddy, auto Night Vision when dark, and random storms/fog.",
         Npc = new NpcCombatSettings
         {
             SightRangeMeters = StatSetting.Random(95.0, 135.0),
@@ -630,7 +630,7 @@ public static class BuiltInCombatPresets
             HealthMultiplier = StatSetting.Random(0.8, 2.1),
             MoveSpeedMultiplier = StatSetting.Random(0.95, 1.3),
             SquadAlertRadiusMeters = StatSetting.Fixed(95.0),
-            SquadSize = StatSetting.Random(6.0, 8.0),
+            SquadSize = StatSetting.Random(8.0, 10.0),
             BoatmanRatioPercent = StatSetting.Random(25.0, 45.0),
             JetpackRatioPercent = StatSetting.Random(30.0, 55.0),
             EnableExtraSpawns = false,
@@ -640,7 +640,7 @@ public static class BuiltInCombatPresets
             GhostSnipers = new GhostSniperSettings
             {
                 Enabled = true,
-                SniperSharePercent = StatSetting.Fixed(20.0),
+                SniperSharePercent = StatSetting.Fixed(30.0),
                 SightRangeMeters = StatSetting.Fixed(175.0),
                 EngagementRangeMeters = StatSetting.Fixed(130.0),
                 AccuracyMultiplier = StatSetting.Fixed(1.18),
@@ -676,8 +676,8 @@ public static class BuiltInCombatPresets
         Loot = CreateLootPreset(LootPresetMode.SupplyLine),
         SmokeAndWeather = new SmokeAndWeatherSettings
         {
-            EnableNpcSmoke = true,
-            SmokeOnWaveArrival = true,
+            EnableNpcSmoke = false,
+            SmokeOnWaveArrival = false,
             SmokeDurationSeconds = StatSetting.Fixed(22.0),
             SmokeRadiusMeters = StatSetting.Fixed(9.0),
             SmokeParticleScale = StatSetting.Fixed(2.6),
@@ -692,12 +692,12 @@ public static class BuiltInCombatPresets
         {
             EnableNativeKeenGrenadesWhenDetected = true,
             EnableNpcGrenades = true,
-            GrenadeFrequencySeconds = StatSetting.Fixed(11.0),
+            GrenadeFrequencySeconds = StatSetting.Fixed(12.0),
             GrenadeFuseSeconds = StatSetting.Fixed(2.2),
             GrenadeDamageMultiplier = StatSetting.Fixed(1.0),
             EnableNpcFlashbangSubstitute = true,
             EnableSimulatedGrenadeExplosions = true,
-            SimulatedExplosionScatterMeters = StatSetting.Random(7.5, 15.0),
+            SimulatedExplosionScatterMeters = StatSetting.Random(12.0, 20.0),
             ProtectPlayerGridsFromSimulatedGrenades = true,
             DisableGrenadeVoxelDamage = true,
             DisableVoxelCraterDamage = true,
@@ -722,8 +722,8 @@ public static class BuiltInCombatPresets
                 DropTarget = ParatrooperDropTarget.Player,
                 DropPattern = ParatrooperDropPattern.PerimeterCircle,
                 DropHeightMeters = StatSetting.Fixed(105.0),
-                SquadSize = StatSetting.Fixed(8.0),
-                SpawnArrivalSmokeAndFlare = true,
+                SquadSize = StatSetting.Fixed(10.0),
+                SpawnArrivalSmokeAndFlare = false,
                 UseJetpackAirborneTroopers = true,
                 JetpackTrooperSharePercent = 65.0
             },
@@ -735,7 +735,7 @@ public static class BuiltInCombatPresets
                 BossSightRangeMeters = StatSetting.Fixed(140.0),
                 BossAccuracyMultiplier = StatSetting.Fixed(1.35),
                 BossSpeedMultiplier = StatSetting.Fixed(1.2),
-                EscortGuardCount = StatSetting.Fixed(4.0),
+                EscortGuardCount = StatSetting.Fixed(6.0),
                 EnableJetpackBoss = true,
                 JetpackEscortSharePercent = 100.0
             },
@@ -781,7 +781,7 @@ public static class BuiltInCombatPresets
         },
         Safety = new SafetyGuardSettings
         {
-            MaxActivePluginNpcs = 10,
+            MaxActivePluginNpcs = 12,
             AutoDespawnDistanceMeters = 350.0,
             MaxSpawnsPerFrame = BridgeProtocolConstants.MaxSpawnsPerFrame,
             DespawnPluginNpcsOnSaveOrUnload = true,

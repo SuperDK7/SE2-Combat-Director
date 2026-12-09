@@ -323,6 +323,10 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.Equal(2, bridge.AppliedProfiles.Count);
         Assert.True(bridge.AppliedProfiles[1].Campaign.Wingman.Enabled);
         Assert.Equal(WingmanOrderMode.FollowAndAssist, bridge.AppliedProfiles[1].Campaign.Wingman.Order);
+        Assert.True(bridge.AppliedProfiles[1].Audio.EnableCompanionRadioComms);
+        Assert.True(bridge.AppliedProfiles[1].Audio.EnableWindowsTtsRadioAnnouncer);
+        Assert.True(bridge.AppliedProfiles[1].Audio.EnableSwatWingmanComms);
+        Assert.True(bridge.AppliedProfiles[1].Audio.EnableEnhancedNpcVoiceBarks);
 
         vm.CampaignAndAllies.WingmanEnabled = false;
         for (var i = 0; i < 10 && bridge.AppliedProfiles.Count < 3; i++)

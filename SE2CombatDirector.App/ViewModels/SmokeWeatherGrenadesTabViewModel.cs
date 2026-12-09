@@ -390,7 +390,7 @@ public sealed class SmokeWeatherGrenadesTabViewModel : SettingsSectionViewModelB
     }
 
     public string NativeKeenGrenadesStatusText => NativeKeenGrenadesDetected
-        ? "Native SE2 4.1.1+ Frag & Flashbang throwables detected in DefinitionManager (legacy downward-rocket fallback auto-suppressed while active)."
+        ? "Native SE2 4.1.1+ Frag & Flashbang throwables detected in DefinitionManager (downward-rocket strikes mix in automatically when Simulated Explosions are enabled)."
         : "Not present in current SE2 install (auto-scanner checks DefinitionManager on world load).";
 
     public void LoadFrom(SmokeAndWeatherSettings smokeAndWeather, GrenadeSettings grenades)

@@ -327,28 +327,26 @@ internal sealed class GrenadeSupport
         Session? clientSession,
         Se2WorldContextScanner.PlayerContextInfo player,
         CombatDirectorProfile profile,
-        Random rng)
+        Random rng) =>
+        TriggerDownwardRocketExplosionAction(serverSession, clientSession, player, profile, rng, announceInbound: true);
+
+    public (bool Ok, string Message) TriggerDownwardRocketExplosionAction(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        Random rng,
+        bool announceInbound = false)
     {
         if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
         {
-            return (false, "Cannot trigger grenade throw - no active server session or player position.");
+            return (false, "Cannot trigger downward rocket explosion - no active server session or player position.");
         }
 
         var playerPos = player.PlayerPosition.Value;
         var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
         var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
-        var impactPos = ResolveSafeExplosionImpactPoint(serverSession, profile, player, playerPos, localUp, fwd, right, minDist: 11.0, maxDist: 17.0, rng);
-
-        // Prefer real SE2 4.1.1 armed FragGrenadeItem_Server detonation first so the client always renders full 3D FMOD explosion SFX + shrapnel VFX.
-        if (_nativeGrenadesDetected && _settings.EnableNativeKeenGrenadesWhenDetected)
-        {
-            if (TryLaunchArcingBattlefieldFrag(serverSession, playerPos, impactPos, localUp, fwd, sourcePos: null, rng))
-            {
-                GrenadeCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.GrenadeInbound);
-                SpatialGrenadeBarkRequested?.Invoke(Se2DefinitionHelper.CreateOrientedTransform(impactPos + (localUp * 4.0), impactPos, localUp), false);
-                return (true, "Spawned armed SE2 4.1.1 FragGrenadeItem_Server explosion ahead of player.");
-            }
-        }
+        var impactPos = ResolveSafeExplosionImpactPoint(serverSession, profile, player, playerPos, localUp, fwd, right, minDist: 10.0, maxDist: 18.0, rng);
 
         var simOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
         _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), simOrient);
@@ -362,11 +360,15 @@ internal sealed class GrenadeSupport
             clearPendingFlag: false);
         if (fired)
         {
-            GrenadeCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.GrenadeInbound);
-            return (true, "Triggered rocket-simulated grenade ground explosion ahead of player.");
+            if (announceInbound)
+            {
+                GrenadeCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.GrenadeInbound);
+            }
+
+            return (true, "Triggered downward rocket ground explosion near player.");
         }
 
-        return (true, "Triggered simulated grenade visual burst (no active projectile source entity in range).");
+        return (true, "Triggered downward rocket visual burst (no active projectile source entity in range).");
     }
 
     public void ClearTrackedState(Session? serverSession)
@@ -480,10 +482,12 @@ internal sealed class GrenadeSupport
         var hasThrowerWt = Se2WorldContextScanner.TryReadWorldTransform(thrower, out var throwerWt);
         Vector3D? throwerOrigin = hasThrowerWt ? throwerWt.Position : null;
 
-        // In SE2 4.1.1+, launch a real physical FragGrenadeItem_Server onto impactPos so Keen's server+client explosion
-        // pipeline plays full 3D FMOD explosion SFX, shrapnel, and blast shockwave (with voxel craters disabled when configured).
-        if (_nativeGrenadesDetected &&
-            _settings.EnableNativeKeenGrenadesWhenDetected &&
+        // Mix ~30% arcing SE2 4.1.1 native FragGrenadeItem_Server throws alongside ~70% fuse-telegraphed downward rocket bombardment
+        // so players experience both close-range frag grenades and dramatic downward rocket strikes.
+        var mixNativeArcFrag = _nativeGrenadesDetected &&
+                               _settings.EnableNativeKeenGrenadesWhenDetected &&
+                               rng.NextDouble() < 0.30;
+        if (mixNativeArcFrag &&
             TryLaunchArcingBattlefieldFrag(serverSession, playerPos, impactPos, localUp, fwd, throwerOrigin, rng))
         {
             _lastExplosionTriggerUtc = nowUtc;
@@ -511,7 +515,7 @@ internal sealed class GrenadeSupport
         var updatedRemaining = Math.Max(0, _remainingGrenadesByNpc.GetValueOrDefault(thrower, maxPerNpc) - 1);
         _remainingGrenadesByNpc[thrower] = updatedRemaining;
 
-        var grenadeRadius = Math.Clamp(_settings.SimulatedGrenadeExplosionRadiusMeters, 0.5, 4.0);
+        var grenadeRadius = Math.Clamp(Math.Max(2.6, _settings.SimulatedGrenadeExplosionRadiusMeters), 2.6, 4.0);
         var disableVoxel = _settings.DisableVoxelCraterDamage || _settings.DisableGrenadeVoxelDamage;
         var maxHardness = disableVoxel ? 0 : Math.Clamp(_settings.GrenadeMaxVoxelHardness, 0, 10);
         BridgeDiagnosticsLogger.Info(
@@ -565,7 +569,7 @@ internal sealed class GrenadeSupport
             if (sourceEntity is null || !Se2WorldContextScanner.TryReadWorldTransform(sourceEntity, out var sourceWt))
             {
                 var fallbackOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + tangentFwd, localUp).Orientation;
-                _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, impactPos, fallbackOrient, durationSeconds: 6.0, smokeScale: 1.5f);
+                _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), fallbackOrient);
                 return false;
             }
 
@@ -1188,7 +1192,7 @@ internal sealed class GrenadeSupport
 
     private void ApplyTemporaryGrenadeExplosionOverride(DefinitionManager dm)
     {
-        var grenadeRadius = Math.Clamp(_settings.SimulatedGrenadeExplosionRadiusMeters, 0.5, 4.0);
+        var grenadeRadius = Math.Clamp(Math.Max(2.6, _settings.SimulatedGrenadeExplosionRadiusMeters), 2.6, 4.0);
         var radiusScale = grenadeRadius / 3.0;
         var disableVoxel = _settings.DisableVoxelCraterDamage || _settings.DisableGrenadeVoxelDamage;
         var maxHardness = disableVoxel ? 0 : Math.Clamp(_settings.GrenadeMaxVoxelHardness, 0, 10);

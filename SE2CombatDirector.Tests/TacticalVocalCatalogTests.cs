@@ -99,4 +99,37 @@ public sealed class TacticalVocalCatalogTests
             rng: rng);
         Assert.Equal(TacticalVoicePersona.AthenaShipAi, athenaOnly.Persona);
     }
+
+    [Theory]
+    [InlineData(TacticalVocalCatalog.CueKeys.WarDemoAnnouncePrep)]
+    [InlineData(TacticalVocalCatalog.CueKeys.WarDemoAnnounceWave1)]
+    [InlineData(TacticalVocalCatalog.CueKeys.WarDemoAnnounceWave2)]
+    [InlineData(TacticalVocalCatalog.CueKeys.WarDemoAnnounceWave3)]
+    [InlineData(TacticalVocalCatalog.CueKeys.WarDemoAnnounceWave4)]
+    [InlineData(TacticalVocalCatalog.CueKeys.WarDemoAnnounceWave5)]
+    [InlineData(TacticalVocalCatalog.CueKeys.WarDemoAnnounceCooldown)]
+    [InlineData(TacticalVocalCatalog.CueKeys.WarDemoAnnounceComplete)]
+    public void WarDemoAnnouncerCues_RouteToWarAnnouncerMaleWithoutForcedRadioSquelch(string cueKey)
+    {
+        Assert.True(TacticalVocalCatalog.IsWarDemoAnnouncerCue(cueKey));
+        Assert.False(TacticalVocalCatalog.IsWarDemoAnnouncerCue(TacticalVocalCatalog.CueKeys.WingmanSniperCallout));
+
+        foreach (var style in Enum.GetValues<TacticalRadioVoiceStyle>())
+        {
+            var resolved = TacticalVocalCatalog.Resolve(cueKey, style, rng: new Random(5));
+            Assert.Equal(TacticalVoicePersona.WarAnnouncerMale, resolved.Persona);
+            Assert.False(resolved.UseRadioSquelch);
+            Assert.False(string.IsNullOrWhiteSpace(resolved.SpokenText));
+        }
+
+        const string customCooldownLine = "Wave 2 clear! Thirty-second cooldown. Next up: wave 3.";
+        var customResolved = TacticalVocalCatalog.Resolve(
+            cueKey,
+            TacticalRadioVoiceStyle.ShipAiAthenaOnly,
+            preferredPersona: TacticalVoicePersona.WarAnnouncerMale,
+            explicitSpokenText: customCooldownLine);
+        Assert.Equal(TacticalVoicePersona.WarAnnouncerMale, customResolved.Persona);
+        Assert.Equal(customCooldownLine, customResolved.SpokenText);
+        Assert.False(customResolved.UseRadioSquelch);
+    }
 }

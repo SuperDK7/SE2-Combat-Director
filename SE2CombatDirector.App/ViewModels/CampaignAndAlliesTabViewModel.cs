@@ -222,6 +222,14 @@ public sealed partial class CampaignAndAlliesTabViewModel : SettingsSectionViewM
                     SetProperty(ref _wingmanOrder, WingmanOrderMode.FollowAndAssist, nameof(WingmanOrder));
                 }
 
+                if (value)
+                {
+                    EnableCompanionRadioComms = true;
+                    EnableWindowsTtsRadioAnnouncer = true;
+                    EnableSwatWingmanComms = true;
+                    EnableEnhancedNpcVoiceBarks = true;
+                }
+
                 WingmanDeploymentToggled?.Invoke(value);
             }
         }

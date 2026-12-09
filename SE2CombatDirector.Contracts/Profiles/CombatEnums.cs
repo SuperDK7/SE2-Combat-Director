@@ -208,7 +208,8 @@ public enum TacticalVoicePersona
     AthenaShipAi = 0,
     ArtemisOverwatch = 1,
     ValkyrieFemaleSwat = 2,
-    ReaperMaleSwat = 3
+    ReaperMaleSwat = 3,
+    WarAnnouncerMale = 4
 }
 
 /// <summary>

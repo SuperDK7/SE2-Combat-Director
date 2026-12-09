@@ -385,10 +385,10 @@ internal sealed class ParatrooperController
         // Suppress weapon firing immediately upon airborne insertion so paratroopers never shoot while descending on jetpacks.
         _npcPatcher.SetWeaponFireSuppressed(entity, ParatrooperDescentHoldFireReason, suppressed: true, serverSession);
 
-        // High-altitude orbital insertion flare & smoke cloud (~100 m up) so players immediately spot the sky drop!
+        // Clean orbital insertion flash (~100 m up) without lingering black sky smoke clouds.
         if (_settings.SpawnArrivalSmokeAndFlare)
         {
-            _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, airSpawnPos, wt.Orientation, durationSeconds: 6.5, smokeScale: 1.9f);
+            _smokeAndWeather.SpawnFlashBurst(clientSession, airSpawnPos, wt.Orientation);
         }
 
         var drop = new ActiveParatrooper(
@@ -474,19 +474,10 @@ internal sealed class ParatrooperController
                 }
             }
 
-            if (!drop.MidAirSmokeTriggered && _settings.SpawnArrivalSmokeAndFlare && agl <= 52.0 && agl > 20.0)
-            {
-                drop.MidAirSmokeTriggered = true;
-                _smokeAndWeather.SpawnSmokeCloud(drop.ClientSession, wt.Position, wt.Orientation, 5.5, 5.0, 1.35f, "CD_ParatrooperRetro");
-            }
-
             if (!drop.ArrivalSmokeTriggered && _settings.SpawnArrivalSmokeAndFlare && (landed || agl <= 4.5))
             {
                 drop.ArrivalSmokeTriggered = true;
-                _smokeAndWeather.SpawnArrivalSmokeAndFlare(
-                    drop.ClientSession,
-                    drop.GroundTarget,
-                    wt.Orientation);
+                _smokeAndWeather.SpawnFlashBurst(drop.ClientSession, drop.GroundTarget + (drop.LocalUp * 0.8), wt.Orientation);
             }
 
             if (landed)
@@ -583,7 +574,6 @@ internal sealed class ParatrooperController
         public Quaternion InitialOrientation { get; }
         public Session? ClientSession { get; }
         public DateTime SpawnedUtc { get; }
-        public bool MidAirSmokeTriggered { get; set; }
         public bool ArrivalSmokeTriggered { get; set; }
     }
 }

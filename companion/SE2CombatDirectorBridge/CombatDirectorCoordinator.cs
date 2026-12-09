@@ -124,7 +124,13 @@ internal sealed class CombatDirectorCoordinator
         _nemesisController.NemesisCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
         _wingmanController.WingmanTacticalCueRaised += (cue, persona, pan) => _audioController.PublishCue(cue, preferredPersona: persona, stereoPan: pan, isPilotingGrid: _lastPlayerPilotingGrid);
         _wingmanController.WingmanSpatialBarkRequested += wt => _audioController.PlaySpatialWingmanCombatBark(wt, _rng);
-        _warDemoDirector.DemoCueRaised += (cue, persona) => _audioController.PublishCue(cue, preferredPersona: persona, isPilotingGrid: _lastPlayerPilotingGrid, bypassCrossCueCooldown: true);
+        _warDemoDirector.DemoCueRaised += (cue, persona, spokenText) =>
+            _audioController.PublishCue(
+                cue,
+                preferredPersona: persona,
+                customSpokenText: spokenText,
+                isPilotingGrid: _lastPlayerPilotingGrid,
+                bypassCrossCueCooldown: true);
         _grenadeSupport.GrenadeCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
         _grenadeSupport.SpatialGrenadeBarkRequested += (wt, isFlash) => _audioController.PlaySpatialGrenadeOrFlashBark(wt, isFlash, _rng);
         _bossController.BossCueRaised += cue =>

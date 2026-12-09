@@ -11,6 +11,7 @@ using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.VRage.Core;
+using Keen.VRage.Core.Game.Components;
 using Keen.VRage.Core.Game.Definitions;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS;
@@ -216,14 +217,14 @@ internal sealed class ProceduralEncounterGridFactory
     {
         var blocks = new List<BlockSpec>
         {
-            new(new Vector3I(0, -1, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockMagneticPlate250, 1f),
-            new(new Vector3I(0, 0, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockArmorLightCube250, 1f),
-            new(new Vector3I(0, 1, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockCargoContainer150, 1f),
-            new(new Vector3I(0, 1, 1), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockBattery150, 1f),
-            new(new Vector3I(0, 1, -1), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockLightPanel150, 1f),
-            new(new Vector3I(1, 1, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockNeonTubeFlat250, 1f),
-            new(new Vector3I(-1, 1, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockNeonTubeFlat250, 1f),
-            new(new Vector3I(0, 2, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockAntenna150, 1f)
+            // Grid cell unit is 25 cm: MagneticPlate250 at (0,0,0), CargoContainer250 (10x10x10 cells) at (0,2,0),
+            // Battery150 (6x6x6) at (2,12,2), Antenna150 at (2,18,2), and LightPanel150 strips at (2,4,-2) & (2,4,10).
+            new(new Vector3I(0, 0, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockMagneticPlate250, 1f),
+            new(new Vector3I(0, 2, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockCargoContainer250, 1f),
+            new(new Vector3I(2, 12, 2), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockBattery150, 1f),
+            new(new Vector3I(2, 18, 2), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockAntenna150, 1f),
+            new(new Vector3I(2, 4, -2), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockLightPanel150, 1f),
+            new(new Vector3I(2, 4, 10), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockLightPanel150, 1f)
         };
 
         var pod = BuildGrid(serverSession, name, airTransform, BodyArgs.Motion.Kinematic, owner, blocks, new ColorHSV(0.08f, 0.90f, 0.95f, 1f));
@@ -279,6 +280,62 @@ internal sealed class ProceduralEncounterGridFactory
         var results = new List<T>();
         if (!Se2DefinitionHelper.IsEntityActive(gridEntity)) return results;
 
+        var seenComponents = new HashSet<T>(ReferenceEqualityComparer.Instance);
+        var visitedEntities = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
+        var pending = new Queue<Entity>();
+        pending.Enqueue(gridEntity);
+
+        while (pending.Count > 0)
+        {
+            var cur = pending.Dequeue();
+            if (!Se2DefinitionHelper.IsEntityActive(cur) || !visitedEntities.Add(cur))
+            {
+                continue;
+            }
+
+            foreach (var comp in Se2WorldContextScanner.EnumerateEntityComponents(cur))
+            {
+                if (comp is T match && seenComponents.Add(match))
+                {
+                    results.Add(match);
+                }
+            }
+
+            if (Se2DefinitionHelper.FindComponentOnEntity<CubeGridComponent>(cur) is { CubeBlockStorage: { } storage })
+            {
+                try
+                {
+                    foreach (var block in storage.GetAllCubeBlocks())
+                    {
+                        if (block?.Entity is { } blockEntity && Se2DefinitionHelper.IsEntityActive(blockEntity))
+                        {
+                            pending.Enqueue(blockEntity);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            if (Se2DefinitionHelper.FindComponentOnEntity<HierarchyComponent>(cur) is { Children: { } children })
+            {
+                try
+                {
+                    foreach (var child in children)
+                    {
+                        if (child is not null && Se2DefinitionHelper.IsEntityActive(child))
+                        {
+                            pending.Enqueue(child);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
         foreach (var entity in Se2WorldContextScanner.SafeEnumerateEntities(serverSession.Entities))
         {
             if (!Se2DefinitionHelper.IsEntityActive(entity)) continue;
@@ -290,7 +347,7 @@ internal sealed class ProceduralEncounterGridFactory
 
             foreach (var comp in Se2WorldContextScanner.EnumerateEntityComponents(entity))
             {
-                if (comp is T match)
+                if (comp is T match && seenComponents.Add(match))
                 {
                     results.Add(match);
                 }
@@ -342,6 +399,14 @@ internal sealed class ProceduralEncounterGridFactory
             var gridEntity = builder.BuildOne();
             if (Se2DefinitionHelper.IsEntityActive(gridEntity))
             {
+                try
+                {
+                    Se2DefinitionHelper.FindComponentOnEntity<CubeGridComponent>(gridEntity)?.CommitBlockChanges();
+                }
+                catch
+                {
+                }
+
                 _unclaimedGrids.Add(gridEntity);
                 return gridEntity;
             }
@@ -355,7 +420,7 @@ internal sealed class ProceduralEncounterGridFactory
         }
     }
 
-    private static void SeedGridCargo(Session serverSession, Entity gridEntity, IReadOnlyList<ItemStack> loot)
+    internal static void SeedGridCargo(Session serverSession, Entity gridEntity, IReadOnlyList<ItemStack> loot)
     {
         if (loot.Count == 0) return;
 

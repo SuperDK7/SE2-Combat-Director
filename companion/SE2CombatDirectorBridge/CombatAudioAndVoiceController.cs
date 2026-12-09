@@ -183,10 +183,14 @@ internal sealed class CombatAudioAndVoiceController
             return;
         }
 
-        // Prevent different non-critical radio cues from piling up back-to-back on the TTS speech queue.
+        // Prevent different non-critical radio cues from piling up back-to-back on the TTS speech queue,
+        // while keeping SWAT buddy banter crisp (1.8 s gap).
+        var crossCueGapSec = TacticalVocalCatalog.IsSwatBuddyCue(resolved.CueKey)
+            ? Math.Max(1.4, Math.Min(1.8, _settings.RadioCalloutCooldownSeconds * 0.75))
+            : Math.Max(3.4, _settings.RadioCalloutCooldownSeconds * 1.25);
         if (!bypassCrossCueCooldown &&
             resolved.Priority != TacticalCuePriority.CriticalOrdnance &&
-            (now - _lastAnyCuePublishedUtc).TotalSeconds < Math.Max(3.4, _settings.RadioCalloutCooldownSeconds * 1.25))
+            (now - _lastAnyCuePublishedUtc).TotalSeconds < crossCueGapSec)
         {
             return;
         }

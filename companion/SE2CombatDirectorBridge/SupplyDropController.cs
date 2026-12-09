@@ -141,7 +141,8 @@ internal sealed class SupplyDropController
             }
 
             var inventories = ResolveDropInventories(serverSession, drop);
-            if (!HasAnyItemInInventories(inventories))
+            var pastTouchdownGrace = drop.TouchdownUtc.HasValue && (now - drop.TouchdownUtc.Value).TotalSeconds >= 15.0;
+            if (!HasAnyItemInInventories(inventories) && pastTouchdownGrace)
             {
                 CloseAndExtinguishDrop(serverSession, drop, clearInventory: false);
                 _activeDrops.RemoveAt(i);
@@ -276,12 +277,7 @@ internal sealed class SupplyDropController
                 isDescending = _tryEnqueueDelayed is not null;
                 if (isDescending)
                 {
-                    _smokeAndWeather.SpawnArrivalSmokeAndFlare(
-                        clientSession,
-                        airPos,
-                        dropTransform.Orientation,
-                        durationSeconds: 7.5,
-                        smokeScale: 2.2f);
+                    _smokeAndWeather.SpawnFlashBurst(clientSession, airPos, dropTransform.Orientation);
                 }
             }
         }
@@ -289,32 +285,16 @@ internal sealed class SupplyDropController
         // Fallback path if GridBuilder is unavailable: floating container crate on the ground.
         if (!Se2DefinitionHelper.IsEntityActive(dropEntity))
         {
-            var floatingSpawner = Se2WorldContextScanner.TryFindComponent<FloatingObjectSpawnerSessionComponent>(serverSession);
-            if (floatingSpawner is null)
+            dropEntity = TrySpawnFallbackSupplyContainer(
+                serverSession,
+                stacks,
+                dropTransform,
+                burnDurationSeconds + 10.0,
+                "Supply Air-Drop",
+                out var spawnError);
+            if (dropEntity is null)
             {
-                return (false, "Cannot spawn supply drop — FloatingObjectSpawnerSessionComponent unavailable.");
-            }
-
-            var serializableStacks = new List<InventoryObjectBuilder.ItemStackSerializable>(stacks.Count);
-            foreach (var stack in stacks)
-            {
-                serializableStacks.Add(new InventoryObjectBuilder.ItemStackSerializable(stack));
-            }
-
-            try
-            {
-                dropEntity = floatingSpawner.TrySpawnContainer(new IFloatingObjectSpawner.ContainerParameters
-                {
-                    Items = serializableStacks,
-                    Transform = dropTransform,
-                    ContainerName = "Supply Air-Drop",
-                    OverrideDespawnTime = TimeSpan.FromSeconds(burnDurationSeconds + 10.0)
-                });
-            }
-            catch (Exception ex)
-            {
-                BridgeDiagnosticsLogger.Warn("SupplyDrop", "TrySpawnContainer threw an exception.", ex);
-                return (false, $"Failed spawning supply drop container: {ex.Message}");
+                return (false, spawnError ?? "Cannot spawn supply drop — FloatingObjectSpawnerSessionComponent unavailable.");
             }
         }
 
@@ -335,7 +315,7 @@ internal sealed class SupplyDropController
                 signalPos,
                 orient,
                 burnDurationSeconds,
-                smokeScale: 2.0f);
+                smokeScale: 0.85f);
         }
 
         var hudMarker = Se2GpsHelper.TryCreateMarker(
@@ -353,12 +333,14 @@ internal sealed class SupplyDropController
             DropEntity: dropEntity!,
             IsGridPod: isGridPod,
             IsDescending: isDescending,
+            TouchdownUtc: isDescending ? null : now,
             GroundPos: groundPos,
             LocalUp: localUp,
             HoverHeightMeters: hoverHeight,
             BurnDurationSeconds: burnDurationSeconds,
             BurnExpiresUtc: now.AddSeconds(burnDurationSeconds + (isDescending ? 10.0 : 0.0)),
             ClientSession: clientSession,
+            LootStacks: stacks,
             FireHandle: fireHandle,
             SmokeHandle: smokeHandle,
             HudMarker: hudMarker);
@@ -458,6 +440,7 @@ internal sealed class SupplyDropController
         var dt = Math.Clamp((now - _lastDescentTickUtc).TotalSeconds, 0.01, 0.25);
         _lastDescentTickUtc = now;
 
+        var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene());
         var anyStillDescending = false;
         for (var i = _activeDrops.Count - 1; i >= 0; i--)
         {
@@ -480,17 +463,6 @@ internal sealed class SupplyDropController
             var curPos = wtComp.WorldTransform.Position;
             var agl = Vector3D.Dot(curPos - drop.GroundPos, drop.LocalUp);
 
-            if (!drop.MidAirTrailSpawned && agl <= 42.0 && agl > 16.0)
-            {
-                drop.MidAirTrailSpawned = true;
-                _smokeAndWeather.SpawnArrivalSmokeAndFlare(
-                    drop.ClientSession,
-                    curPos,
-                    wtComp.WorldTransform.Orientation,
-                    durationSeconds: 5.5,
-                    smokeScale: 1.7f);
-            }
-
             if (agl > 0.45)
             {
                 var speed = agl <= 18.0 ? RetroDescentSpeedMetersPerSec : CruiseDescentSpeedMetersPerSec;
@@ -500,11 +472,52 @@ internal sealed class SupplyDropController
                 continue;
             }
 
-            // Touchdown! Snap cleanly onto landing pad height and ignite the single-burn supply flare & smoke beacon.
+            // Touchdown! Snap cleanly onto landing pad height, re-verify or re-seed pod cargo (with ground crate fallback),
+            // and ignite the single-burn supply flare & scaled beacon smoke.
             var landedPos = drop.GroundPos + (drop.LocalUp * 0.45);
             wtComp.WorldTransform = new WorldTransform(landedPos, wtComp.WorldTransform.Orientation);
             drop.GroundPos = landedPos;
             drop.IsDescending = false;
+            drop.TouchdownUtc ??= now;
+
+            if (serverSession is not null && !serverSession.IsUnloading && drop.IsGridPod && drop.LootStacks.Count > 0)
+            {
+                var invs = ResolveDropInventories(serverSession, drop);
+                if (!HasAnyItemInInventories(invs))
+                {
+                    ProceduralEncounterGridFactory.SeedGridCargo(serverSession, drop.DropEntity, drop.LootStacks);
+                    invs = ResolveDropInventories(serverSession, drop);
+                }
+
+                if (!HasAnyItemInInventories(invs))
+                {
+                    var crateEntity = TrySpawnFallbackSupplyContainer(
+                        serverSession,
+                        drop.LootStacks,
+                        new WorldTransform(landedPos + (drop.LocalUp * 0.55), wtComp.WorldTransform.Orientation),
+                        drop.BurnDurationSeconds + 15.0,
+                        "Supply Air-Drop Crate",
+                        out _);
+                    if (Se2DefinitionHelper.IsEntityActive(crateEntity))
+                    {
+                        var oldPod = drop.DropEntity;
+                        Se2GpsHelper.TryRemoveMarker(drop.HudMarker);
+                        drop.DropEntity = crateEntity!;
+                        drop.IsGridPod = false;
+                        drop.HudMarker = Se2GpsHelper.TryCreateMarker(
+                            serverSession,
+                            "SUPPLY AIR-DROP",
+                            "Contested Supply Air-Drop — loot supply crate before hostile patrols intercept it.",
+                            landedPos + (drop.LocalUp * drop.HoverHeightMeters),
+                            new ColorSRGB(1f, 0.72f, 0.12f, 1f),
+                            attachToEntity: crateEntity,
+                            entityOffset: new Vector3(0f, 1.4f, 0f),
+                            removeWithEntity: true);
+                        _gridFactory?.DespawnGrid(serverSession, oldPod);
+                        BridgeDiagnosticsLogger.Warn("SupplyDrop", "Pod grid inventory empty after touchdown re-seed; deployed floating Supply Air-Drop Crate fallback.");
+                    }
+                }
+            }
 
             var signalPos = landedPos + (drop.LocalUp * drop.HoverHeightMeters);
             var orient = Se2DefinitionHelper.CreateOrientedTransform(signalPos, signalPos + drop.LocalUp, drop.LocalUp).Orientation;
@@ -514,7 +527,7 @@ internal sealed class SupplyDropController
                 signalPos,
                 orient,
                 drop.BurnDurationSeconds,
-                smokeScale: 2.0f);
+                smokeScale: 0.85f);
             drop.FireHandle = fireHandle;
             drop.SmokeHandle = smokeHandle;
         }
@@ -654,9 +667,49 @@ internal sealed class SupplyDropController
         }
     }
 
+    private static Entity? TrySpawnFallbackSupplyContainer(
+        Session serverSession,
+        IReadOnlyList<ItemStack> stacks,
+        WorldTransform transform,
+        double lifetimeSeconds,
+        string containerName,
+        out string? errorMessage)
+    {
+        errorMessage = null;
+        var floatingSpawner = Se2WorldContextScanner.TryFindComponent<FloatingObjectSpawnerSessionComponent>(serverSession);
+        if (floatingSpawner is null)
+        {
+            errorMessage = "Cannot spawn supply drop — FloatingObjectSpawnerSessionComponent unavailable.";
+            return null;
+        }
+
+        var serializableStacks = new List<InventoryObjectBuilder.ItemStackSerializable>(stacks.Count);
+        foreach (var stack in stacks)
+        {
+            serializableStacks.Add(new InventoryObjectBuilder.ItemStackSerializable(stack));
+        }
+
+        try
+        {
+            return floatingSpawner.TrySpawnContainer(new IFloatingObjectSpawner.ContainerParameters
+            {
+                Items = serializableStacks,
+                Transform = transform,
+                ContainerName = containerName,
+                OverrideDespawnTime = TimeSpan.FromSeconds(Math.Max(30.0, lifetimeSeconds))
+            });
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("SupplyDrop", "TrySpawnContainer threw an exception.", ex);
+            errorMessage = $"Failed spawning supply drop container: {ex.Message}";
+            return null;
+        }
+    }
+
     private void CloseAndExtinguishDrop(Session? serverSession, ActiveSupplyDrop drop, bool clearInventory)
     {
-        _smokeAndWeather.ExtinguishSupplyBeacon(drop.FireHandle, drop.SmokeHandle);
+        _smokeAndWeather.ExtinguishSupplyBeacon(drop.FireHandle, drop.SmokeHandle, killParticlesImmediately: true);
         drop.FireHandle = null;
         drop.SmokeHandle = null;
         Se2GpsHelper.TryRemoveMarker(drop.HudMarker);
@@ -731,7 +784,7 @@ internal sealed class SupplyDropController
             var drop = _activeDrops[i];
             if (!Se2DefinitionHelper.IsEntityActive(drop.DropEntity))
             {
-                _smokeAndWeather.ExtinguishSupplyBeacon(drop.FireHandle, drop.SmokeHandle);
+                _smokeAndWeather.ExtinguishSupplyBeacon(drop.FireHandle, drop.SmokeHandle, killParticlesImmediately: true);
                 Se2GpsHelper.TryRemoveMarker(drop.HudMarker);
                 _activeDrops.RemoveAt(i);
             }
@@ -742,26 +795,29 @@ internal sealed class SupplyDropController
         Entity DropEntity,
         bool IsGridPod,
         bool IsDescending,
+        DateTime? TouchdownUtc,
         Vector3D GroundPos,
         Vector3D LocalUp,
         double HoverHeightMeters,
         double BurnDurationSeconds,
         DateTime BurnExpiresUtc,
         Session? ClientSession,
+        IReadOnlyList<ItemStack> LootStacks,
         ParticleEffectHandle? FireHandle,
         ParticleEffectHandle? SmokeHandle,
         Se2GpsHelper.MarkerHandle? HudMarker)
     {
-        public Entity DropEntity { get; } = DropEntity;
-        public bool IsGridPod { get; } = IsGridPod;
+        public Entity DropEntity { get; set; } = DropEntity;
+        public bool IsGridPod { get; set; } = IsGridPod;
         public bool IsDescending { get; set; } = IsDescending;
-        public bool MidAirTrailSpawned { get; set; }
+        public DateTime? TouchdownUtc { get; set; } = TouchdownUtc;
         public Vector3D GroundPos { get; set; } = GroundPos;
         public Vector3D LocalUp { get; } = LocalUp;
         public double HoverHeightMeters { get; } = HoverHeightMeters;
         public double BurnDurationSeconds { get; } = BurnDurationSeconds;
         public DateTime BurnExpiresUtc { get; } = BurnExpiresUtc;
         public Session? ClientSession { get; } = ClientSession;
+        public IReadOnlyList<ItemStack> LootStacks { get; } = LootStacks;
         public ParticleEffectHandle? FireHandle { get; set; } = FireHandle;
         public ParticleEffectHandle? SmokeHandle { get; set; } = SmokeHandle;
         public Se2GpsHelper.MarkerHandle? HudMarker { get; set; } = HudMarker;

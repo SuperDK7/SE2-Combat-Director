@@ -124,7 +124,8 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
         return $"44.1 kHz Voices — Athena: {FormatVoice(TacticalVoicePersona.AthenaShipAi)} · " +
                $"Valkyrie-1: {FormatVoice(TacticalVoicePersona.ValkyrieFemaleSwat)} · " +
                $"Artemis: {FormatVoice(TacticalVoicePersona.ArtemisOverwatch)} · " +
-               $"Reaper-2: {FormatVoice(TacticalVoicePersona.ReaperMaleSwat)}";
+               $"Reaper-2: {FormatVoice(TacticalVoicePersona.ReaperMaleSwat)} · " +
+               $"Announcer: {FormatVoice(TacticalVoicePersona.WarAnnouncerMale)}";
     }
 
     public Task<SynthesizedSpeechResult?> SynthesizeWavAsync(
@@ -289,10 +290,10 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
 
     private static int GetPreferredMaleRank(string name)
     {
-        // Microsoft Mark & George (OneCore) sound noticeably smoother and less robotic than classic David.
+        // Microsoft Mark & David (OneCore) provide the clearest commanding baritone delivery; George follows as UK fallback.
         if (name.Contains("Mark", StringComparison.OrdinalIgnoreCase)) return 0;
-        if (name.Contains("George", StringComparison.OrdinalIgnoreCase)) return 1;
-        if (name.Contains("David", StringComparison.OrdinalIgnoreCase)) return 2;
+        if (name.Contains("David", StringComparison.OrdinalIgnoreCase)) return 1;
+        if (name.Contains("George", StringComparison.OrdinalIgnoreCase)) return 2;
         return 3;
     }
 
@@ -327,6 +328,10 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
             HasDistinctActor: !string.Equals(artemisVoice.RegistryPath, athenaVoice.RegistryPath, StringComparison.OrdinalIgnoreCase) &&
                               !string.Equals(artemisVoice.RegistryPath, valkyrieVoice.RegistryPath, StringComparison.OrdinalIgnoreCase));
         map[TacticalVoicePersona.ReaperMaleSwat] = new PersonaVoiceBinding(
+            reaperVoice,
+            Rate: 1,
+            HasDistinctActor: !reaperVoice.IsFemale);
+        map[TacticalVoicePersona.WarAnnouncerMale] = new PersonaVoiceBinding(
             reaperVoice,
             Rate: 1,
             HasDistinctActor: !reaperVoice.IsFemale);
@@ -394,8 +399,9 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
                         SetComProperty(spVoice, "Voice", comToken);
                     }
 
+                    var maxBriskRate = item.Persona == TacticalVoicePersona.WarAnnouncerMale ? 2 : 7;
                     var effectiveRate = item.UseBriskDemoCadence
-                        ? Math.Clamp(Math.Max(binding.Rate + 3, 4), -10, 7)
+                        ? Math.Clamp(Math.Max(binding.Rate + 3, 4), -10, maxBriskRate)
                         : binding.Rate;
                     SetComProperty(spVoice, "Rate", effectiveRate);
 

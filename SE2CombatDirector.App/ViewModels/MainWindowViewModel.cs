@@ -771,16 +771,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         const string briefing =
             "PREPARE FOR SHOCK & AWE!\n\n" +
-            "WAR DEMO runs a guided 5-wave live showcase (2-minute waves, 10 NPCs max, with a 1-minute clear & resupply breather between waves):\n" +
-            "• Wave 1: Ghost Snipers & Pincer Squad (clear skies)\n" +
-            "• Wave 2: Airborne Paratroopers & Jetpack Troopers (clear skies)\n" +
-            "• Wave 3: Contested Supply Air-Drop & Raiders (random storm/fog)\n" +
-            "• Wave 4: Orbital Smoke Screen & Boatman Jetpacks (random storm/fog)\n" +
-            "• Wave 5: Heavy Boatman Commander Finale (random storm/fog)\n\n" +
-            "STARTER LOADOUT & SURVIVABILITY ENABLED:\n" +
+            "WAR DEMO runs a guided 5-wave live showcase (1-minute waves, 12 NPCs max, 30-second clear & resupply cooldown between waves):\n" +
+            "• Wave 1: 7 Pincer Riflemen & 3 Ghost Snipers (clear skies)\n" +
+            "• Wave 2: 10 Airborne Paratroopers & Jetpack Troopers (clear skies)\n" +
+            "• Wave 3: Contested Supply Air-Drop & 10 Raiders (downward rockets, random storm/fog)\n" +
+            "• Wave 4: 5 Ground & 5 Jetpack Armored Boatmen (downward rockets, random storm/fog)\n" +
+            "• Wave 5: Heavy Boatman Commander Finale & 6 Escorts (downward rockets, random storm/fog)\n\n" +
+            "STARTER LOADOUT, SURVIVABILITY & ANNOUNCER ENABLED:\n" +
             "• A Rifle, 10x Rifle Ammo & 5x Medkits are placed directly in your inventory\n" +
             "• Health boosted to 650 HP with 78% armor, fast regen, Auto Night Vision & terrain craters OFF\n" +
-            "• Your talkative SPERA Buddy (Valkyrie-1) deploys RIGHT AWAY with emergency Medkit support\n\n" +
+            "• Male Wave Announcer broadcasts every wave transition & cooldown + Valkyrie-1 deploys with emergency Medkits\n\n" +
             "Click YES, ALT+TAB straight back into Space Engineers 2, and EQUIP YOUR RIFLE during the 15-second countdown!";
 
         if (!_errorDialogService.Confirm("WAR DEMO — Operation: Shock & Awe", briefing))
@@ -1286,20 +1286,31 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         try
         {
-            // B-05: Patch ONLY Campaign.Wingman onto the last persisted/applied baseline profile so
-            // toggling Wingman never silently saves or pushes unapplied edits from other tabs.
+            // B-05: Patch ONLY Campaign.Wingman (plus auto-enabled SWAT comms checkboxes when armed)
+            // onto the last persisted/applied baseline profile so toggling Wingman never silently pushes unrelated edits.
             WingmanSettings wingmanSlice = null!;
+            TacticalAudioSettings audioSlice = null!;
             var priorUnsaved = false;
             await _uiDispatcher.InvokeAsync(() =>
             {
                 wingmanSlice = CampaignAndAllies.BuildCampaignSettings().Wingman;
+                audioSlice = CampaignAndAllies.BuildAudioSettings();
                 priorUnsaved = HasUnsavedEdits;
             });
 
             var baseline = _lastPersistedOrAppliedProfile;
             var patched = CombatProfileSanitizer.Sanitize(baseline with
             {
-                Campaign = baseline.Campaign with { Wingman = wingmanSlice }
+                Campaign = baseline.Campaign with { Wingman = wingmanSlice },
+                Audio = enabled
+                    ? baseline.Audio with
+                    {
+                        EnableCompanionRadioComms = audioSlice.EnableCompanionRadioComms,
+                        EnableWindowsTtsRadioAnnouncer = audioSlice.EnableWindowsTtsRadioAnnouncer,
+                        EnableSwatWingmanComms = audioSlice.EnableSwatWingmanComms,
+                        EnableEnhancedNpcVoiceBarks = audioSlice.EnableEnhancedNpcVoiceBarks
+                    }
+                    : baseline.Audio
             });
 
             var saved = await _profileStore.SaveActiveProfileAsync(patched);

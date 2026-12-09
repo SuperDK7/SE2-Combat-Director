@@ -31,9 +31,11 @@ public sealed class TacticalSpeechAndAudioDeckTests
         }
 
         Assert.Contains("44.1 kHz Voices", summary, StringComparison.Ordinal);
+        Assert.Contains("Announcer:", summary, StringComparison.Ordinal);
 
         var athena = await synth.SynthesizeWavAsync("Rockets inbound! Evasive maneuvers!", TacticalVoicePersona.AthenaShipAi);
         var valkyrie = await synth.SynthesizeWavAsync("Valkyrie-1 on your six.", TacticalVoicePersona.ValkyrieFemaleSwat);
+        var announcer = await synth.SynthesizeWavAsync("Wave one! Pincer riflemen advancing!", TacticalVoicePersona.WarAnnouncerMale, useBriskDemoCadence: true);
 
         // In restricted CI/sandbox environments where COM voice synthesis is unavailable, SynthesizeWavAsync degrades cleanly to null.
         if (athena is not null)
@@ -42,6 +44,20 @@ public sealed class TacticalSpeechAndAudioDeckTests
             Assert.Equal("RIFF", Encoding.ASCII.GetString(athena.WavBytes, 0, 4));
             Assert.Equal(44100, BinaryPrimitives.ReadInt32LittleEndian(athena.WavBytes.AsSpan(24, 4)));
             Assert.False(string.IsNullOrWhiteSpace(athena.VoiceName));
+        }
+
+        if (announcer is not null)
+        {
+            Assert.Equal(44100, BinaryPrimitives.ReadInt32LittleEndian(announcer.WavBytes.AsSpan(24, 4)));
+            var studioWav = ProceduralAudioSynthesizer.ProcessTacticalSpeechWav(
+                announcer.WavBytes,
+                TacticalVoicePersona.WarAnnouncerMale,
+                addRadioSquelch: false,
+                stereoPan: 0.0,
+                hasDistinctPersonaVoice: announcer.HasDistinctPersonaVoice,
+                useBriskDemoCadence: true);
+            Assert.True(studioWav.Length > announcer.WavBytes.Length / 2);
+            Assert.Equal("RIFF", Encoding.ASCII.GetString(studioWav, 0, 4));
         }
 
         if (valkyrie is not null)
@@ -106,6 +122,151 @@ public sealed class TacticalSpeechAndAudioDeckTests
         Assert.Equal(string.Empty, vm.CustomCommsFolderPath);
         Assert.Null(recordingAudio.LastConfigured?.CustomMusicFolderPath);
         Assert.Null(recordingAudio.LastConfigured?.CustomCommsFolderPath);
+    }
+
+    [Fact]
+    public void WpfTacticalAudioService_WarDemoAnnouncerCues_BypassDisabledCommsCheckboxes_UnlessMuted_AndRespectPersona()
+    {
+        Exception? testFailure = null;
+        var staThread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            var fakeSynth = new RecordingSpeechSynthesizer();
+            using var audio = new WpfTacticalAudioService(fakeSynth);
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    // Even when general radio & Windows TTS toggles are off, Male Wave Announcer cues play while volume > 0;
+                    // setting volume to 0 mutes them completely.
+                    audio.Configure(new TacticalAudioSettings
+                    {
+                        EnableCompanionRadioComms = false,
+                        EnableWindowsTtsRadioAnnouncer = false,
+                        EnableSwatWingmanComms = false,
+                        CompanionCommsVolumePercent = 0.0
+                    });
+
+                    audio.UpdateFromTelemetry(
+                        "Combat",
+                        null,
+                        [
+                            new TacticalAudioCueDto
+                            {
+                                SequenceId = 1,
+                                CueKey = TacticalVocalCatalog.CueKeys.WarDemoAnnouncePrep,
+                                Persona = TacticalVoicePersona.WarAnnouncerMale,
+                                Priority = TacticalCuePriority.CriticalOrdnance
+                            }
+                        ],
+                        isWarDemoActive: true);
+
+                    await Task.Delay(250);
+                    Assert.Empty(fakeSynth.Calls);
+
+                    audio.Configure(new TacticalAudioSettings
+                    {
+                        EnableCompanionRadioComms = false,
+                        EnableWindowsTtsRadioAnnouncer = false,
+                        EnableSwatWingmanComms = false,
+                        CompanionCommsVolumePercent = 85.0
+                    });
+
+                    audio.UpdateFromTelemetry(
+                        "Combat",
+                        null,
+                        [
+                            new TacticalAudioCueDto
+                            {
+                                SequenceId = 2,
+                                CueKey = TacticalVocalCatalog.CueKeys.WarDemoAnnounceWave1,
+                                Persona = TacticalVoicePersona.WarAnnouncerMale,
+                                Priority = TacticalCuePriority.CriticalOrdnance
+                            }
+                        ],
+                        isWarDemoActive: true);
+
+                    for (var i = 0; i < 40 && fakeSynth.Calls.Count == 0; i++)
+                    {
+                        await Task.Delay(50);
+                    }
+
+                    Assert.Single(fakeSynth.Calls);
+                    Assert.Equal(TacticalVoicePersona.WarAnnouncerMale, fakeSynth.Calls[0].Persona);
+                    Assert.True(fakeSynth.Calls[0].UseBriskDemoCadence);
+
+                    // Verify _commsPlaying failsafe timeout releases the queue cleanly even if MediaEnded never fires.
+                    audio.UpdateFromTelemetry(
+                        "Combat",
+                        null,
+                        [
+                            new TacticalAudioCueDto
+                            {
+                                SequenceId = 3,
+                                CueKey = TacticalVocalCatalog.CueKeys.WarDemoAnnounceComplete,
+                                Persona = TacticalVoicePersona.WarAnnouncerMale,
+                                Priority = TacticalCuePriority.CriticalOrdnance
+                            }
+                        ],
+                        isWarDemoActive: true);
+
+                    for (var i = 0; i < 60 && fakeSynth.Calls.Count < 2; i++)
+                    {
+                        await Task.Delay(50);
+                    }
+
+                    Assert.Equal(2, fakeSynth.Calls.Count);
+                    Assert.Equal(TacticalVoicePersona.WarAnnouncerMale, fakeSynth.Calls[1].Persona);
+                }
+                catch (Exception ex)
+                {
+                    testFailure = ex;
+                }
+                finally
+                {
+                    dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Background);
+                }
+            });
+
+            System.Windows.Threading.Dispatcher.Run();
+        });
+
+        staThread.SetApartmentState(ApartmentState.STA);
+        staThread.Start();
+        staThread.Join();
+
+        if (testFailure is not null)
+        {
+            throw new Exception("STA WpfTacticalAudioService test failed.", testFailure);
+        }
+    }
+
+    private sealed class RecordingSpeechSynthesizer : ITacticalSpeechSynthesizer
+    {
+        public IReadOnlyList<InstalledVoiceSummary> DiscoveredVoices { get; } =
+        [
+            new InstalledVoiceSummary("Microsoft Mark", @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices\Tokens\MSTTS_V110_enUS_MarkM", IsFemale: false, IsOneCore: true, "en-US")
+        ];
+
+        public List<(string Text, TacticalVoicePersona Persona, bool UseBriskDemoCadence)> Calls { get; } = [];
+
+        public string BuildPersonaVoiceMappingSummary() => "44.1 kHz Voices — Announcer: Microsoft Mark";
+
+        public Task<SynthesizedSpeechResult?> SynthesizeWavAsync(
+            string spokenText,
+            TacticalVoicePersona persona,
+            CancellationToken cancellationToken = default,
+            bool useBriskDemoCadence = false)
+        {
+            Calls.Add((spokenText, persona, useBriskDemoCadence));
+            return Task.FromResult<SynthesizedSpeechResult?>(new SynthesizedSpeechResult(
+                ProceduralAudioSynthesizer.GenerateAlertChimeWav(),
+                "Microsoft Mark",
+                HasDistinctPersonaVoice: true));
+        }
+
+        public void Dispose() { }
     }
 
     private sealed class StubFileDialogService : IFileDialogService

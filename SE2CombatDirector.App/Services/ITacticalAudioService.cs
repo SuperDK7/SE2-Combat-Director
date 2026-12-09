@@ -93,6 +93,7 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
     private DateTime _lastLegacyCueAtUtc = DateTime.MinValue;
     private long _lastProcessedCueSequenceId;
     private volatile bool _commsPlaying;
+    private long _commsBusyUntilTicksUtc;
     private volatile bool _isWarDemoActive;
     private int _wavCacheSlot;
     private bool _windLoopActive;
@@ -135,6 +136,7 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
         {
             if (_disposed) return;
             _commsPlaying = false;
+            Volatile.Write(ref _commsBusyUntilTicksUtc, 0L);
             TrySignalWorker();
         };
 
@@ -142,6 +144,7 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
         {
             if (_disposed) return;
             _commsPlaying = false;
+            Volatile.Write(ref _commsBusyUntilTicksUtc, 0L);
             TrySignalWorker();
         };
 
@@ -387,12 +390,18 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
     private void EnqueueRadioCue(TacticalAudioCueDto cue, bool forceSpeak)
     {
         if (_disposed) return;
-        if (!forceSpeak && !_settings.EnableCompanionRadioComms) return;
+        var isWaveAnnouncer = TacticalVocalCatalog.IsWarDemoAnnouncerCue(cue.CueKey);
+        if (isWaveAnnouncer && _settings.CompanionCommsVolumePercent <= 0.0)
+        {
+            return;
+        }
+
+        if (!forceSpeak && !isWaveAnnouncer && !_settings.EnableCompanionRadioComms) return;
         if (!forceSpeak && TacticalVocalCatalog.IsOrdnanceCue(cue.CueKey) && !_settings.EnableOrdnanceInboundWarnings) return;
         if (!forceSpeak && TacticalVocalCatalog.IsSwatBuddyCue(cue.CueKey) && !_settings.EnableSwatWingmanComms) return;
 
-        var customClipPath = !forceSpeak ? TryPickCustomCommsClipPath(cue.CueKey) : null;
-        if (!forceSpeak && customClipPath is null && !_settings.EnableWindowsTtsRadioAnnouncer)
+        var customClipPath = !forceSpeak && !isWaveAnnouncer ? TryPickCustomCommsClipPath(cue.CueKey) : null;
+        if (!forceSpeak && !isWaveAnnouncer && customClipPath is null && !_settings.EnableWindowsTtsRadioAnnouncer)
         {
             return;
         }
@@ -418,9 +427,9 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
 
         lock (_queueGate)
         {
-            if (item.Priority == TacticalCuePriority.CriticalOrdnance)
+            if (isWaveAnnouncer || item.Priority == TacticalCuePriority.CriticalOrdnance)
             {
-                // Critical ordnance warnings preempt low-priority chatter without interrupting active playback mid-word.
+                // Wave announcements and critical ordnance warnings preempt low-priority chatter without interrupting active playback mid-word.
                 _pendingQueue.RemoveAll(static q => q.Priority <= TacticalCuePriority.SquadChatter);
                 _pendingQueue.Insert(0, item);
             }
@@ -456,15 +465,20 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
             {
                 if (_commsPlaying)
                 {
-                    await Task.Delay(90, ct).ConfigureAwait(false);
-                    continue;
+                    if (DateTime.UtcNow.Ticks < Volatile.Read(ref _commsBusyUntilTicksUtc))
+                    {
+                        await Task.Delay(75, ct).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    _commsPlaying = false;
                 }
 
                 PendingRadioTransmission? next = null;
                 lock (_queueGate)
                 {
                     var now = DateTime.UtcNow;
-                    _pendingQueue.RemoveAll(q => (now - q.EnqueuedUtc).TotalSeconds > 8.5);
+                    _pendingQueue.RemoveAll(q => (now - q.EnqueuedUtc).TotalSeconds > 14.0);
                     if (_pendingQueue.Count > 0)
                     {
                         next = _pendingQueue[0];
@@ -481,6 +495,9 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
                 {
                     if (!string.IsNullOrWhiteSpace(next.CustomAudioFilePath) && File.Exists(next.CustomAudioFilePath))
                     {
+                        var customDurationSec = ComputeAudioFileDurationSeconds(next.CustomAudioFilePath);
+                        Volatile.Write(ref _commsBusyUntilTicksUtc, DateTime.UtcNow.AddSeconds(customDurationSec + 1.25).Ticks);
+                        _commsPlaying = true;
                         PlayAudioFileOnComms(next.CustomAudioFilePath, $"Custom Radio ({next.CueKey})");
                         await Task.Delay(120, ct).ConfigureAwait(false);
                         continue;
@@ -510,6 +527,9 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
                         label = $"{next.Persona} [Chime]: {next.CueKey}";
                     }
 
+                    var durationSec = ComputeWavDurationSeconds(finalWav);
+                    Volatile.Write(ref _commsBusyUntilTicksUtc, DateTime.UtcNow.AddSeconds(durationSec + 1.25).Ticks);
+                    _commsPlaying = true;
                     PlayProcessedWavOnComms(finalWav, label);
                     await Task.Delay(120, ct).ConfigureAwait(false);
                 }
@@ -520,9 +540,53 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
                 catch
                 {
                     _commsPlaying = false;
+                    Volatile.Write(ref _commsBusyUntilTicksUtc, 0L);
                 }
             }
         }
+    }
+
+    private static double ComputeWavDurationSeconds(byte[] wavBytes)
+    {
+        if (wavBytes.Length <= 44)
+        {
+            return 0.5;
+        }
+
+        var byteRate = BitConverter.ToInt32(wavBytes, 28);
+        var duration = byteRate > 0
+            ? (double)(wavBytes.Length - 44) / byteRate
+            : (double)(wavBytes.Length - 44) / (44100.0 * 4.0);
+        return Math.Clamp(duration, 0.35, 15.0);
+    }
+
+    private static double ComputeAudioFileDurationSeconds(string filePath)
+    {
+        try
+        {
+            if (filePath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+            {
+                using var fs = File.OpenRead(filePath);
+                if (fs.Length > 44)
+                {
+                    Span<byte> header = stackalloc byte[44];
+                    if (fs.Read(header) == 44)
+                    {
+                        var byteRate = BitConverter.ToInt32(header.Slice(28, 4));
+                        var duration = byteRate > 0
+                            ? (double)(fs.Length - 44) / byteRate
+                            : (double)(fs.Length - 44) / (44100.0 * 4.0);
+                        return Math.Clamp(duration, 0.35, 15.0);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to safe timeout window if header cannot be inspected.
+        }
+
+        return 4.0;
     }
 
     private void PlayProcessedWavOnComms(byte[] wavBytes, string statusLabel)
@@ -549,6 +613,8 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
 
         if (writtenPath is null)
         {
+            _commsPlaying = false;
+            Volatile.Write(ref _commsBusyUntilTicksUtc, 0L);
             return;
         }
 
@@ -559,7 +625,13 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
     {
         RunOnPlayerDispatcher(() =>
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                _commsPlaying = false;
+                Volatile.Write(ref _commsBusyUntilTicksUtc, 0L);
+                return;
+            }
+
             try
             {
                 _commsPlaying = true;
@@ -572,6 +644,7 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
             catch
             {
                 _commsPlaying = false;
+                Volatile.Write(ref _commsBusyUntilTicksUtc, 0L);
             }
         });
     }

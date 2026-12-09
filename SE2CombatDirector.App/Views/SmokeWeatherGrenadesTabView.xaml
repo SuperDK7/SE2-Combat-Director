@@ -120,7 +120,7 @@
                     <CheckBox Content="Enable Simulated NPC Ground Grenade Explosions"
                               IsChecked="{Binding EnableSimulatedGrenadeExplosions, Mode=TwoWay}"
                               Margin="0,3"
-                              ToolTip="Alerted hostiles within 12–55 m trigger a fuse-telegraphed downward rocket impact near your position (auto-suppressed while native 4.1.1 grenades are active)." />
+                              ToolTip="Alerted hostiles within 12–55 m trigger a fuse-telegraphed downward rocket impact near your position (runs alongside native 4.1.1 grenades with mixed salvo cadence)." />
                     <CheckBox Content="Protect Player Grids Within 15 m from Simulated Grenades"
                               IsChecked="{Binding ProtectPlayerGridsFromSimulatedGrenades, Mode=TwoWay}"
                               IsEnabled="{Binding EnableSimulatedGrenadeExplosions}"

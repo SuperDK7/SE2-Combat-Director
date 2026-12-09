@@ -179,16 +179,27 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
         Assert.True(demo.Campaign.Wingman.EnableLastStandPlayerRevive);
 
         Assert.True(demo.Npc.GhostSnipers.Enabled);
+        Assert.Equal(30.0, demo.Npc.GhostSnipers.SniperSharePercent.Value);
+        Assert.Equal(8.0, demo.Npc.SquadSize.Min);
+        Assert.Equal(10.0, demo.Npc.SquadSize.Max);
         Assert.Equal(StatSettingMode.Random, demo.Npc.HealthMultiplier.Mode);
         Assert.True(demo.Npc.JetpackRatioPercent.Max > 0.0);
 
         Assert.True(demo.Grenades.EnableSimulatedGrenadeExplosions);
+        Assert.Equal(12.0, demo.Grenades.GrenadeFrequencySeconds.Value);
+        Assert.Equal(12.0, demo.Grenades.SimulatedExplosionScatterMeters.Min);
+        Assert.Equal(20.0, demo.Grenades.SimulatedExplosionScatterMeters.Max);
         Assert.True(demo.Grenades.DisableGrenadeVoxelDamage);
         Assert.True(demo.Grenades.DisableVoxelCraterDamage);
         Assert.True(demo.Grenades.DisableJetpackExplosionVoxelDamage);
-        Assert.Equal(10, demo.Safety.MaxActivePluginNpcs);
+        Assert.Equal(12, demo.Safety.MaxActivePluginNpcs);
         Assert.True(demo.Modes.Paratroopers.DropHeightMeters.Value >= 100.0);
+        Assert.Equal(10.0, demo.Modes.Paratroopers.SquadSize.Value);
+        Assert.False(demo.Modes.Paratroopers.SpawnArrivalSmokeAndFlare);
+        Assert.Equal(6.0, demo.Modes.Boss.EscortGuardCount.Value);
         Assert.True(demo.Operations.NightStealth.EnableTacticalSuitNightVision);
+        Assert.False(demo.SmokeAndWeather.EnableNpcSmoke);
+        Assert.False(demo.SmokeAndWeather.SmokeOnWaveArrival);
         Assert.False(demo.Npc.EnableExtraSpawns);
         Assert.False(demo.Modes.Waves.Enabled);
         Assert.False(demo.Modes.Paratroopers.Enabled);
@@ -297,12 +308,16 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
         vm.Enemies.SightRangeMeters.Value = 225.0;
         Assert.True(vm.HasUnsavedEdits);
 
-        // Toggle Wingman — must persist ONLY Campaign.Wingman onto baseline, keeping Enemies edit unsaved.
+        // Toggle Wingman — must persist Campaign.Wingman (+ auto-enabled SWAT comms toggles) onto baseline, keeping Enemies edit unsaved.
         vm.CampaignAndAllies.WingmanEnabled = true;
         await Task.Delay(120);
 
         var persisted = await profileStore.LoadActiveProfileAsync();
         Assert.True(persisted.Campaign.Wingman.Enabled);
+        Assert.True(persisted.Audio.EnableCompanionRadioComms);
+        Assert.True(persisted.Audio.EnableWindowsTtsRadioAnnouncer);
+        Assert.True(persisted.Audio.EnableSwatWingmanComms);
+        Assert.True(persisted.Audio.EnableEnhancedNpcVoiceBarks);
         Assert.Equal(60.0, persisted.Npc.SightRangeMeters.Value);
         Assert.True(vm.HasUnsavedEdits);
     }

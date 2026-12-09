@@ -67,6 +67,7 @@ public static class ProceduralAudioSynthesizer
                 TacticalVoicePersona.ValkyrieFemaleSwat => hasDistinctPersonaVoice ? 1.038 : 1.060,
                 TacticalVoicePersona.ArtemisOverwatch => 1.008,
                 TacticalVoicePersona.ReaperMaleSwat => 1.005,
+                TacticalVoicePersona.WarAnnouncerMale => 0.94,
                 _ => 1.015
             }
             : persona switch
@@ -74,6 +75,7 @@ public static class ProceduralAudioSynthesizer
                 TacticalVoicePersona.ValkyrieFemaleSwat => hasDistinctPersonaVoice ? 1.028 : 1.055,
                 TacticalVoicePersona.ArtemisOverwatch => hasDistinctPersonaVoice ? 0.968 : 0.935,
                 TacticalVoicePersona.ReaperMaleSwat => hasDistinctPersonaVoice ? 0.990 : 0.975,
+                TacticalVoicePersona.WarAnnouncerMale => 0.94,
                 _ => 1.00
             };
 
@@ -82,7 +84,7 @@ public static class ProceduralAudioSynthesizer
             samples = ResampleHermite(samples, pitchFactor);
         }
 
-        var isRadioPersona = persona != TacticalVoicePersona.AthenaShipAi;
+        var isRadioPersona = persona is not (TacticalVoicePersona.AthenaShipAi or TacticalVoicePersona.WarAnnouncerMale);
         if (addRadioSquelch && isRadioPersona)
         {
             var (lowCut, highCut) = persona == TacticalVoicePersona.ArtemisOverwatch
@@ -90,13 +92,18 @@ public static class ProceduralAudioSynthesizer
                 : (330.0, 3850.0); // Tactical SWAT helmet throat-mic
             ApplyBandpassAndWarmth(samples, sampleRate, lowCutHz: lowCut, highCutHz: highCut, drive: 1.30);
         }
+        else if (persona == TacticalVoicePersona.WarAnnouncerMale)
+        {
+            // Wide studio broadcast warmth (95 Hz - 9,600 Hz) for booming male Wave Announcer clarity
+            ApplyBandpassAndWarmth(samples, sampleRate, lowCutHz: 95.0, highCutHz: 9600.0, drive: 1.18);
+        }
         else if (persona == TacticalVoicePersona.AthenaShipAi)
         {
             // Wide studio visor clarity (110 Hz - 9,800 Hz) preserving crisp sibilance at 44.1 kHz
             ApplyBandpassAndWarmth(samples, sampleRate, lowCutHz: 110.0, highCutHz: 9800.0, drive: 1.06);
         }
 
-        NormalizeSpeechPeak(samples, targetPeak: 0.84f);
+        NormalizeSpeechPeak(samples, targetPeak: persona == TacticalVoicePersona.WarAnnouncerMale ? 0.92f : 0.84f);
 
         var prefix = BuildCuePrefix(sampleRate, persona, addRadioSquelch);
         var suffix = addRadioSquelch && isRadioPersona
@@ -188,6 +195,11 @@ public static class ProceduralAudioSynthesizer
         if (persona == TacticalVoicePersona.AthenaShipAi)
         {
             return BuildToneChime(sampleRate, startHz: 880.0, endHz: 1320.0, durationSec: 0.075, amplitude: 0.17);
+        }
+
+        if (persona == TacticalVoicePersona.WarAnnouncerMale)
+        {
+            return BuildToneChime(sampleRate, startHz: 520.0, endHz: 780.0, durationSec: 0.090, amplitude: 0.20);
         }
 
         if (!addRadioSquelch)

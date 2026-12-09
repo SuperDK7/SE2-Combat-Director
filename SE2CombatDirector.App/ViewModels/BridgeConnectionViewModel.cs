@@ -324,7 +324,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
 
     public string SpawnSupplyDropToolTip => BuildDirectorActionToolTip("Deploy a contested Supply Drop crate with a hovering beacon near the player.");
 
-    public string TriggerGrenadeExplosionToolTip => BuildDirectorActionToolTip("Trigger a simulated downward-rocket ground grenade explosion ahead of the player.");
+    public string TriggerGrenadeExplosionToolTip => BuildDirectorActionToolTip("Trigger a downward-rocket ground explosion ahead of the player (works independently of native 4.1.1 grenades).");
 
     public string ToggleNightVisionToolTip => BuildDirectorActionToolTip("Toggle SE2 4.1.1 Tactical Suit Night Vision via NightVisionSessionComponent.");
 
