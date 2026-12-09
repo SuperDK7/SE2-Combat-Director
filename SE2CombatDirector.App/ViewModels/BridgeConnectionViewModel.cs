@@ -1024,12 +1024,18 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         WarDemoStatusText = snapshot.WarDemoStatusText ?? string.Empty;
         WarDemoBadgeText = !snapshot.IsWarDemoActive
             ? string.Empty
-            : snapshot.WarDemoCountdownSeconds is > 0
+            : snapshot.WarDemoStage <= 0 && snapshot.WarDemoCountdownSeconds is > 0
                 ? $"WAR DEMO T-{snapshot.WarDemoCountdownSeconds}s"
-                : $"WAR DEMO {snapshot.WarDemoStage}/{Math.Max(1, snapshot.WarDemoTotalStages)}";
+                : snapshot.WarDemoCountdownSeconds is > 0
+                    ? $"WAR DEMO {snapshot.WarDemoStage}/{Math.Max(1, snapshot.WarDemoTotalStages)} · CD {snapshot.WarDemoCountdownSeconds}s"
+                    : $"WAR DEMO {snapshot.WarDemoStage}/{Math.Max(1, snapshot.WarDemoTotalStages)}";
         InCombatMusicState = string.IsNullOrWhiteSpace(snapshot.InCombatMusicState) ? "Ambient" : snapshot.InCombatMusicState;
 
-        _tacticalAudioService.UpdateFromTelemetry(InCombatMusicState, snapshot.LatestTacticalEventCue, snapshot.RecentTacticalCues);
+        _tacticalAudioService.UpdateFromTelemetry(
+            InCombatMusicState,
+            snapshot.LatestTacticalEventCue,
+            snapshot.RecentTacticalCues,
+            isWarDemoActive: snapshot.IsWarDemoActive);
         TelemetrySnapshotUpdated?.Invoke(snapshot);
 
         OnPropertyChanged(nameof(HasActiveNpcs));

@@ -20,7 +20,7 @@
 4. **Click the green `Launch Proto SE2` button** on the left sidebar *(automatically finds Steam libraries on `C:`, `D:`, `E:`, etc.)*:
    - If Steam pops up **"Allow game launch?"** showing `-plugins:"...\SE2CombatDirectorBridge.dll"`, click **OK / Allow** — that is normal for SE2 plugins.
    - Load any Survival or Creative world. When the sidebar dot turns green (**`Connected · In World`**):
-     - **Want to see everything at once?** Click **`WAR DEMO`** at the top, click **Yes**, and **Alt+Tab back into Space Engineers 2** for a 15-second countdown into **Operation: Shock & Awe** (with `650 HP` hero armor, terrain crater protection, your talkative `Valkyrie-1` buddy companion deployed immediately, storms/fog, snipers, paratroopers, supply air-drops, smoke, grenades, explosions, and a heavy Boatman commander climax!).
+     - **Want a guided tour of everything?** Click **`WAR DEMO`** at the top, click **Yes**, **Alt+Tab back into Space Engineers 2**, and equip the **Rifle, Ammo & Medkits** automatically stocked in your inventory during the 15-second prep! Your talkative `Valkyrie-1` buddy deploys immediately (with `650 HP` hero armor, Auto Suit Night Vision when dark, and terrain crater protection) and announces each incoming threat across **5 guided 2-minute showcase waves** (`<= 10` NPCs max, separated by a **1-minute clear & resupply breather**, with random storms/fog in later waves).
      - **Or customize your own rules:** Pick any of the **12 built-in presets** or tune sliders across all 8 tabs, then click **Apply Live**.
 
 ### Quick FAQ
@@ -42,7 +42,7 @@
 ## Features
 
 ### 1-Button **`WAR DEMO`** — Operation: Shock & Awe
-- **Instant Live Showcase:** Clears old plugin NPCs, buffs player survivability (`650 HP`, `78%` damage reduction, `20 HP/s` regen, `260 m` scoped Sniper Rifle, planet terrain craters OFF), deploys your **talkative SPERA Wingman (`Valkyrie-1`)** immediately beside you, and counts down **15 seconds** so you can Alt+Tab back into SE2 before rolling through **5 staged warzone phases** (Storm & Fog → Pincer Wave + Ghost Snipers → Airborne Paratroopers & Jetpack Troopers → Contested Supply Air-Drop + Grenade Salvos → Orbital Smoke Screen & Armored Boatmen → Heavy Boatman Commander Finale).
+- **Guided 5-Wave Live Showcase:** Stocks a **Rifle, 10× Rifle Ammo & 5× Medkits** directly in your inventory, buffs player survivability (`650 HP`, `78%` damage reduction, `20 HP/s` regen, `260 m` scoped Sniper Rifle, **Auto Suit Night Vision** when dark, planet terrain craters OFF), deploys your **talkative SPERA Wingman (`Valkyrie-1`)** immediately with real SE2 Medkit emergency support, and counts down **15 seconds** so you can equip your weapon. Then runs **5 guided 2-minute showcase waves** (`<= 10` NPCs max) with a **full 1-minute clear & resupply cooldown** between waves—announcing each incoming threat before it spawns (Ghost Snipers & Pincer Squad → Airborne Paratroopers & Jetpack Troopers → Contested Supply Air-Drop & Raiders → Orbital Smoke Screen & Armored Boatmen → Heavy Boatman Commander Finale, with per-wave random storms/fog in later waves that clear cleanly afterward).
 
 ### 8 Control Panel Tabs
 1. **Enemies** — Separate **Sight Range** vs. **Engagement Range**, FOV, Hearing, Reaction time, Accuracy, per-NPC **Health Multiplier** (Virtual Effective-HP), Move Speed, Squad Alert Radius, Squad Size, **Boatman Mix Ratio**, **Native `4.1.1` Jetpack Troopers** (ratio, thrust, backpack weak-spot scaling), Smarter Tactics, Grid-Size Scaling (`1.0×–2.25×`), and **Ghost Snipers**.

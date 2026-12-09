@@ -31,7 +31,7 @@ using SE2CombatDirector.Contracts.Profiles;
 internal sealed class NightStealthAndCoverController
 {
     private const string NightStealthOverrideKey = "NightStealth";
-    private const double NightSolarDotThreshold = -0.08;
+    private const double NightSolarDotThreshold = -0.03;
 
     private readonly NpcDefinitionPatcher _npcPatcher;
     private readonly HashSet<Entity> _stalkingNpcs = new(ReferenceEqualityComparer.Instance);
@@ -61,7 +61,13 @@ internal sealed class NightStealthAndCoverController
     public void Apply(NightStealthSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        var newlyEnabled = !_settings.EnableTacticalSuitNightVision && settings.EnableTacticalSuitNightVision;
         _settings = settings;
+        if (newlyEnabled)
+        {
+            // Force immediate darkness evaluation on the next tick even if the world was already nighttime before enabling.
+            _wasNighttimeForNightVision = false;
+        }
     }
 
     public (bool Ok, string Message, bool Active) ToggleNightVision(Session? clientSession)

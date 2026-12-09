@@ -23,7 +23,8 @@ public interface ITacticalAudioService : IDisposable
     void UpdateFromTelemetry(
         string musicState,
         string? tacticalCue,
-        IReadOnlyList<TacticalAudioCueDto>? recentCues = null);
+        IReadOnlyList<TacticalAudioCueDto>? recentCues = null,
+        bool isWarDemoActive = false);
 
     void PlayTestMusicSample();
 
@@ -50,7 +51,8 @@ public sealed class NullTacticalAudioService : ITacticalAudioService
     public void UpdateFromTelemetry(
         string musicState,
         string? tacticalCue,
-        IReadOnlyList<TacticalAudioCueDto>? recentCues = null) { }
+        IReadOnlyList<TacticalAudioCueDto>? recentCues = null,
+        bool isWarDemoActive = false) { }
 
     public void PlayTestMusicSample() { }
 
@@ -91,6 +93,7 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
     private DateTime _lastLegacyCueAtUtc = DateTime.MinValue;
     private long _lastProcessedCueSequenceId;
     private volatile bool _commsPlaying;
+    private volatile bool _isWarDemoActive;
     private int _wavCacheSlot;
     private bool _windLoopActive;
     private bool _disposed;
@@ -190,7 +193,8 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
     public void UpdateFromTelemetry(
         string musicState,
         string? tacticalCue,
-        IReadOnlyList<TacticalAudioCueDto>? recentCues = null)
+        IReadOnlyList<TacticalAudioCueDto>? recentCues = null,
+        bool isWarDemoActive = false)
     {
         if (_disposed) return;
 
@@ -198,6 +202,7 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
         {
             if (_disposed) return;
 
+            _isWarDemoActive = isWarDemoActive;
             var normalizedState = string.IsNullOrWhiteSpace(musicState) ? "Ambient" : musicState;
             UpdateMusicAndWindState(normalizedState);
 
@@ -481,8 +486,9 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
                         continue;
                     }
 
+                    var briskDemo = _isWarDemoActive;
                     var synth = await _speechSynthesizer
-                        .SynthesizeWavAsync(next.SpokenText, next.Persona, ct)
+                        .SynthesizeWavAsync(next.SpokenText, next.Persona, ct, useBriskDemoCadence: briskDemo)
                         .ConfigureAwait(false);
 
                     byte[] finalWav;
@@ -494,7 +500,8 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
                             next.Persona,
                             next.UseRadioSquelch,
                             next.StereoPan,
-                            synth.HasDistinctPersonaVoice);
+                            synth.HasDistinctPersonaVoice,
+                            useBriskDemoCadence: briskDemo);
                         label = $"{next.Persona} [{synth.VoiceName}]: {next.CueKey}";
                     }
                     else

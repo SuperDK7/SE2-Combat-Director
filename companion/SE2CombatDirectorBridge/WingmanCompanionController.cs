@@ -10,7 +10,9 @@ using Keen.Game2.Simulation.GameSystems.AI.NPC;
 using Keen.Game2.Simulation.GameSystems.AI.NPC.Dialog;
 using Keen.Game2.Simulation.GameSystems.Identities;
 using Keen.Game2.Simulation.WorldObjects.Characters;
+using Keen.Game2.Simulation.WorldObjects.Characters.Consumables;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
+using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.VRage.AI.BehaviorTree.Components;
 using Keen.VRage.AI.BehaviorTree.Definitions;
 using Keen.VRage.AI.Perception;
@@ -43,6 +45,13 @@ internal sealed class WingmanCompanionController
         typeof(PerceptionProfileDefinition).GetField("_cosPrimaryFOVHalf", BindingFlags.NonPublic | BindingFlags.Instance);
     private static readonly FieldInfo? CosSecondaryFovField =
         typeof(PerceptionProfileDefinition).GetField("_cosSecondaryFOVHalf", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly MethodInfo? TryUseConsumableByDefMethod =
+        typeof(CharacterConsumablesComponent).GetMethod(
+            "TryUseConsumableByDefinition",
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+            binder: null,
+            types: [typeof(ConsumableDefinition)],
+            modifiers: null);
 
     private readonly VirtualEffectiveHpController _virtualHp;
     private readonly NpcDefinitionPatcher _npcPatcher;
@@ -240,7 +249,8 @@ internal sealed class WingmanCompanionController
         Session? clientSession,
         Se2WorldContextScanner.PlayerContextInfo player,
         WingmanSettings settings,
-        Random rng)
+        Random rng,
+        bool suppressDeployCue = false)
     {
         if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
         {
@@ -327,8 +337,11 @@ internal sealed class WingmanCompanionController
         if (spawnedCount > 0)
         {
             _respawnAllowedAtUtc = null;
-            var leadFemale = _wingmen.Count == 0 || _wingmen[0].IsFemale;
-            RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanDeployed, leadFemale, stereoPan: 0.0);
+            if (!suppressDeployCue)
+            {
+                var leadFemale = _wingmen.Count == 0 || _wingmen[0].IsFemale;
+                RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanDeployed, leadFemale, stereoPan: 0.0);
+            }
         }
 
         return (spawnedCount > 0, spawnedCount > 0
@@ -513,6 +526,18 @@ internal sealed class WingmanCompanionController
         }
     }
 
+    /// <summary>
+    /// Pushes generic ambient/contact chatter timers forward so scripted War Demo wave announcements
+    /// speak clearly without generic buddy callouts queuing right behind them.
+    /// </summary>
+    public void SuppressGenericChatterForSeconds(double seconds)
+    {
+        var until = DateTime.UtcNow.AddSeconds(Math.Clamp(seconds, 1.0, 60.0));
+        if (until > _nextContactCalloutAtUtc) _nextContactCalloutAtUtc = until;
+        if (until > _nextSixCheckAtUtc) _nextSixCheckAtUtc = until;
+        if (until > _nextTangoDownAtUtc) _nextTangoDownAtUtc = until;
+    }
+
     private void TickLastStandRevive(
         Session serverSession,
         Session? clientSession,
@@ -526,7 +551,13 @@ internal sealed class WingmanCompanionController
         }
 
         var playerLife = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(playerEntity);
-        if (playerLife is null || !playerLife.IsAlive || playerLife.Health > 12f)
+        if (playerLife is null || !playerLife.IsAlive)
+        {
+            return;
+        }
+
+        var triggerThreshold = Math.Max(35f, playerLife.MaxHealth * 0.28f);
+        if (playerLife.Health > triggerThreshold)
         {
             return;
         }
@@ -534,15 +565,77 @@ internal sealed class WingmanCompanionController
         foreach (var w in _wingmen)
         {
             if (Se2WorldContextScanner.TryReadWorldTransform(w.Entity, out var wWt) &&
-                Se2DefinitionHelper.DistanceBetween(wWt.Position, playerPos) <= 35.0)
+                Se2DefinitionHelper.DistanceBetween(wWt.Position, playerPos) <= 40.0)
             {
-                _nextReviveAllowedAtUtc = now.AddSeconds(90.0);
-                playerLife.Heal(65f);
+                _nextReviveAllowedAtUtc = now.AddSeconds(_settings.EnableTalkativeComms ? 45.0 : 90.0);
+                var appliedNativeMedkit = TryApplyRealPlayerMedkit(playerEntity, playerLife, out var configuredMedkitHeal);
+                if (appliedNativeMedkit)
+                {
+                    // Provide an immediate +75 HP trauma buffer while SE2's native Medkit effect heals over its duration.
+                    var missing = Math.Max(0f, playerLife.MaxHealth - playerLife.Health);
+                    if (missing > 1f)
+                    {
+                        playerLife.Heal(Math.Min(75f, missing));
+                    }
+                }
+                else
+                {
+                    var missing = Math.Max(0f, playerLife.MaxHealth - playerLife.Health);
+                    if (missing > 1f)
+                    {
+                        playerLife.Heal(Math.Min(configuredMedkitHeal, missing));
+                    }
+                }
+
                 _smokeAndWeather.SpawnSmokeCloud(clientSession, playerPos, Quaternion.Identity, 8.0, 12.0, 2.0f, "CD_WingmanRevive");
+                SuppressGenericChatterForSeconds(8.0);
                 RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanRevive, w.IsFemale, stereoPan: 0.0);
-                BridgeDiagnosticsLogger.Info("Wingman", $"{w.Callsign} performed Last-Stand Emergency Revive (+65 HP + tactical smoke)!");
+                BridgeDiagnosticsLogger.Info(
+                    "Wingman",
+                    $"{w.Callsign} applied emergency Medkit (nativeUsed={appliedNativeMedkit}, medkitHeal={configuredMedkitHeal:0} HP + tactical smoke)!");
                 break;
             }
+        }
+    }
+
+    private static bool TryApplyRealPlayerMedkit(Entity playerEntity, CharacterLifeComponent playerLife, out float configuredHealAmount)
+    {
+        configuredHealAmount = Math.Max(100f, playerLife.MaxHealth * 0.45f);
+        try
+        {
+            var dm = Singleton<DefinitionManager>.Instance;
+            if (dm is null) return false;
+
+            var medkitDef = Se2DefinitionHelper.TryGetDef<ConsumableDefinition>(dm, Se2DefinitionHelper.VanillaGuids.ConsumableMedikitSmall);
+            if (medkitDef is null) return false;
+
+            if (medkitDef.Effects.Length > 0 && medkitDef.Effects[0].Amount > 1f)
+            {
+                configuredHealAmount = medkitDef.Effects[0].Amount;
+            }
+
+            // Ensure at least 1 Medkit exists in the player's ConsumableInventory (Valkyrie-1 supplies one if empty).
+            Se2DefinitionHelper.EnsureMinimumInventoryItemCount(playerEntity, dm, Se2DefinitionHelper.VanillaGuids.ConsumableMedikitSmall, 1);
+
+            var consumablesComp = Se2DefinitionHelper.FindComponentOnEntity<CharacterConsumablesComponent>(playerEntity);
+            if (consumablesComp is null || TryUseConsumableByDefMethod is null)
+            {
+                return false;
+            }
+
+            var inv = consumablesComp.ConsumablesInventory;
+            var beforeCount = inv is not null ? (double)inv.CountItem(medkitDef) : 0.0;
+            var beforeEffects = consumablesComp.CurrentEffects?.Count ?? 0;
+
+            _ = TryUseConsumableByDefMethod.Invoke(consumablesComp, [medkitDef]);
+
+            var afterCount = inv is not null ? (double)inv.CountItem(medkitDef) : 0.0;
+            var afterEffects = consumablesComp.CurrentEffects?.Count ?? 0;
+            return afterCount < beforeCount - 0.01 || afterEffects > beforeEffects;
+        }
+        catch
+        {
+            return false;
         }
     }
 

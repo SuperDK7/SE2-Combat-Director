@@ -192,6 +192,41 @@ internal sealed class SmokeAndWeatherDirector
         TrySpawnWeatherInternal(mode, serverSession, player, rng);
     }
 
+    /// <summary>
+    /// Spawns a bounded temporary weather + fog showcase window (e.g. for a single 2-minute War Demo wave)
+    /// that automatically expires and restores clear-sky fog definitions when <see cref="ClearWeather"/> runs.
+    /// </summary>
+    public bool TriggerTemporaryWeatherShowcase(
+        Session? serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        double durationSeconds,
+        float fogMultiplier,
+        Random rng)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            return false;
+        }
+
+        var clampedMinutes = Math.Clamp(durationSeconds / 60.0, 0.25, 10.0);
+        var clampedFog = Math.Clamp(fogMultiplier, 0.5f, 3.0f);
+        var savedSettings = _settings;
+        try
+        {
+            _settings = _settings with
+            {
+                WeatherMode = WeatherDirectiveMode.Random,
+                WeatherDurationMinutes = StatSetting.Fixed(clampedMinutes),
+                FogDensityMultiplier = StatSetting.Fixed(clampedFog)
+            };
+            return TrySpawnWeatherInternal(WeatherDirectiveMode.Random, serverSession, player, rng);
+        }
+        finally
+        {
+            _settings = savedSettings;
+        }
+    }
+
     public bool SpawnSmokeCloud(
         Session? clientSession,
         Vector3D worldPos,
@@ -345,7 +380,40 @@ internal sealed class SmokeAndWeatherDirector
         _activeWeatherMode = WeatherDirectiveMode.Off;
         _pendingWeatherApplyInWorld = false;
         _npcPatcher.SetWeatherSightScale(1.0, server);
+        RestoreOriginalFogModifiersIfClearBaseline();
         return cleared;
+    }
+
+    private void RestoreOriginalFogModifiersIfClearBaseline()
+    {
+        if (Math.Abs(_settings.FogDensityMultiplier.RepresentativeValue - 1.0) > 0.01)
+        {
+            return;
+        }
+
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (dm is null) return;
+
+        Guid[] modifierGuids =
+        [
+            Se2DefinitionHelper.VanillaGuids.RainWeatherModifier,
+            Se2DefinitionHelper.VanillaGuids.RainAcidWeatherModifier,
+            Se2DefinitionHelper.VanillaGuids.SnowWeatherModifier,
+            Se2DefinitionHelper.VanillaGuids.SnowStormWeatherModifier,
+            Se2DefinitionHelper.VanillaGuids.SandStormWeatherModifier
+        ];
+
+        foreach (var modGuid in modifierGuids)
+        {
+            var mod = Se2DefinitionHelper.TryGetDef<WeatherModifierRenderComponentDefinition>(dm, modGuid);
+            if (mod is null) continue;
+
+            var origFog = _snapshots.GetOriginalOrCurrent<FogModifier?>(mod, nameof(WeatherModifierRenderComponentDefinition.FogModifier));
+            if (origFog.HasValue)
+            {
+                _snapshots.SnapshotAndSet(mod, nameof(WeatherModifierRenderComponentDefinition.FogModifier), origFog);
+            }
+        }
     }
 
     public int RemoveAllSmokeAndEffects(Session? serverSession)

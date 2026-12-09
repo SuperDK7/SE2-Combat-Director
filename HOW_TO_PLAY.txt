@@ -34,12 +34,16 @@
    - Once you are loaded into your world, click the "WAR DEMO" button
      at the top of the Control Panel, click Yes, and Alt+Tab straight
      back into Space Engineers 2!
+   - A Rifle, 10x Rifle Ammo mags, and 5x Medkits are placed straight
+     into your inventory — equip your Rifle during the 15-second prep!
    - Your talkative SPERA Buddy Companion (Valkyrie-1) deploys beside you
-     immediately, your health is boosted to 650 HP with 78% armor + fast
-     regen (and terrain craters are turned OFF to protect your base), and
-     a 15-second countdown kicks off a 5-stage live battle with storms,
-     fog, Ghost Snipers, Jetpack troopers, paratroopers, supply air-drops,
-     smoke, grenades, explosions, and a heavy Boatman boss!
+     immediately with emergency Medkit support, your health is boosted to
+     650 HP with 78% armor + fast regen + Auto Suit Night Vision if dark
+     (and terrain craters are turned OFF to protect your base).
+   - Valkyrie-1 announces each incoming threat right before it arrives across
+     5 guided 2-minute showcase waves (capped at 10 NPCs max, with a full
+     1-minute clear & resupply breather between waves, and random storms/fog
+     rolling in during later waves)!
 
 5. CUSTOMIZE LIVE WHILE PLAYING
    - Pick any of the 12 built-in presets or tweak sliders across all 8 tabs,

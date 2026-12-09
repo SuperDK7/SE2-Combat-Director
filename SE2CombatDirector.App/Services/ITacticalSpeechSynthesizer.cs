@@ -39,7 +39,8 @@ public interface ITacticalSpeechSynthesizer : IDisposable
     Task<SynthesizedSpeechResult?> SynthesizeWavAsync(
         string text,
         TacticalVoicePersona persona,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool useBriskDemoCadence = false);
 }
 
 /// <summary>
@@ -56,7 +57,8 @@ public sealed class NullTacticalSpeechSynthesizer : ITacticalSpeechSynthesizer
     public Task<SynthesizedSpeechResult?> SynthesizeWavAsync(
         string text,
         TacticalVoicePersona persona,
-        CancellationToken cancellationToken = default) =>
+        CancellationToken cancellationToken = default,
+        bool useBriskDemoCadence = false) =>
         Task.FromResult<SynthesizedSpeechResult?>(null);
 
     public void Dispose()
@@ -128,7 +130,8 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
     public Task<SynthesizedSpeechResult?> SynthesizeWavAsync(
         string text,
         TacticalVoicePersona persona,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool useBriskDemoCadence = false)
     {
         if (Volatile.Read(ref _disposed) != 0 || string.IsNullOrWhiteSpace(text) || _allVoices.Count == 0)
         {
@@ -143,7 +146,7 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
         }
 
         var tcs = new TaskCompletionSource<SynthesizedSpeechResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var item = new SpeechWorkItem(clean, persona, cancellationToken, tcs);
+        var item = new SpeechWorkItem(clean, persona, useBriskDemoCadence, cancellationToken, tcs);
 
         try
         {
@@ -391,7 +394,10 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
                         SetComProperty(spVoice, "Voice", comToken);
                     }
 
-                    SetComProperty(spVoice, "Rate", binding.Rate);
+                    var effectiveRate = item.UseBriskDemoCadence
+                        ? Math.Clamp(Math.Max(binding.Rate + 3, 4), -10, 7)
+                        : binding.Rate;
+                    SetComProperty(spVoice, "Rate", effectiveRate);
 
                     memStream = Activator.CreateInstance(streamType);
                     if (memStream is null)
@@ -541,6 +547,7 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
     private sealed record SpeechWorkItem(
         string Text,
         TacticalVoicePersona Persona,
+        bool UseBriskDemoCadence,
         CancellationToken CancellationToken,
         TaskCompletionSource<SynthesizedSpeechResult?> Completion);
 }

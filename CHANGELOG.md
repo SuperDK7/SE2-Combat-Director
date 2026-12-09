@@ -6,10 +6,11 @@ All notable changes to **SE2 Combat Director** are documented here.
 
 ### Highlights for Players
 - **1-Click "Unzip & Play" Release Package (`SE2-Combat-Director-v1.1.0-win-x64.zip`):** Self-contained Windows x64 build — **zero `.NET` install required**, zero `.ps1`/`.bat` scripts, zero `.pdb` symbols, only 5 clean files in the extracted folder, plus `SHA256SUMS.txt`.
-- **NEW `"WAR DEMO"` — Operation: Shock & Awe Showcase Button:** Load into any SE2 world, click **`WAR DEMO`**, and Alt+Tab back into the game for a staged 5-wave blockbuster showcase featuring:
-  - Immediate deployment of your talkative **SPERA Buddy Companion (`Valkyrie-1`)** with rapid SWAT radio comms & 3D spatial voice barks
-  - Hero survivability buffs (`650 HP`, `78%` damage reduction, `20 HP/s` regen, `260 m` scoped rifle, planet terrain craters disabled)
-  - 15-second countdown -> rolling storm & fog -> Pincer Infantry & Ghost Snipers -> Orbital Paratroopers & Native Jetpack Troopers -> Contested Supply Air-Drop & Grenade/Explosive Salvos -> Orbital Smoke Screen & Armored Boatmen -> Heavy Vanguard Commander climax!
+- **NEW `"WAR DEMO"` — Operation: Shock & Awe Guided Showcase:** Load into any SE2 world, click **`WAR DEMO`**, and Alt+Tab back into the game for a guided 5-wave showcase featuring:
+  - Automatic starter **Rifle, 10× Rifle Ammo & 5× Medkits** stocked directly into your inventory during the 15-second prep countdown (with a fallback Armory crate if your backpack is full)
+  - Immediate deployment of your talkative **SPERA Buddy Companion (`Valkyrie-1`)** with brisk radio threat callouts, 3D spatial voice barks, and real SE2 **Medkit** emergency trauma saves
+  - Hero survivability buffs (`650 HP`, `78%` damage reduction, `20 HP/s` regen, `260 m` scoped rifle, **Auto Suit Night Vision** when dark, planet terrain craters disabled)
+  - **5 guided 2-minute waves** (`<= 10` NPCs max) separated by a **full 1-minute clear & resupply cooldown** (Ghost Snipers & Pincer Squad → Airborne Paratroopers & Native Jetpack Troopers → Contested Supply Air-Drop & Raiders → Orbital Smoke Screen & Armored Boatmen → Heavy Vanguard Commander climax, with random per-wave storms/fog in later waves that lift cleanly on cooldown)!
 - **Space Engineers 2 `4.1.1` ("Grenades, Grids & Jetpacks") Support:** Native Frag & Flashbang throwables, Jetpack Renegades & Jetpack Boatmen (`NPC_JetpackMovement` + backpack weak-spot scaling + malfunction safety), Tier 2/3 Block Schematic loot rewards, `4.1.1` encounter grid blocks, and Tactical Suit Night Vision toggle.
 - **Zero-Friction Onboarding:**
   - Standardized **`Launch Proto SE2`** button with **multi-drive Steam `libraryfolders.vdf` auto-discovery** (`C:`, `D:`, `E:`, etc.) + automatic Folder Picker fallback.

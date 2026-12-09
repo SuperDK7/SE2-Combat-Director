@@ -1,24 +1,44 @@
 namespace SE2CombatDirectorBridge;
 
 using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using Keen.Game2.Simulation.GameSystems.FloatingObjects;
 using Keen.Game2.Simulation.WorldObjects.Characters;
+using Keen.Game2.Simulation.WorldObjects.Items;
+using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS;
 using Keen.VRage.DCS.Components;
+using Keen.VRage.Library.Definitions;
 using Keen.VRage.Library.Mathematics;
+using Keen.VRage.Library.Utils;
 using SE2CombatDirector.Contracts.Audio;
 using SE2CombatDirector.Contracts.Profiles;
+using SE2CombatDirector.Contracts.Serialization;
 
 /// <summary>
-/// Staged 1-button "WAR DEMO — Operation: Shock &amp; Awe" live showcase director (<c>F-01</c>).
-/// Runs strictly on <c>VRageCore.UpdateQueue</c>: clears previous plugin NPCs, buffs/heals the player,
-/// deploys the talkative SPERA Wingman immediately, counts down 15 seconds for Alt+Tab return, and orchestrates
-/// 5 timed combat stages (storm/fog, pincer + snipers, airborne paratroopers + jetpacks, contested supply drop +
-/// ordnance, smoke + armored Boatman assault, and a Heavy Vanguard Commander finale).
+/// Guided 5-wave "WAR DEMO — Operation: Shock &amp; Awe" showcase director (<c>F-01</c>).
+/// Runs strictly on <c>VRageCore.UpdateQueue</c>:
+/// - <c>T-15s</c> Prep: clears old plugin NPCs/weather, equips the player with Rifle + Ammo + Medkits, heals to 650 HP,
+///   and deploys talkative SPERA Buddy <c>Valkyrie-1</c>.
+/// - 5 Showcase Waves (<c>2 minutes</c> active per wave, strictly <c>&lt;= 10</c> NPCs max) separated by a full
+///   <c>1-minute</c> clear &amp; resupply cooldown cycle between waves.
+/// - Announces the exact incoming threat <c>6 seconds</c> before each wave spawns so the player hears what is coming
+///   and then clearly sees that capability in action.
+/// - Weather &amp; fog stay 100% clear during early waves (1–2) and roll randomly per wave (50% chance) only in later
+///   waves (3–5), clearing completely back to crisp visibility as soon as that wave ends.
 /// </summary>
 internal sealed class WarDemoDirector
 {
     public const int TotalStages = 5;
+    public const double WaveActiveDurationSeconds = 120.0;
+    public const double CooldownDurationSeconds = 60.0;
+    private const double CycleStrideSeconds = WaveActiveDurationSeconds + CooldownDurationSeconds; // 180 s per wave+cooldown cycle
+    private const double ThreatPreviewLeadSeconds = 6.0;
+    private const double WeatherRollLeadSeconds = 9.0;
+    private const double LaterWaveWeatherChance = 0.50;
+    private const float LaterWaveFogMultiplier = 1.28f;
 
     private readonly NpcDefinitionPatcher _npcPatcher;
     private readonly SmokeAndWeatherDirector _smokeAndWeather;
@@ -30,11 +50,16 @@ internal sealed class WarDemoDirector
     private readonly WingmanCompanionController _wingmanController;
 
     private bool _isActive;
+    private bool _isInCooldown;
     private DateTime _goTimeUtc;
-    private bool _stormTriggered;
-    private bool _fiveSecondWarningTriggered;
-    private int _completedStages;
+    private int _activeWaveNumber;
+    private int _previewAnnouncedForWave;
+    private int _weatherEvaluatedForWave;
+    private int _cooldownEnteredAfterWave;
+    private bool _activeWaveHasWeather;
+    private int? _countdownSecondsRemaining;
     private string? _statusText;
+    private Entity? _starterCrateEntity;
 
     public WarDemoDirector(
         NpcDefinitionPatcher npcPatcher,
@@ -58,17 +83,11 @@ internal sealed class WarDemoDirector
 
     public bool IsActive => _isActive;
 
-    public int CurrentStage => _completedStages;
+    public bool IsInCooldownPhase => _isActive && _isInCooldown;
 
-    public int? CountdownSecondsRemaining
-    {
-        get
-        {
-            if (!_isActive) return null;
-            var rem = (_goTimeUtc - DateTime.UtcNow).TotalSeconds;
-            return rem > 0.0 ? Math.Max(1, (int)Math.Ceiling(rem)) : 0;
-        }
-    }
+    public int CurrentStage => _activeWaveNumber;
+
+    public int? CountdownSecondsRemaining => _isActive ? _countdownSecondsRemaining : null;
 
     public string? StatusText => _isActive ? _statusText : null;
 
@@ -89,55 +108,76 @@ internal sealed class WarDemoDirector
             return (false, "Load into a Space Engineers 2 world first before starting WAR DEMO.");
         }
 
-        var clampedCountdown = Math.Clamp(countdownSeconds, 5, 30);
+        CloseStarterCrate(serverSession);
+        _smokeAndWeather.ClearWeather(serverSession);
 
-        // Top the live player character up to the newly buffed Hero MaxHealth (650 HP).
-        HealPlayerToFull(player.CharacterEntity);
+        var clampedCountdown = Math.Clamp(countdownSeconds, 8, 30);
+        var serverPlayerChar = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, player.PlayerPosition)
+                               ?? player.CharacterEntity;
 
-        // Immediately deploy the talkative Buddy Companion right beside the player.
+        // 1. Heal player to full 650 HP and stock Rifle, Ammo, Medkits, Fuel, Batteries & Grenades before combat begins.
+        HealPlayerToFull(serverPlayerChar);
+        var loadoutSummary = ProvisionStarterLoadout(serverSession, player, serverPlayerChar);
+
+        // 2. Deploy Valkyrie-1 immediately beside the player without duplicate deploy chatter.
         _wingmanController.DespawnWingmenNow(serverSession);
-        var (wingOk, wingMsg) = _wingmanController.SpawnWingmanNow(
+        var (wingOk, _) = _wingmanController.SpawnWingmanNow(
             serverSession,
             clientSession,
             player,
             demoProfile.Campaign.Wingman,
-            rng);
+            rng,
+            suppressDeployCue: true);
+        _wingmanController.SuppressGenericChatterForSeconds(clampedCountdown + 4.0);
 
         _isActive = true;
+        _isInCooldown = true;
         _goTimeUtc = DateTime.UtcNow.AddSeconds(clampedCountdown);
-        _stormTriggered = false;
-        _fiveSecondWarningTriggered = false;
-        _completedStages = 0;
-        _statusText = $"WAR DEMO T-{clampedCountdown}s — Buddy deployed! Return to SE2!";
+        _activeWaveNumber = 0;
+        _previewAnnouncedForWave = 0;
+        _weatherEvaluatedForWave = 0;
+        _cooldownEnteredAfterWave = 0;
+        _activeWaveHasWeather = false;
+        _countdownSecondsRemaining = clampedCountdown;
+        _statusText = $"WAR DEMO T-{clampedCountdown}s — Rifle & Medkits ready! Equip weapon!";
 
-        DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.WingmanWarDemoReady, TacticalVoicePersona.ValkyrieFemaleSwat);
+        RaiseDemoCue(TacticalVocalCatalog.CueKeys.WingmanWarDemoReady);
 
         var summary = wingOk
-            ? $"WAR DEMO armed ({clampedCountdown}s countdown). {wingMsg} Alt+Tab into Space Engineers 2!"
-            : $"WAR DEMO armed ({clampedCountdown}s countdown). Alt+Tab into Space Engineers 2!";
+            ? $"WAR DEMO armed ({clampedCountdown}s prep). {loadoutSummary} Valkyrie-1 deployed — Alt+Tab into SE2 and equip your Rifle!"
+            : $"WAR DEMO armed ({clampedCountdown}s prep). {loadoutSummary} Alt+Tab into SE2 and equip your Rifle!";
         BridgeDiagnosticsLogger.Info("WarDemo", summary);
         return (true, summary);
     }
 
-    public (bool Ok, string Message) Stop()
+    public (bool Ok, string Message) Stop(Session? serverSession = null)
     {
         if (!_isActive)
         {
             return (true, "No active WAR DEMO sequence running.");
         }
 
+        _smokeAndWeather.ClearWeather(serverSession);
+        _smokeAndWeather.RemoveAllSmokeAndEffects(serverSession);
+        _npcPatcher.DespawnPluginNpcs(serverSession);
+        CloseStarterCrate(serverSession);
         Reset();
-        BridgeDiagnosticsLogger.Info("WarDemo", "WAR DEMO sequence stopped by user.");
-        return (true, "Stopped active WAR DEMO sequence.");
+        BridgeDiagnosticsLogger.Info("WarDemo", "WAR DEMO sequence stopped by user; cleared active demo NPCs and weather.");
+        return (true, "Stopped active WAR DEMO sequence and cleared demo battlefield.");
     }
 
     public void Reset()
     {
         _isActive = false;
-        _stormTriggered = false;
-        _fiveSecondWarningTriggered = false;
-        _completedStages = 0;
+        _isInCooldown = false;
+        _activeWaveNumber = 0;
+        _previewAnnouncedForWave = 0;
+        _weatherEvaluatedForWave = 0;
+        _cooldownEnteredAfterWave = 0;
+        _activeWaveHasWeather = false;
+        _countdownSecondsRemaining = null;
         _statusText = null;
+        _starterCrateEntity = null;
     }
 
     public void ProcessRuntimeTick(
@@ -152,104 +192,382 @@ internal sealed class WarDemoDirector
             return;
         }
 
-        var now = DateTime.UtcNow;
-        var elapsedSinceGo = (now - _goTimeUtc).TotalSeconds;
+        var elapsed = (DateTime.UtcNow - _goTimeUtc).TotalSeconds;
 
-        // Pre-combat countdown phase (T-15s -> T-0s)
-        if (elapsedSinceGo < 0.0)
+        // Phase 0: 15-second pre-combat prep & equip window (T-15s -> T-0s)
+        if (elapsed < 0.0)
         {
-            var rem = Math.Max(1, (int)Math.Ceiling(-elapsedSinceGo));
-            _statusText = $"SHOCK & AWE IN T-{rem}s — Valkyrie-1 on your six";
+            _isInCooldown = true;
+            var rem = Math.Max(1, (int)Math.Ceiling(-elapsed));
+            _countdownSecondsRemaining = rem;
+            _statusText = $"PREP T-{rem}s — Equip Rifle! Next: Ghost Snipers & Pincer Squad";
 
-            if (!_stormTriggered && elapsedSinceGo >= -6.0)
+            if (_previewAnnouncedForWave < 1 && elapsed >= -ThreatPreviewLeadSeconds)
             {
-                _stormTriggered = true;
-                _smokeAndWeather.TriggerStormForWave(serverSession, player, rng);
-                DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.WingmanStormCallout, TacticalVoicePersona.ValkyrieFemaleSwat);
-                BridgeDiagnosticsLogger.Info("WarDemo", "T-6s: Rolling in battlefield storm and fog.");
-            }
-
-            if (!_fiveSecondWarningTriggered && elapsedSinceGo >= -5.0)
-            {
-                _fiveSecondWarningTriggered = true;
-                DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.BogiesApproaching, TacticalVoicePersona.ArtemisOverwatch);
+                _previewAnnouncedForWave = 1;
+                AnnounceIncomingWaveThreat(upcomingWave: 1);
             }
 
             return;
         }
 
-        // Stage 1 (T+0s): Opening Pincer Infantry + Ghost Snipers + Smoke + Perimeter Ordnance
-        if (_completedStages < 1 && elapsedSinceGo >= 0.0)
+        // Total runtime across 5 waves:
+        // Wave 1:   0..120s | Cooldown 1: 120..180s
+        // Wave 2: 180..300s | Cooldown 2: 300..360s
+        // Wave 3: 360..480s | Cooldown 3: 480..540s
+        // Wave 4: 540..660s | Cooldown 4: 660..720s
+        // Wave 5: 720..840s | Complete at 840s
+        var totalDemoDurationSeconds = ((TotalStages - 1) * CycleStrideSeconds) + WaveActiveDurationSeconds;
+        if (elapsed >= totalDemoDurationSeconds)
         {
-            _completedStages = 1;
-            _statusText = $"Stage 1/{TotalStages} — Shock & Awe Opening Salvo & Snipers";
-            HealPlayerToFull(player.CharacterEntity);
-            DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.RedAlertBattleStations, TacticalVoicePersona.AthenaShipAi);
-            _waveDirector.TriggerWaveNow(serverSession, clientSession, player, activeProfile, null, rng);
-            _grenadeSupport.TriggerGrenadeExplosionAction(serverSession, clientSession, player, activeProfile, rng);
-            DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.WingmanSniperCallout, TacticalVoicePersona.ValkyrieFemaleSwat);
-            BridgeDiagnosticsLogger.Info("WarDemo", "Stage 1/5 launched: Pincer Wave + Snipers + Opening Salvo.");
+            CompleteDemo(serverSession);
             return;
         }
 
-        // Stage 2 (T+14s): Orbital Paratroopers + Native 4.1.1 Jetpack Troopers
-        if (_completedStages < 2 && elapsedSinceGo >= 14.0)
+        var cycleIndex = Math.Clamp((int)Math.Floor(elapsed / CycleStrideSeconds), 0, TotalStages - 1);
+        var currentWave = cycleIndex + 1;
+        var offsetInCycle = elapsed - (cycleIndex * CycleStrideSeconds);
+
+        // Active 2-minute showcase wave window (0..120s of cycle)
+        if (offsetInCycle < WaveActiveDurationSeconds)
         {
-            _completedStages = 2;
-            _statusText = $"Stage 2/{TotalStages} — Airborne Paratroopers & Jetpack Drop";
-            DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.DropPodsAndAirborne, TacticalVoicePersona.ArtemisOverwatch);
-            _paratrooperController.SpawnParatroopersNow(serverSession, clientSession, player, activeProfile, null, rng);
-            DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.WingmanParatrooperCallout, TacticalVoicePersona.ValkyrieFemaleSwat);
-            BridgeDiagnosticsLogger.Info("WarDemo", "Stage 2/5 launched: Orbital Paratroopers + Jetpack Troopers.");
+            _isInCooldown = false;
+            _countdownSecondsRemaining = null;
+
+            if (_activeWaveNumber < currentWave)
+            {
+                _activeWaveNumber = currentWave;
+                LaunchShowcaseWave(currentWave, serverSession, clientSession, player, activeProfile, rng);
+            }
+
+            var waveSecLeft = Math.Max(1, (int)Math.Ceiling(WaveActiveDurationSeconds - offsetInCycle));
+            var weatherTag = _activeWaveHasWeather ? " · Storm/Fog Active" : string.Empty;
+            _statusText = $"Wave {currentWave}/{TotalStages} ({FormatMmSs(waveSecLeft)} left) — {GetWaveLabel(currentWave)}{weatherTag}";
             return;
         }
 
-        // Stage 3 (T+28s): Contested Supply Air-Drop + Flanking Grenades / Flashbang
-        if (_completedStages < 3 && elapsedSinceGo >= 28.0)
+        // Full 1-minute clear & cooldown breather between waves (120..180s of cycle, waves 1..4)
+        _isInCooldown = true;
+        var cooldownRemaining = CycleStrideSeconds - offsetInCycle;
+        var cooldownSecLeft = Math.Max(1, (int)Math.Ceiling(cooldownRemaining));
+        _countdownSecondsRemaining = cooldownSecLeft;
+
+        if (_cooldownEnteredAfterWave < currentWave)
         {
-            _completedStages = 3;
-            _statusText = $"Stage 3/{TotalStages} — Supply Air-Drop & Explosive Salvo";
-            DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.RequisitionSupplyDrop, TacticalVoicePersona.ArtemisOverwatch);
-            _supplyDropController.SpawnSupplyDropNow(serverSession, clientSession, player, activeProfile, null, rng);
-            _grenadeSupport.TriggerGrenadeExplosionAction(serverSession, clientSession, player, activeProfile, rng);
-            DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.WingmanSupplyCallout, TacticalVoicePersona.ValkyrieFemaleSwat);
-            DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.WingmanGrenadeCallout, TacticalVoicePersona.ValkyrieFemaleSwat);
-            BridgeDiagnosticsLogger.Info("WarDemo", "Stage 3/5 launched: Contested Supply Air-Drop + Ordnance.");
+            _cooldownEnteredAfterWave = currentWave;
+            EnterCooldownAndResupply(currentWave, serverSession, player);
+        }
+
+        var nextWave = currentWave + 1;
+        _statusText = $"Cooldown ({cooldownSecLeft}s) — Area Cleared · Next: Wave {nextWave} {GetWaveLabel(nextWave)}";
+
+        // Later waves only (Waves 3, 4, 5): randomly decide per wave whether storm + fog rolls in for that 2-minute wave!
+        if (nextWave >= 3 && _weatherEvaluatedForWave < nextWave && cooldownRemaining <= WeatherRollLeadSeconds)
+        {
+            _weatherEvaluatedForWave = nextWave;
+            EvaluateRandomLaterWaveWeather(nextWave, serverSession, player, rng);
+        }
+
+        // 6 seconds before the next wave spawns: clearly announce what incoming threat is about to appear!
+        if (_previewAnnouncedForWave < nextWave && cooldownRemaining <= ThreatPreviewLeadSeconds)
+        {
+            _previewAnnouncedForWave = nextWave;
+            AnnounceIncomingWaveThreat(nextWave);
+        }
+    }
+
+    private void LaunchShowcaseWave(
+        int waveNumber,
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile activeProfile,
+        Random rng)
+    {
+        var serverPlayerChar = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, player.PlayerPosition)
+                               ?? player.CharacterEntity;
+        HealPlayerToFull(serverPlayerChar);
+        _wingmanController.SuppressGenericChatterForSeconds(8.0);
+
+        switch (waveNumber)
+        {
+            case 1:
+            {
+                // Wave 1 (Clear skies, <= 10 NPCs): 8 Pincer Squad + Ghost Snipers
+                var waveArgs = BuildJsonArgs(new { count = 8, formation = "Pincer", target = "Player" });
+                _waveDirector.TriggerWaveNow(serverSession, clientSession, player, activeProfile, waveArgs, rng);
+                BridgeDiagnosticsLogger.Info("WarDemo", "Wave 1/5 (2m, clear skies): Launched 8-NPC Pincer Squad + Ghost Snipers.");
+                break;
+            }
+            case 2:
+            {
+                // Wave 2 (Clear skies, <= 10 NPCs): 8 Orbital Paratroopers + Native 4.1.1 Jetpack Troopers
+                var dropArgs = BuildJsonArgs(new { count = 8, target = "Player", pattern = "Randomize", dropHeight = 38.0 });
+                _paratrooperController.SpawnParatroopersNow(serverSession, clientSession, player, activeProfile, dropArgs, rng);
+                BridgeDiagnosticsLogger.Info("WarDemo", "Wave 2/5 (2m, clear skies): Launched 8 Airborne Paratroopers & Jetpack Troopers.");
+                break;
+            }
+            case 3:
+            {
+                // Wave 3 (Later wave, random storm/fog, <= 10 NPCs): Contested Supply Air-Drop + 8 Grenade Raiders
+                var supplyArgs = BuildJsonArgs(new { minDistanceMeters = 32.0, maxDistanceMeters = 48.0 });
+                _supplyDropController.SpawnSupplyDropNow(serverSession, clientSession, player, activeProfile, supplyArgs, rng);
+                var waveArgs = BuildJsonArgs(new { count = 8, formation = "Line", target = "Player" });
+                _waveDirector.TriggerWaveNow(serverSession, clientSession, player, activeProfile, waveArgs, rng);
+                _grenadeSupport.TriggerGrenadeExplosionAction(serverSession, clientSession, player, activeProfile, rng);
+                BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 3/5 (2m, weather={_activeWaveHasWeather}): Launched Contested Supply Air-Drop + 8 Raiders.");
+                break;
+            }
+            case 4:
+            {
+                // Wave 4 (Later wave, random storm/fog, <= 10 NPCs): Orbital Smoke Screen + 9 Armored Boatman Jetpack Squad
+                SpawnPerimeterSmokeRing(serverSession, clientSession, player, rng);
+                var waveArgs = BuildJsonArgs(new { count = 9, formation = "Surround", target = "Player" });
+                _waveDirector.TriggerWaveNow(serverSession, clientSession, player, activeProfile, waveArgs, rng);
+                BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 4/5 (2m, weather={_activeWaveHasWeather}): Launched Orbital Smoke Screen + 9 Boatman Jetpack Squad.");
+                break;
+            }
+            case 5:
+            {
+                // Wave 5 Finale (Later wave, random storm/fog, <= 10 NPCs): Heavy Boatman Vanguard Boss + 4 Jetpack Escorts
+                var bossArgs = BuildJsonArgs(new { escortCount = 4 });
+                _bossController.UnleashRamboNow(serverSession, player, activeProfile, bossArgs, rng);
+                _grenadeSupport.TriggerGrenadeExplosionAction(serverSession, clientSession, player, activeProfile, rng);
+                BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 5/5 (2m, weather={_activeWaveHasWeather}): Launched Heavy Boatman Commander + 4 Jetpack Escorts.");
+                break;
+            }
+        }
+    }
+
+    private void EnterCooldownAndResupply(
+        int completedWave,
+        Session serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player)
+    {
+        var clearedNpcs = _npcPatcher.DespawnPluginNpcs(serverSession);
+        _smokeAndWeather.ClearWeather(serverSession);
+        _smokeAndWeather.RemoveAllSmokeAndEffects(serverSession);
+        _activeWaveHasWeather = false;
+
+        var serverPlayerChar = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, player.PlayerPosition)
+                               ?? player.CharacterEntity;
+        HealPlayerToFull(serverPlayerChar);
+        TopUpPlayerBetweenWaves(serverPlayerChar);
+
+        _wingmanController.SuppressGenericChatterForSeconds(10.0);
+        RaiseDemoCue(TacticalVocalCatalog.CueKeys.WingmanCooldownClear);
+        BridgeDiagnosticsLogger.Info(
+            "WarDemo",
+            $"Wave {completedWave}/5 finished -> entering full 60s clear/cooldown (cleared {clearedNpcs} straggler NPCs, cleared weather/fog, topped up ammo & medkits).");
+    }
+
+    private void EvaluateRandomLaterWaveWeather(
+        int upcomingWave,
+        Session serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        // Random per-wave roll (only in later waves 3..5): 50% chance of a 2-minute storm + fog for this wave only.
+        if (rng.NextDouble() >= LaterWaveWeatherChance)
+        {
+            _activeWaveHasWeather = false;
+            _smokeAndWeather.ClearWeather(serverSession);
+            BridgeDiagnosticsLogger.Info("WarDemo", $"Wave {upcomingWave}/5 random weather roll: CLEAR SKIES.");
             return;
         }
 
-        // Stage 4 (T+44s): Orbital Smoke Screen + Armored Boatman & Jetpack Assault
-        if (_completedStages < 4 && elapsedSinceGo >= 44.0)
+        _activeWaveHasWeather = _smokeAndWeather.TriggerTemporaryWeatherShowcase(
+            serverSession,
+            player,
+            durationSeconds: WaveActiveDurationSeconds,
+            fogMultiplier: LaterWaveFogMultiplier,
+            rng);
+
+        if (_activeWaveHasWeather)
         {
-            _completedStages = 4;
-            _statusText = $"Stage 4/{TotalStages} — Smoke Screen & Boatman Jetpack Assault";
-            DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.RequisitionOrbitalSmoke, TacticalVoicePersona.ArtemisOverwatch);
-            SpawnPerimeterSmokeRing(serverSession, clientSession, player, rng);
-            _waveDirector.TriggerWaveNow(serverSession, clientSession, player, activeProfile, null, rng);
-            DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.JetpackHostileInbound, TacticalVoicePersona.ArtemisOverwatch);
-            BridgeDiagnosticsLogger.Info("WarDemo", "Stage 4/5 launched: Orbital Smoke Screen + Boatman Jetpack Assault.");
+            _wingmanController.SuppressGenericChatterForSeconds(8.0);
+            RaiseDemoCue(TacticalVocalCatalog.CueKeys.WingmanStormCallout);
+            BridgeDiagnosticsLogger.Info("WarDemo", $"Wave {upcomingWave}/5 random weather roll: STORM & FOG ON (2.0 min, auto-clears on cooldown).");
+        }
+    }
+
+    private void AnnounceIncomingWaveThreat(int upcomingWave)
+    {
+        _wingmanController.SuppressGenericChatterForSeconds(9.0);
+        var cue = upcomingWave switch
+        {
+            1 => TacticalVocalCatalog.CueKeys.WingmanSniperCallout,
+            2 => TacticalVocalCatalog.CueKeys.WingmanParatrooperCallout,
+            3 => TacticalVocalCatalog.CueKeys.WingmanSupplyCallout,
+            4 => TacticalVocalCatalog.CueKeys.WingmanGrenadeCallout,
+            _ => TacticalVocalCatalog.CueKeys.WingmanBossCallout
+        };
+        RaiseDemoCue(cue);
+    }
+
+    private void CompleteDemo(Session serverSession)
+    {
+        var clearedNpcs = _npcPatcher.DespawnPluginNpcs(serverSession);
+        _smokeAndWeather.ClearWeather(serverSession);
+        _smokeAndWeather.RemoveAllSmokeAndEffects(serverSession);
+        CloseStarterCrate(serverSession);
+
+        _activeWaveHasWeather = false;
+        _isInCooldown = false;
+        _countdownSecondsRemaining = null;
+        _statusText = "WAR DEMO Complete — Sector Secured!";
+        _isActive = false;
+
+        DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.SectorAllClear, TacticalVoicePersona.AthenaShipAi);
+        BridgeDiagnosticsLogger.Info("WarDemo", $"WAR DEMO completed all 5 showcase waves (cleared {clearedNpcs} remaining NPCs and restored clear skies).");
+    }
+
+    private string ProvisionStarterLoadout(
+        Session serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Entity? serverPlayerChar)
+    {
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (dm is null)
+        {
+            return "Loadout pending DefinitionManager.";
+        }
+
+        var hasRifle = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(serverPlayerChar, dm, Se2DefinitionHelper.VanillaGuids.RifleWeaponItem, 1);
+        var hasAmmo = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(serverPlayerChar, dm, Se2DefinitionHelper.VanillaGuids.RifleAmmoItem, 10);
+        var hasMedkits = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(serverPlayerChar, dm, Se2DefinitionHelper.VanillaGuids.ConsumableMedikitSmall, 5);
+        _ = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(serverPlayerChar, dm, Se2DefinitionHelper.VanillaGuids.ConsumableJetpackFuelTank, 3);
+        _ = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(serverPlayerChar, dm, Se2DefinitionHelper.VanillaGuids.ConsumableSuitBattery, 3);
+        _ = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(serverPlayerChar, dm, Se2DefinitionHelper.VanillaGuids.FragGrenadeItemDef, 2);
+        _ = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(serverPlayerChar, dm, Se2DefinitionHelper.VanillaGuids.FlashGrenadeItemDef, 2);
+
+        if (hasRifle && hasAmmo && hasMedkits)
+        {
+            BridgeDiagnosticsLogger.Info("WarDemo", "Provisioned starter Rifle, 10x Rifle Ammo, and 5x Medkits directly into player inventory.");
+            return "Rifle, 10x Ammo & 5x Medkits stocked in your inventory.";
+        }
+
+        // Fallback when player's backpack is full of ore/components: drop a Starter Armory Kit 2.5 m directly in front of them!
+        if (TrySpawnStarterArmoryCrateInFrontOfPlayer(serverSession, dm, player))
+        {
+            BridgeDiagnosticsLogger.Info("WarDemo", "Player inventory was full; dropped Starter Armory Crate 2.5 m in front of player.");
+            return "Inventory full — dropped Starter Rifle/Ammo/Medkit Crate 2.5 m in front of you!";
+        }
+
+        return "Starter combat buffs applied.";
+    }
+
+    private static void TopUpPlayerBetweenWaves(Entity? serverPlayerChar)
+    {
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (dm is null || !Se2DefinitionHelper.IsEntityActive(serverPlayerChar))
+        {
             return;
         }
 
-        // Stage 5 (T+62s): Climax — Heavy Armored Boatman Commander + Jetpack Escorts
-        if (_completedStages < 5 && elapsedSinceGo >= 62.0)
+        _ = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(serverPlayerChar, dm, Se2DefinitionHelper.VanillaGuids.RifleWeaponItem, 1);
+        _ = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(serverPlayerChar, dm, Se2DefinitionHelper.VanillaGuids.RifleAmmoItem, 6);
+        _ = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(serverPlayerChar, dm, Se2DefinitionHelper.VanillaGuids.ConsumableMedikitSmall, 3);
+        _ = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(serverPlayerChar, dm, Se2DefinitionHelper.VanillaGuids.ConsumableJetpackFuelTank, 2);
+        _ = Se2DefinitionHelper.EnsureMinimumInventoryItemCount(serverPlayerChar, dm, Se2DefinitionHelper.VanillaGuids.ConsumableSuitBattery, 2);
+    }
+
+    private bool TrySpawnStarterArmoryCrateInFrontOfPlayer(
+        Session serverSession,
+        DefinitionManager dm,
+        Se2WorldContextScanner.PlayerContextInfo player)
+    {
+        if (!player.PlayerPosition.HasValue) return false;
+        var floatingSpawner = Se2WorldContextScanner.TryFindComponent<FloatingObjectSpawnerSessionComponent>(serverSession);
+        if (floatingSpawner is null) return false;
+
+        var stacks = new List<InventoryObjectBuilder.ItemStackSerializable>();
+        TryAddSerializableStack(stacks, dm, Se2DefinitionHelper.VanillaGuids.RifleWeaponItem, 1);
+        TryAddSerializableStack(stacks, dm, Se2DefinitionHelper.VanillaGuids.RifleAmmoItem, 10);
+        TryAddSerializableStack(stacks, dm, Se2DefinitionHelper.VanillaGuids.ConsumableMedikitSmall, 5);
+        TryAddSerializableStack(stacks, dm, Se2DefinitionHelper.VanillaGuids.ConsumableJetpackFuelTank, 3);
+        TryAddSerializableStack(stacks, dm, Se2DefinitionHelper.VanillaGuids.ConsumableSuitBattery, 3);
+        if (stacks.Count == 0) return false;
+
+        var origin = player.PlayerPosition.Value;
+        var crateTransform = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(
+            serverSession,
+            player,
+            origin,
+            origin,
+            offsetX: 2.5,
+            offsetZ: 0.0,
+            heightAboveSurface: 0.45);
+
+        try
         {
-            _completedStages = 5;
-            _statusText = $"Stage 5/{TotalStages} — Heavy Vanguard Commander Finale!";
-            DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.RocketsInbound, TacticalVoicePersona.AthenaShipAi);
-            _bossController.UnleashRamboNow(serverSession, player, activeProfile, null, rng);
-            _grenadeSupport.TriggerGrenadeExplosionAction(serverSession, clientSession, player, activeProfile, rng);
-            DemoCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.WingmanBossCallout, TacticalVoicePersona.ValkyrieFemaleSwat);
-            BridgeDiagnosticsLogger.Info("WarDemo", "Stage 5/5 launched: Heavy Vanguard Commander Finale.");
-            return;
+            _starterCrateEntity = floatingSpawner.TrySpawnContainer(new IFloatingObjectSpawner.ContainerParameters
+            {
+                Items = stacks,
+                Transform = crateTransform,
+                ContainerName = "WAR DEMO Armory Kit",
+                OverrideDespawnTime = TimeSpan.FromSeconds(240.0)
+            });
+            return Se2DefinitionHelper.IsEntityActive(_starterCrateEntity);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void CloseStarterCrate(Session? serverSession)
+    {
+        if (serverSession is not null && Se2DefinitionHelper.IsEntityActive(_starterCrateEntity))
+        {
+            try
+            {
+                var inv = Se2DefinitionHelper.FindComponentOnEntity<InventoryComponent>(_starterCrateEntity!);
+                inv?.RemoveAllItems();
+                serverSession.MarkEntityForClose(_starterCrateEntity!, moveToStaging: false);
+            }
+            catch
+            {
+            }
         }
 
-        // Auto-clear demo active badge once all 5 stages have played and sector is clear for > 30 s past finale
-        if (_completedStages >= TotalStages && elapsedSinceGo >= 110.0 && _npcPatcher.HostilesAliveCount == 0)
+        _starterCrateEntity = null;
+    }
+
+    private static void TryAddSerializableStack(
+        List<InventoryObjectBuilder.ItemStackSerializable> target,
+        DefinitionManager dm,
+        Guid itemGuid,
+        int count)
+    {
+        if (count <= 0) return;
+        if (Se2DefinitionHelper.TryGetDef<ItemDefinition>(dm, itemGuid) is { } def)
         {
-            _statusText = "WAR DEMO Complete — Sector Secured!";
-            _isActive = false;
+            var stack = new ItemStack(def, FixedPoint.MultiplySafe(FixedPoint.One, count));
+            target.Add(new InventoryObjectBuilder.ItemStackSerializable(stack));
         }
+    }
+
+    private void RaiseDemoCue(string cueKey) =>
+        DemoCueRaised?.Invoke(cueKey, TacticalVoicePersona.ValkyrieFemaleSwat);
+
+    private static JsonElement BuildJsonArgs<T>(T payload) =>
+        JsonSerializer.SerializeToElement(payload, CombatJsonOptions.Compact);
+
+    private static string GetWaveLabel(int waveNumber) => waveNumber switch
+    {
+        1 => "Ghost Snipers & Pincer Squad",
+        2 => "Airborne Jetpack Paratroopers",
+        3 => "Contested Supply Drop & Raiders",
+        4 => "Smoke Screen & Boatman Jetpacks",
+        _ => "Heavy Boatman Commander Finale"
+    };
+
+    private static string FormatMmSs(int totalSeconds)
+    {
+        var mins = totalSeconds / 60;
+        var secs = totalSeconds % 60;
+        return $"{mins}:{secs:00}";
     }
 
     private void SpawnPerimeterSmokeRing(
@@ -266,7 +584,7 @@ internal sealed class WarDemoDirector
             var offsetX = Math.Cos(angle) * 22.0;
             var offsetZ = Math.Sin(angle) * 22.0;
             var wt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(serverSession, player, origin, origin, offsetX, offsetZ, 0.4);
-            _smokeAndWeather.SpawnSmokeCloud(clientSession, wt.Position, wt.Orientation, 26.0, 9.0, 2.8f, "CD_WarDemoSmoke");
+            _smokeAndWeather.SpawnSmokeCloud(clientSession, wt.Position, wt.Orientation, 26.0, 9.0, 2.6f, "CD_WarDemoSmoke");
         }
     }
 

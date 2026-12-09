@@ -415,6 +415,43 @@ internal static class Se2DefinitionHelper
         return false;
     }
 
+    /// <summary>
+    /// Ensures <paramref name="character"/> carries at least <paramref name="minimumCount"/> of <paramref name="itemGuid"/>
+    /// in a compatible inventory without ever removing excess items the player already owns.
+    /// </summary>
+    public static bool EnsureMinimumInventoryItemCount(Entity? character, DefinitionManager? dm, Guid itemGuid, int minimumCount)
+    {
+        if (!IsEntityActive(character) || dm is null || minimumCount <= 0) return false;
+        if (TryGetDef<ItemDefinition>(dm, itemGuid) is not { } itemDef) return false;
+
+        foreach (var inv in FindAllComponentsOnEntity<InventoryComponent>(character!))
+        {
+            try
+            {
+                if (!InventoryComponent.IsItemCompatibleWithInventory(itemDef.Type, inv.StaticWhitelistedTypes))
+                {
+                    continue;
+                }
+
+                var current = (int)Math.Round((double)inv.CountItem(itemDef));
+                if (current >= minimumCount)
+                {
+                    return true;
+                }
+
+                var needed = minimumCount - current;
+                var added = inv.AddItem(new ItemStack(itemDef, FixedPoint.MultiplySafe(FixedPoint.One, needed)), allowPartial: true);
+                var updated = (int)Math.Round((double)inv.CountItem(itemDef));
+                return updated >= minimumCount || added > FixedPoint.Zero;
+            }
+            catch
+            {
+            }
+        }
+
+        return false;
+    }
+
     public static void AppendCrateBonusLootStacks(
         DefinitionManager dm,
         LootDropSettings loot,

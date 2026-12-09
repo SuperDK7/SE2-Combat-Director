@@ -50,7 +50,8 @@ public static class ProceduralAudioSynthesizer
         TacticalVoicePersona persona,
         bool addRadioSquelch,
         double stereoPan = 0.0,
-        bool hasDistinctPersonaVoice = false)
+        bool hasDistinctPersonaVoice = false,
+        bool useBriskDemoCadence = false)
     {
         ArgumentNullException.ThrowIfNull(inputWav);
         if (!TryDecodePcm16Mono(inputWav, out var samples, out var sampleRate))
@@ -59,13 +60,22 @@ public static class ProceduralAudioSynthesizer
         }
 
         // Gentle timbre differentiation when distinct OneCore voice actors are present; stronger shift when sharing 1 voice.
-        var pitchFactor = persona switch
-        {
-            TacticalVoicePersona.ValkyrieFemaleSwat => hasDistinctPersonaVoice ? 1.028 : 1.055,
-            TacticalVoicePersona.ArtemisOverwatch => hasDistinctPersonaVoice ? 0.968 : 0.935,
-            TacticalVoicePersona.ReaperMaleSwat => hasDistinctPersonaVoice ? 0.990 : 0.975,
-            _ => 1.00
-        };
+        // During War Demo brisk cadence, avoid sub-1.0 pitch stretching so Overwatch speaks at full crisp speed.
+        var pitchFactor = useBriskDemoCadence
+            ? persona switch
+            {
+                TacticalVoicePersona.ValkyrieFemaleSwat => hasDistinctPersonaVoice ? 1.038 : 1.060,
+                TacticalVoicePersona.ArtemisOverwatch => 1.008,
+                TacticalVoicePersona.ReaperMaleSwat => 1.005,
+                _ => 1.015
+            }
+            : persona switch
+            {
+                TacticalVoicePersona.ValkyrieFemaleSwat => hasDistinctPersonaVoice ? 1.028 : 1.055,
+                TacticalVoicePersona.ArtemisOverwatch => hasDistinctPersonaVoice ? 0.968 : 0.935,
+                TacticalVoicePersona.ReaperMaleSwat => hasDistinctPersonaVoice ? 0.990 : 0.975,
+                _ => 1.00
+            };
 
         if (Math.Abs(pitchFactor - 1.0) > 0.004)
         {

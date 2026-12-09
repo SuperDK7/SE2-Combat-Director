@@ -591,7 +591,7 @@ internal sealed class CombatDirectorCoordinator
 
         if (string.Equals(actionName, BridgeProtocolConstants.Actions.StopWarDemo, StringComparison.OrdinalIgnoreCase))
         {
-            var (ok, message) = _warDemoDirector.Stop();
+            var (ok, message) = _warDemoDirector.Stop(server);
             return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
         }
 
@@ -929,7 +929,9 @@ internal sealed class CombatDirectorCoordinator
                 _warDemoDirector.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
                 _npcPatcher.ProcessDeadNpcCleanup(serverSession, player);
 
-                var isHighIntensity = _npcPatcher.HostilesAliveCount > 0 || _worldOperationsDirector.IsHighIntensityOperationActive || _warDemoDirector.IsActive;
+                var isHighIntensity = _npcPatcher.HostilesAliveCount > 0 ||
+                                      _worldOperationsDirector.IsHighIntensityOperationActive ||
+                                      (_warDemoDirector.IsActive && !_warDemoDirector.IsInCooldownPhase);
                 var isBossOrNemesis = _bossController.IsBossAlive || _nemesisController.IsNemesisAlive;
                 var isEvac = _worldOperationsDirector.EvacuationCountdownSeconds.HasValue;
                 var isNightStealth = _activeProfile.Operations.NightStealth.EnableNightDarknessAmbush ||

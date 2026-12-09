@@ -47,6 +47,18 @@ public sealed class TacticalSpeechAndAudioDeckTests
         if (valkyrie is not null)
         {
             Assert.Equal(44100, BinaryPrimitives.ReadInt32LittleEndian(valkyrie.WavBytes.AsSpan(24, 4)));
+            var briskValkyrie = await synth.SynthesizeWavAsync(
+                "Incoming threat: airborne paratroopers and jetpack troopers overhead!",
+                TacticalVoicePersona.ValkyrieFemaleSwat,
+                useBriskDemoCadence: true);
+            var normalValkyrie = await synth.SynthesizeWavAsync(
+                "Incoming threat: airborne paratroopers and jetpack troopers overhead!",
+                TacticalVoicePersona.ValkyrieFemaleSwat,
+                useBriskDemoCadence: false);
+            if (briskValkyrie is not null && normalValkyrie is not null)
+            {
+                Assert.True(briskValkyrie.WavBytes.Length < normalValkyrie.WavBytes.Length);
+            }
         }
     }
 
@@ -119,7 +131,11 @@ public sealed class TacticalSpeechAndAudioDeckTests
 
         public void Configure(TacticalAudioSettings settings) => LastConfigured = settings;
 
-        public void UpdateFromTelemetry(string musicState, string? tacticalCue, IReadOnlyList<TacticalAudioCueDto>? recentCues = null) { }
+        public void UpdateFromTelemetry(
+            string musicState,
+            string? tacticalCue,
+            IReadOnlyList<TacticalAudioCueDto>? recentCues = null,
+            bool isWarDemoActive = false) { }
 
         public void PlayTestMusicSample() => CurrentPlaybackState = "Music";
 

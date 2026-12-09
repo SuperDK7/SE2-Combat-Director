@@ -618,7 +618,7 @@ public static class BuiltInCombatPresets
     {
         PresetId = WarDemoId,
         ProfileName = "WAR DEMO — Shock & Awe",
-        Description = "Live 1-button battlefield showcase: 650 HP hero survivability, talkative Valkyrie-1 buddy, randomized squads, Ghost Snipers, Jetpack troopers, paratroopers, supply air-drops, storms/fog, and explosions.",
+        Description = "Guided 5-wave battlefield showcase (2-min waves, 10 NPC max, 1-min clear/cooldown between waves): starter Rifle/Ammo/Medkit loadout, 650 HP hero survivability, talkative Valkyrie-1 buddy, auto Night Vision when dark, and random later-wave storms/fog.",
         Npc = new NpcCombatSettings
         {
             SightRangeMeters = StatSetting.Random(115.0, 190.0),
@@ -626,15 +626,15 @@ public static class BuiltInCombatPresets
             FieldOfViewDegrees = StatSetting.Fixed(125.0),
             HearingRangeMeters = StatSetting.Fixed(140.0),
             ReactionTimeSeconds = StatSetting.Random(0.18, 0.35),
-            AccuracyMultiplier = StatSetting.Random(0.9, 1.5),
-            HealthMultiplier = StatSetting.Random(0.8, 2.3),
-            MoveSpeedMultiplier = StatSetting.Random(0.95, 1.35),
+            AccuracyMultiplier = StatSetting.Random(0.9, 1.45),
+            HealthMultiplier = StatSetting.Random(0.8, 2.1),
+            MoveSpeedMultiplier = StatSetting.Random(0.95, 1.3),
             SquadAlertRadiusMeters = StatSetting.Fixed(95.0),
-            SquadSize = StatSetting.Random(3.0, 7.0),
+            SquadSize = StatSetting.Random(6.0, 8.0),
             BoatmanRatioPercent = StatSetting.Random(25.0, 45.0),
             JetpackRatioPercent = StatSetting.Random(30.0, 55.0),
-            EnableExtraSpawns = true,
-            UseGridSizeScaling = true,
+            EnableExtraSpawns = false,
+            UseGridSizeScaling = false,
             SmarterTactics = true,
             CoverWaitMultiplier = StatSetting.Fixed(0.6),
             GhostSnipers = new GhostSniperSettings
@@ -643,7 +643,7 @@ public static class BuiltInCombatPresets
                 SniperSharePercent = StatSetting.Fixed(25.0),
                 SightRangeMeters = StatSetting.Fixed(280.0),
                 EngagementRangeMeters = StatSetting.Fixed(230.0),
-                AccuracyMultiplier = StatSetting.Fixed(1.65),
+                AccuracyMultiplier = StatSetting.Fixed(1.55),
                 PrioritizeCover = true
             }
         },
@@ -678,21 +678,21 @@ public static class BuiltInCombatPresets
         {
             EnableNpcSmoke = true,
             SmokeOnWaveArrival = true,
-            SmokeDurationSeconds = StatSetting.Fixed(25.0),
+            SmokeDurationSeconds = StatSetting.Fixed(22.0),
             SmokeRadiusMeters = StatSetting.Fixed(9.0),
-            SmokeParticleScale = StatSetting.Fixed(2.8),
+            SmokeParticleScale = StatSetting.Fixed(2.6),
             SmokeBlocksNpcSight = true,
-            WeatherMode = WeatherDirectiveMode.Random,
-            StormRollsInWithWave = true,
-            WeatherDurationMinutes = StatSetting.Fixed(6.0),
-            FogDensityMultiplier = StatSetting.Fixed(1.45),
+            WeatherMode = WeatherDirectiveMode.Off,
+            StormRollsInWithWave = false,
+            WeatherDurationMinutes = StatSetting.Fixed(2.0),
+            FogDensityMultiplier = StatSetting.Fixed(1.0),
             WeatherReducesNpcSight = true
         },
         Grenades = new GrenadeSettings
         {
             EnableNativeKeenGrenadesWhenDetected = true,
             EnableNpcGrenades = true,
-            GrenadeFrequencySeconds = StatSetting.Fixed(12.0),
+            GrenadeFrequencySeconds = StatSetting.Fixed(16.0),
             GrenadeFuseSeconds = StatSetting.Fixed(2.8),
             GrenadeDamageMultiplier = StatSetting.Fixed(1.0),
             EnableNpcFlashbangSubstitute = true,
@@ -708,20 +708,20 @@ public static class BuiltInCombatPresets
         {
             Waves = new WaveDirectorSettings
             {
-                Enabled = true,
+                Enabled = false,
                 IntervalMinutes = StatSetting.Fixed(3.0),
                 Formation = WaveFormationMode.Pincer,
                 Target = WaveTargetMode.Player,
-                EscalateOverTime = true,
-                EscalationPercentPerWave = 15.0
+                EscalateOverTime = false,
+                EscalationPercentPerWave = 0.0
             },
             Paratroopers = new ParatrooperSettings
             {
-                Enabled = true,
+                Enabled = false,
                 DropTarget = ParatrooperDropTarget.Player,
                 DropPattern = ParatrooperDropPattern.Randomize,
-                DropHeightMeters = StatSetting.Fixed(35.0),
-                SquadSize = StatSetting.Random(4.0, 6.0),
+                DropHeightMeters = StatSetting.Fixed(38.0),
+                SquadSize = StatSetting.Fixed(8.0),
                 SpawnArrivalSmokeAndFlare = true,
                 UseJetpackAirborneTroopers = true,
                 JetpackTrooperSharePercent = 65.0
@@ -734,29 +734,33 @@ public static class BuiltInCombatPresets
                 BossSightRangeMeters = StatSetting.Fixed(140.0),
                 BossAccuracyMultiplier = StatSetting.Fixed(1.35),
                 BossSpeedMultiplier = StatSetting.Fixed(1.2),
-                EscortGuardCount = StatSetting.Fixed(2.0),
+                EscortGuardCount = StatSetting.Fixed(4.0),
                 EnableJetpackBoss = true,
                 JetpackEscortSharePercent = 100.0
             },
             SupplyDrops = new SupplyDropSettings
             {
-                Enabled = true,
+                Enabled = false,
                 IntervalMinutes = StatSetting.Fixed(4.0),
-                DropMinDistanceMeters = 45.0,
-                DropMaxDistanceMeters = 75.0
+                DropMinDistanceMeters = 32.0,
+                DropMaxDistanceMeters = 52.0
             }
         },
         Operations = new WorldOperationsSettings
         {
-            GridCapture = new GridCaptureSettings { EnableOffensiveGridCapture = true },
+            GridCapture = new GridCaptureSettings { EnableOffensiveGridCapture = false },
             BaseEscalation = new BaseSiegeEscalationSettings
             {
-                Enabled = true,
-                EnableArtilleryBombardmentAtHighTier = true,
-                EnableJumpPackRoofFlankers = true,
+                Enabled = false,
+                EnableArtilleryBombardmentAtHighTier = false,
+                EnableJumpPackRoofFlankers = false,
                 UseNativeJetpackRoofFlankers = true
             },
-            NightStealth = new NightStealthSettings { CoverDoctrine = CoverMovementDoctrine.TacticalCoverBound }
+            NightStealth = new NightStealthSettings
+            {
+                EnableTacticalSuitNightVision = true,
+                CoverDoctrine = CoverMovementDoctrine.TacticalCoverBound
+            }
         },
         Campaign = new AlliesAndCampaignSettings
         {
@@ -776,7 +780,7 @@ public static class BuiltInCombatPresets
         },
         Safety = new SafetyGuardSettings
         {
-            MaxActivePluginNpcs = 32,
+            MaxActivePluginNpcs = 10,
             AutoDespawnDistanceMeters = 350.0,
             MaxSpawnsPerFrame = BridgeProtocolConstants.MaxSpawnsPerFrame,
             DespawnPluginNpcsOnSaveOrUnload = true,

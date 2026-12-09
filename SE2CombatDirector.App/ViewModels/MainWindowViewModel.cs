@@ -741,17 +741,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         const string briefing =
             "PREPARE FOR SHOCK & AWE!\n\n" +
-            "WAR DEMO launches a staged live battlefield showcase with:\n" +
-            "• Storms & battlefield fog\n" +
-            "• Randomized-strength squads, Ghost Snipers & Jetpack troopers\n" +
-            "• Orbital paratroopers, supply air-drops, smoke, grenades & explosions\n" +
-            "• Heavy Boatman commander climax\n\n" +
-            "SURVIVABILITY BUFFS ENABLED:\n" +
-            "• Your health is boosted to 650 HP with 78% damage reduction, fast regen & scoped rifle\n" +
-            "• Planet voxel crater damage is disabled to protect your terrain/base\n" +
-            "• Your talkative SPERA Buddy Companion (Valkyrie-1) deploys RIGHT AWAY\n\n" +
-            "Click YES to continue, then ALT+TAB straight back into Space Engineers 2!\n" +
-            "Full combat begins after a 15-second countdown. (Existing plugin NPCs will be cleared.)";
+            "WAR DEMO runs a guided 5-wave live showcase (2-minute waves, 10 NPCs max, with a 1-minute clear & resupply breather between waves):\n" +
+            "• Wave 1: Ghost Snipers & Pincer Squad (clear skies)\n" +
+            "• Wave 2: Airborne Paratroopers & Jetpack Troopers (clear skies)\n" +
+            "• Wave 3: Contested Supply Air-Drop & Raiders (random storm/fog)\n" +
+            "• Wave 4: Orbital Smoke Screen & Boatman Jetpacks (random storm/fog)\n" +
+            "• Wave 5: Heavy Boatman Commander Finale (random storm/fog)\n\n" +
+            "STARTER LOADOUT & SURVIVABILITY ENABLED:\n" +
+            "• A Rifle, 10x Rifle Ammo & 5x Medkits are placed directly in your inventory\n" +
+            "• Health boosted to 650 HP with 78% armor, fast regen, Auto Night Vision & terrain craters OFF\n" +
+            "• Your talkative SPERA Buddy (Valkyrie-1) deploys RIGHT AWAY with emergency Medkit support\n\n" +
+            "Click YES, ALT+TAB straight back into Space Engineers 2, and EQUIP YOUR RIFLE during the 15-second countdown!";
 
         if (!_errorDialogService.Confirm("WAR DEMO — Operation: Shock & Awe", briefing))
         {

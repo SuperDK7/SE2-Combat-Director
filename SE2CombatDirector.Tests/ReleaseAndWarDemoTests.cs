@@ -185,6 +185,15 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
         Assert.True(demo.Grenades.DisableGrenadeVoxelDamage);
         Assert.True(demo.Grenades.DisableVoxelCraterDamage);
         Assert.True(demo.Grenades.DisableJetpackExplosionVoxelDamage);
+        Assert.Equal(10, demo.Safety.MaxActivePluginNpcs);
+        Assert.True(demo.Operations.NightStealth.EnableTacticalSuitNightVision);
+        Assert.False(demo.Npc.EnableExtraSpawns);
+        Assert.False(demo.Modes.Waves.Enabled);
+        Assert.False(demo.Modes.Paratroopers.Enabled);
+        Assert.False(demo.Modes.SupplyDrops.Enabled);
+        Assert.False(demo.SmokeAndWeather.StormRollsInWithWave);
+        Assert.Equal(WeatherDirectiveMode.Off, demo.SmokeAndWeather.WeatherMode);
+        Assert.Equal(1.0, demo.SmokeAndWeather.FogDensityMultiplier.Value);
         Assert.True(demo.Audio.EnableSwatWingmanComms);
         Assert.True(demo.Audio.EnableWindowsTtsRadioAnnouncer);
         Assert.True(demo.Audio.RadioCalloutCooldownSeconds <= 2.0);
@@ -201,7 +210,8 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
             TacticalVocalCatalog.CueKeys.WingmanStormCallout,
             TacticalVocalCatalog.CueKeys.WingmanSupplyCallout,
             TacticalVocalCatalog.CueKeys.WingmanBossCallout,
-            TacticalVocalCatalog.CueKeys.WingmanGrenadeCallout
+            TacticalVocalCatalog.CueKeys.WingmanGrenadeCallout,
+            TacticalVocalCatalog.CueKeys.WingmanCooldownClear
         ];
 
         foreach (var key in keys)
@@ -211,6 +221,15 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
             Assert.Equal(TacticalVoicePersona.ValkyrieFemaleSwat, resolved.Persona);
             Assert.False(string.IsNullOrWhiteSpace(resolved.SpokenText));
             Assert.NotEqual(key, resolved.SpokenText);
+        }
+
+        // Verify WingmanRevive references real SE2 Medkits and never mentions non-existent adrenaline/stim items.
+        for (var i = 0; i < 20; i++)
+        {
+            var revive = TacticalVocalCatalog.Resolve(TacticalVocalCatalog.CueKeys.WingmanRevive, rng: new Random(i));
+            Assert.Contains("medkit", revive.SpokenText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("adrenaline", revive.SpokenText, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("stim", revive.SpokenText, StringComparison.OrdinalIgnoreCase);
         }
     }
 
