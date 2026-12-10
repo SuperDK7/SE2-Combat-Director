@@ -65,6 +65,7 @@ internal sealed class WorldOperationsDirector
     private EvacuationState? _evacuation;
     private Se2GpsHelper.MarkerHandle? _postEvacuationCoreMarker;
     private int _evacuationGeneration;
+    private DateTime? _meltdownClimaxUntilUtc;
     private DateTime? _blackoutRestoreAtUtc;
     private WorldOperationsSettings _settings = new();
     private LootDropSettings _lootSettings = new();
@@ -110,7 +111,11 @@ internal sealed class WorldOperationsDirector
         : Math.Max(0.0, (_evacuation.DeadlineUtc - DateTime.UtcNow).TotalSeconds);
 
     public bool IsHighIntensityOperationActive =>
-        _evacuation is not null || _convoys.Count > 0 || _vipRescues.Count > 0 || _dropPods.Count > 0;
+        _evacuation is not null ||
+        (_meltdownClimaxUntilUtc.HasValue && DateTime.UtcNow < _meltdownClimaxUntilUtc.Value) ||
+        _convoys.Count > 0 ||
+        _vipRescues.Count > 0 ||
+        _dropPods.Count > 0;
 
     public event Action<int, string>? RequisitionEarned;
 
@@ -581,9 +586,11 @@ internal sealed class WorldOperationsDirector
             }
         }
 
-        // Clean up any lingering post-evacuation core marker or active blackout before starting a new sequence.
+        // Clean up any lingering post-evacuation core marker, fallout storm, or active blackout before starting a new sequence.
         Se2GpsHelper.TryRemoveMarker(_postEvacuationCoreMarker);
         _postEvacuationCoreMarker = null;
+        _meltdownClimaxUntilUtc = null;
+        _smokeAndWeather.EndMeltdownFalloutAndAftermath(serverSession, immediateKillParticles: true);
         RestoreBlackoutBlocksNow(serverSession);
         RestoreMeltdownExplosionHardnessOverrides();
         _evacuationGeneration++;
@@ -671,8 +678,14 @@ internal sealed class WorldOperationsDirector
 
     public (bool Ok, string Message) CancelEvacuationNow()
     {
-        var hadAny = _evacuation is not null || _postEvacuationCoreMarker is not null;
+        var hadAny = _evacuation is not null ||
+                     _postEvacuationCoreMarker is not null ||
+                     _meltdownClimaxUntilUtc.HasValue ||
+                     _smokeAndWeather.IsMeltdownFalloutStormActive;
         _evacuationGeneration++;
+        _meltdownClimaxUntilUtc = null;
+        _smokeAndWeather.EndMeltdownFalloutAndAftermath(serverSession: null, immediateKillParticles: false);
+        RestoreMeltdownExplosionHardnessOverrides();
 
         if (_evacuation is not null)
         {
@@ -854,6 +867,8 @@ internal sealed class WorldOperationsDirector
         _dropPods.Clear();
 
         _evacuationGeneration++;
+        _meltdownClimaxUntilUtc = null;
+        _smokeAndWeather.EndMeltdownFalloutAndAftermath(serverSession, immediateKillParticles: true);
         if (_evacuation is not null)
         {
             Se2GpsHelper.TryRemoveMarker(_evacuation.SafeZoneMarker);
@@ -1191,6 +1206,10 @@ internal sealed class WorldOperationsDirector
                 "Evacuation",
                 $"Player reached Extraction Safe Zone ({distToSafeZone:0.0} m). Scheduling distant meltdown detonation at core ({corePos.X:0.0},{corePos.Y:0.0},{corePos.Z:0.0}) [hardcore={hardcore}].");
 
+            // Hold high-intensity combat state across the 2.5 s pre-detonation beat + blast wave travel + storm climax
+            // so Sector All Clear fires only after the detonation, shockfront, and fallout storm climax have played out.
+            _meltdownClimaxUntilUtc = DateTime.UtcNow.AddSeconds(22.0);
+
             // Detonate the meltdown core dramatically in the distance 2.5 s after safe arrival so the player can watch/hear it from safety.
             _ = _tryEnqueueDelayed(() =>
             {
@@ -1278,6 +1297,22 @@ internal sealed class WorldOperationsDirector
                 intenseCameraShake: remainingSeconds <= 15.0,
                 rng);
         }
+    }
+
+    /// <summary>
+    /// Invoked when <see cref="CombatAudioAndVoiceController"/> reaches Sector All Clear:
+    /// immediately terminates the Meltdown Fallout Windstorm and gracefully extinguishes
+    /// lingering Firewall and Mushroom Cloud emitters so sideways wind never persists past All Clear.
+    /// </summary>
+    public void OnSectorAllClear(Session? serverSession)
+    {
+        _meltdownClimaxUntilUtc = null;
+        if (_smokeAndWeather.IsMeltdownFalloutStormActive)
+        {
+            BridgeDiagnosticsLogger.Info("Evacuation", "Sector All Clear announced — ending Meltdown Fallout Windstorm and dissipating Firewall/Mushroom Cloud.");
+        }
+
+        _smokeAndWeather.EndMeltdownFalloutAndAftermath(serverSession, immediateKillParticles: false);
     }
 
     private void ScheduleCoreMarkerCleanup(Se2GpsHelper.MarkerHandle? coreMarker, int capturedGen, TimeSpan delay)
@@ -1592,7 +1627,12 @@ internal sealed class WorldOperationsDirector
         var blastRadius = Math.Clamp(_settings.Evacuation.MeltdownBlastRadiusMeters, 15.0, 80.0);
         var placement = _settings.Evacuation.DetonationPlacement;
         var subsurfaceDepth = Math.Clamp(_settings.Evacuation.SubsurfaceDepthMeters, 1.0, 15.0);
-        var fireballScale = Math.Clamp((float)(blastRadius / 11.0), 2.5f, 7.5f);
+        var fireballScale = Math.Clamp((float)(blastRadius / 8.0), 3.5f, 11.0f);
+
+        // Keep high-intensity state active across the 5.6 s blast chain + supersonic shockfront travel + ~15 s storm climax
+        // so Sector All Clear announces naturally once the storm climax (and any Omega pursuit wave) concludes.
+        var wavefrontTravelSec = Math.Clamp(extractionDistanceMeters / 300.0, 0.5, 16.0);
+        _meltdownClimaxUntilUtc = DateTime.UtcNow.AddSeconds(Math.Clamp(16.0 + wavefrontTravelSec, 18.0, 34.0));
 
         var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, corePos, player);
         var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(up, player.CameraForward);
@@ -1614,22 +1654,26 @@ internal sealed class WorldOperationsDirector
             "Evacuation",
             $"Executing meltdown detonation plan: {plan.Count} staggered blasts around ({corePos.X:0.0},{corePos.Y:0.0},{corePos.Z:0.0}), radius={blastRadius:0}m, placement={placement}, depth={subsurfaceDepth:0.#}m, hardcoreDestructive={hardcoreDestructive}, omegaWave={spawnOmegaPursuitWave}.");
 
-        // Launch expanding 4-stage horizontal ground shockwave ring immediately from Ground Zero.
-        ScheduleExpandingShockwaveRings(serverSession, clientSession, corePos, up, fwd, right, blastRadius, capturedGen);
+        // 1. Launch wide-radius 6-wave expanding 360-degree Thermal Firewall (reaching 3.2x blastRadius).
+        ScheduleExpandingFirewallWaves(serverSession, clientSession, corePos, up, fwd, right, blastRadius, capturedGen);
 
-        // Spawn instant speed-of-sound Ground-Zero Fallout Windstorm spreading out to the Extraction Safe Zone radius.
+        // 2. Sculpt towering vertical Grey Dirt/Ash Column (~44x44 m+ base vortex + 7 rising stem tiers + overhanging Mushroom Cap).
+        ScheduleMeltdownMushroomCloud(clientSession, corePos, up, fwd, right, blastRadius, capturedGen);
+
+        // 3. Spawn Category-5 Ground-Zero Fallout Windstorm spreading outward at 300 m/s (stops automatically on Sector All Clear).
         if (_settings.Evacuation.SpawnFalloutWindstormOnDetonation)
         {
-            var stormTargetRadius = Math.Max(blastRadius * 3.0, extractionDistanceMeters * 1.15);
+            var stormTargetRadius = Math.Max(blastRadius * 4.0, extractionDistanceMeters * 1.20);
             _ = _smokeAndWeather.TriggerMeltdownFalloutStorm(
                 serverSession,
                 corePos,
                 targetRadiusMeters: stormTargetRadius,
                 initialRadiusMeters: Math.Max(35.0, blastRadius),
-                durationSeconds: 75.0,
+                durationSeconds: 90.0,
                 rng);
         }
 
+        var ashTint = new ColorSRGB(0.75f, 0.72f, 0.68f, 1.0f);
         foreach (var spec in plan)
         {
             var capturedSpec = spec;
@@ -1643,30 +1687,40 @@ internal sealed class WorldOperationsDirector
                     : candidate;
 
                 // Physics vs. VFX Depth Split: place physics ExplosionHit at Ground Level (0 m) or Below Ground (-depth)
-                // for deep cratering, while anchoring visual fireballs & smoke columns at surface (+0.5 m) so terrain never hides them.
+                // for deep cratering, while anchoring visual fireballs & vertical ash bursts at surface (+0.5 m) so terrain never hides them.
                 var physicsBlastPos = surfacePos + (up * capturedSpec.HeightOffsetMeters);
                 var vfxSurfacePos = surfacePos + (up * 0.5);
 
                 var orient = Se2DefinitionHelper.CreateOrientedTransform(vfxSurfacePos, vfxSurfacePos + fwd, up).Orientation;
                 var localFireballScale = capturedSpec.PlayHeavyWarheadAudio
                     ? fireballScale
-                    : Math.Clamp(fireballScale * 0.65f, 1.8f, 5.5f);
+                    : Math.Clamp(fireballScale * 0.72f, 2.4f, 8.0f);
                 _smokeAndWeather.SpawnScaledExplosionBurst(
                     clientSession,
                     vfxSurfacePos,
                     orient,
                     scale: localFireballScale,
                     massiveFireball: true,
-                    lifetimeSeconds: 8.0);
-                _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, vfxSurfacePos, orient);
-                _smokeAndWeather.SpawnSmokeCloud(
+                    lifetimeSeconds: 9.0);
+                _smokeAndWeather.SpawnMeltdownParticle(
                     clientSession,
-                    vfxSurfacePos + (up * 3.5),
+                    Se2DefinitionHelper.VanillaGuids.VoxelExplosionParticle,
+                    vfxSurfacePos,
                     orient,
-                    durationSeconds: 36.0,
-                    radiusMeters: Math.Min(35.0, blastRadius * 0.5),
-                    particleScale: Math.Clamp(fireballScale * 1.1f, 3.0f, 8.0f),
-                    debugTag: "CD_MeltdownPlume");
+                    scale: Math.Clamp(localFireballScale * 0.95f, 2.5f, 9.0f),
+                    lifetimeSeconds: 6.0,
+                    debugTag: "CD_MeltdownVoxelEjecta");
+                // Wind-immune vertical crater column (MeteorSmokeV3 has WindMultiplier = 0 so it rises cleanly without blowing sideways).
+                _smokeAndWeather.SpawnMeltdownParticle(
+                    clientSession,
+                    Se2DefinitionHelper.VanillaGuids.MeteorSmokeV3Particle,
+                    vfxSurfacePos + (up * 3.0),
+                    orient,
+                    scale: Math.Clamp(localFireballScale * 0.85f, 3.0f, 8.5f),
+                    lifetimeSeconds: 40.0,
+                    debugTag: "CD_MeltdownCraterAsh",
+                    colorTint: ashTint,
+                    trackUntilAllClear: true);
 
                 TriggerMeltdownExplosionOnServerThread(
                     serverSession,
@@ -1702,7 +1756,7 @@ internal sealed class WorldOperationsDirector
         }
     }
 
-    private void ScheduleExpandingShockwaveRings(
+    private void ScheduleExpandingFirewallWaves(
         Session serverSession,
         Session? clientSession,
         Vector3D corePos,
@@ -1714,52 +1768,225 @@ internal sealed class WorldOperationsDirector
     {
         if (clientSession is null) return;
 
-        // 4 concentric expanding terrain-hugging rings (25% -> 65% -> 115% -> 160% of blastRadius) over 1.2 s.
-        (double DelaySec, double RadiusFrac, int Count, float Scale, bool Massive)[] stages =
-        [
-            (0.00, 0.25, 10, Math.Clamp((float)(blastRadius / 15.0), 1.8f, 4.5f), true),
-            (0.35, 0.65, 12, Math.Clamp((float)(blastRadius / 14.0), 2.0f, 5.0f), false),
-            (0.75, 1.15, 14, Math.Clamp((float)(blastRadius / 13.0), 2.2f, 5.5f), false),
-            (1.20, 1.60, 16, Math.Clamp((float)(blastRadius / 12.0), 2.5f, 6.0f), false)
-        ];
-
-        foreach (var stage in stages)
+        var waves = CombatDirectorMath.BuildMeltdownFirewallPlan(blastRadius);
+        for (var wIdx = 0; wIdx < waves.Count; wIdx++)
         {
-            var captured = stage;
-            void SpawnRing()
+            var captured = waves[wIdx];
+            var phaseOffset = (wIdx % 2) * (Math.PI / Math.Max(4, captured.EmitterCount));
+
+            void SpawnFirewallWave()
             {
                 if (capturedGen != _evacuationGeneration || serverSession.IsUnloading || clientSession.IsUnloading)
                 {
                     return;
                 }
 
-                var ringDist = Math.Max(8.0, blastRadius * captured.RadiusFrac);
-                for (var i = 0; i < captured.Count; i++)
+                for (var i = 0; i < captured.EmitterCount; i++)
                 {
-                    var angle = i * (Math.PI * 2.0 / captured.Count);
+                    var angle = phaseOffset + (i * (Math.PI * 2.0 / captured.EmitterCount));
                     var dir = (fwd * Math.Cos(angle)) + (right * Math.Sin(angle));
-                    var candidate = corePos + (dir * ringDist);
-                    var surfacePos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, corePos, up, 28.0, out var snapped)
+                    var candidate = corePos + (dir * captured.RadiusMeters);
+                    var surfacePos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, corePos, up, 36.0, out var snapped)
                         ? snapped + (up * 0.6)
                         : candidate + (up * 0.6);
                     var orient = Se2DefinitionHelper.CreateOrientedTransform(surfacePos, surfacePos + dir, up).Orientation;
-                    _smokeAndWeather.SpawnScaledExplosionBurst(
+
+                    // Alternating MassiveExplosion fireball wave + wind-immune MeteorExplosion thermal blast wave
+                    var burstGuid = (i % 2 == 0)
+                        ? Se2DefinitionHelper.VanillaGuids.MassiveExplosionParticle
+                        : Se2DefinitionHelper.VanillaGuids.MeteorExplosionParticle;
+                    _smokeAndWeather.SpawnMeltdownParticle(
                         clientSession,
+                        burstGuid,
                         surfacePos,
                         orient,
-                        scale: captured.Scale,
-                        massiveFireball: captured.Massive,
-                        lifetimeSeconds: 5.5);
+                        scale: captured.BlastScale,
+                        lifetimeSeconds: 6.5,
+                        debugTag: "CD_MeltdownFirewallBurst",
+                        useExtendedLightRadius: i % 3 == 0);
+
+                    if (captured.SpawnSustainedFireWall && (i % 2 == 0))
+                    {
+                        // Standing roaring perimeter wall of fire (extinguishes cleanly when Sector All Clear sounds).
+                        _smokeAndWeather.SpawnMeltdownParticle(
+                            clientSession,
+                            Se2DefinitionHelper.VanillaGuids.FireLargeV3Particle,
+                            surfacePos,
+                            orient,
+                            scale: captured.FireScale,
+                            lifetimeSeconds: 45.0,
+                            debugTag: "CD_MeltdownStandingFirewall",
+                            useExtendedLightRadius: i % 4 == 0,
+                            trackUntilAllClear: true);
+                    }
                 }
             }
 
-            if (captured.DelaySec <= 0.01)
+            if (captured.DelaySeconds <= 0.01)
             {
-                SpawnRing();
+                SpawnFirewallWave();
             }
             else
             {
-                _ = _tryEnqueueDelayed(SpawnRing, TimeSpan.FromSeconds(captured.DelaySec));
+                _ = _tryEnqueueDelayed(SpawnFirewallWave, TimeSpan.FromSeconds(captured.DelaySeconds));
+            }
+        }
+    }
+
+    private void ScheduleMeltdownMushroomCloud(
+        Session? clientSession,
+        Vector3D corePos,
+        Vector3D up,
+        Vector3D fwd,
+        Vector3D right,
+        double blastRadius,
+        int capturedGen)
+    {
+        if (clientSession is null) return;
+
+        var nodes = CombatDirectorMath.BuildMeltdownMushroomCloudPlan(blastRadius);
+        var ashSkirtTint = new ColorSRGB(0.68f, 0.64f, 0.58f, 1.0f);
+        var greyColumnTint = new ColorSRGB(0.76f, 0.74f, 0.72f, 1.0f);
+        var capCloudTint = new ColorSRGB(0.82f, 0.79f, 0.76f, 1.0f);
+        var uprightOrient = Se2DefinitionHelper.CreateOrientedTransform(corePos, corePos + fwd, up).Orientation;
+
+        foreach (var node in nodes)
+        {
+            var captured = node;
+            void SpawnMushroomLayer()
+            {
+                if (capturedGen != _evacuationGeneration || clientSession.IsUnloading)
+                {
+                    return;
+                }
+
+                var layerCenter = corePos + (up * captured.AltitudeMeters);
+                var tint = captured.Stage switch
+                {
+                    CombatDirectorMath.MeltdownMushroomStage.BaseSkirt => ashSkirtTint,
+                    CombatDirectorMath.MeltdownMushroomStage.RisingStem => greyColumnTint,
+                    _ => capCloudTint
+                };
+
+                if (captured.EmitterCount <= 1 || captured.RingRadiusMeters <= 0.5)
+                {
+                    _smokeAndWeather.SpawnMeltdownParticle(
+                        clientSession,
+                        Se2DefinitionHelper.VanillaGuids.MeteorExplosionParticle,
+                        layerCenter,
+                        uprightOrient,
+                        scale: captured.SmokeScale,
+                        lifetimeSeconds: 8.0,
+                        debugTag: "CD_MushroomBaseCoreBurst",
+                        useExtendedLightRadius: true);
+                    _smokeAndWeather.SpawnMeltdownParticle(
+                        clientSession,
+                        Se2DefinitionHelper.VanillaGuids.MeteorSmokeV3Particle,
+                        layerCenter,
+                        uprightOrient,
+                        scale: captured.SmokeScale,
+                        lifetimeSeconds: 55.0,
+                        debugTag: "CD_MushroomCoreSmoke",
+                        colorTint: tint,
+                        trackUntilAllClear: true);
+                    return;
+                }
+
+                for (var i = 0; i < captured.EmitterCount; i++)
+                {
+                    var angle = i * (Math.PI * 2.0 / captured.EmitterCount);
+                    var radialDir = (fwd * Math.Cos(angle)) + (right * Math.Sin(angle));
+                    var pos = layerCenter + (radialDir * captured.RingRadiusMeters);
+                    var orient = Se2DefinitionHelper.CreateOrientedTransform(pos, pos + radialDir, up).Orientation;
+
+                    // Wind-immune dense grey dust/ash cloud (MeteorSmokeV3 has WindMultiplier = 0 so the column & cap stay vertical).
+                    _smokeAndWeather.SpawnMeltdownParticle(
+                        clientSession,
+                        Se2DefinitionHelper.VanillaGuids.MeteorSmokeV3Particle,
+                        pos,
+                        orient,
+                        scale: captured.SmokeScale,
+                        lifetimeSeconds: 55.0,
+                        debugTag: $"CD_Mushroom_{captured.Stage}",
+                        colorTint: tint,
+                        trackUntilAllClear: true);
+
+                    if (captured.Stage == CombatDirectorMath.MeltdownMushroomStage.BaseSkirt && (i % 2 == 0))
+                    {
+                        _smokeAndWeather.SpawnMeltdownParticle(
+                            clientSession,
+                            Se2DefinitionHelper.VanillaGuids.VoxelExplosionParticle,
+                            pos,
+                            orient,
+                            scale: Math.Clamp(captured.SmokeScale * 0.85f, 3.5f, 10.0f),
+                            lifetimeSeconds: 7.0,
+                            debugTag: "CD_MushroomSkirtDirt");
+                    }
+                    else if (captured.Stage == CombatDirectorMath.MeltdownMushroomStage.RisingStem && i == 0)
+                    {
+                        // Upward-jetting buoyant core fire/embers (MeteorFireV3 has GravityMultiplier = -1, shooting straight up the stem!).
+                        _smokeAndWeather.SpawnMeltdownParticle(
+                            clientSession,
+                            Se2DefinitionHelper.VanillaGuids.MeteorFireV3Particle,
+                            layerCenter,
+                            uprightOrient,
+                            scale: captured.FireScale,
+                            lifetimeSeconds: 48.0,
+                            debugTag: "CD_MushroomStemUpdraftFire",
+                            useExtendedLightRadius: true,
+                            velocityMultiplier: 1.85f,
+                            trackUntilAllClear: true);
+                    }
+                    else if (captured.Stage is CombatDirectorMath.MeltdownMushroomStage.CapUnderCurl or CombatDirectorMath.MeltdownMushroomStage.CapApexCrown && (i % 3 == 0))
+                    {
+                        // Inner fiery glow illuminating the toroidal mushroom cap from within.
+                        _smokeAndWeather.SpawnMeltdownParticle(
+                            clientSession,
+                            Se2DefinitionHelper.VanillaGuids.MassiveExplosionParticle,
+                            pos,
+                            orient,
+                            scale: captured.FireScale,
+                            lifetimeSeconds: 9.0,
+                            debugTag: "CD_MushroomCapGlow",
+                            useExtendedLightRadius: true);
+                    }
+                }
+
+                if (captured.Stage == CombatDirectorMath.MeltdownMushroomStage.CapApexCrown)
+                {
+                    // Central apex dome capping the top of the mushroom cloud head + upward glowing ember core.
+                    var apexPos = layerCenter + (up * 12.0);
+                    _smokeAndWeather.SpawnMeltdownParticle(
+                        clientSession,
+                        Se2DefinitionHelper.VanillaGuids.MeteorSmokeV3Particle,
+                        apexPos,
+                        uprightOrient,
+                        scale: Math.Clamp(captured.SmokeScale * 1.15f, 11.0f, 23.0f),
+                        lifetimeSeconds: 58.0,
+                        debugTag: "CD_MushroomApexDome",
+                        colorTint: capCloudTint,
+                        trackUntilAllClear: true);
+                    _smokeAndWeather.SpawnMeltdownParticle(
+                        clientSession,
+                        Se2DefinitionHelper.VanillaGuids.MeteorFireV3Particle,
+                        layerCenter,
+                        uprightOrient,
+                        scale: captured.FireScale,
+                        lifetimeSeconds: 45.0,
+                        debugTag: "CD_MushroomApexCrownFire",
+                        useExtendedLightRadius: true,
+                        velocityMultiplier: 1.4f,
+                        trackUntilAllClear: true);
+                }
+            }
+
+            if (captured.DelaySeconds <= 0.01)
+            {
+                SpawnMushroomLayer();
+            }
+            else
+            {
+                _ = _tryEnqueueDelayed(SpawnMushroomLayer, TimeSpan.FromSeconds(captured.DelaySeconds));
             }
         }
     }

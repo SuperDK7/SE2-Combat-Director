@@ -281,10 +281,10 @@
                     </TextBox>
                 </Grid>
 
-                <CheckBox Content="Spawn Ground-Zero Fallout Windstorm expanding outward at speed of sound (~75 s)"
+                <CheckBox Content="Spawn Category-5 Ground-Zero Fallout Windstorm expanding at speed of sound (ends on All Clear)"
                           IsChecked="{Binding SpawnFalloutWindstormOnDetonation, Mode=TwoWay}"
                           Margin="0,4,0,4" />
-                <CheckBox Content="Hardcore: Meltdown detonates configurable multi-blast carving craters &amp; destroying grids (OFF = shockwave VFX/SFX + fallout storm + 45 s blackout + Omega wave)"
+                <CheckBox Content="Hardcore: Meltdown detonates configurable multi-blast carving craters &amp; destroying grids (OFF = firewall + mushroom cloud + fallout storm + 45 s blackout + Omega wave)"
                           IsChecked="{Binding HardcoreDestroyGridOnMeltdown, Mode=TwoWay}"
                           Margin="0,2,0,0" />
 

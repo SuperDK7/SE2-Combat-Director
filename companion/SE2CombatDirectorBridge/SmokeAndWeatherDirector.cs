@@ -4,9 +4,13 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using Keen.Game2.Client.GameSystems.CameraSystems;
+using Keen.Game2.Client.GameSystems.Weather;
 using Keen.Game2.Client.WorldObjects.Weather;
 using Keen.Game2.Simulation.GameSystems.Definitions;
+using Keen.Game2.Simulation.GameSystems.GameTimes;
 using Keen.Game2.Simulation.GameSystems.Identities;
+using Keen.Game2.Simulation.GameSystems.RangedAffectGenerators.Wind;
 using Keen.Game2.Simulation.GameSystems.Weather;
 using Keen.VRage.AI.Perception;
 using Keen.VRage.Core;
@@ -49,6 +53,7 @@ internal sealed class SmokeAndWeatherDirector
 
     private readonly List<TrackedSmokeCloud> _activeSmokeClouds = new();
     private readonly List<TrackedEffect> _activeAuxiliaryEffects = new();
+    private readonly List<ParticleEffectHandle> _activeMeltdownAftermathEffects = new();
     private readonly HashSet<Entity> _smokeOccludedNpcs = new();
 
     private SmokeAndWeatherSettings _settings = new();
@@ -56,6 +61,7 @@ internal sealed class SmokeAndWeatherDirector
     private DateTime? _weatherExpiresAtUtc;
     private WeatherDirectiveMode _activeWeatherMode = WeatherDirectiveMode.Off;
     private bool _pendingWeatherApplyInWorld;
+    private bool _isMeltdownFalloutStormActive;
     private int _falloutStormGeneration;
 
     public SmokeAndWeatherDirector(
@@ -71,6 +77,8 @@ internal sealed class SmokeAndWeatherDirector
     public int ActiveSmokeCount => _activeSmokeClouds.Count;
 
     public WeatherDirectiveMode ActiveWeatherMode => _activeWeatherMode;
+
+    public bool IsMeltdownFalloutStormActive => _isMeltdownFalloutStormActive;
 
     public void Apply(
         SmokeAndWeatherSettings settings,
@@ -379,32 +387,109 @@ internal sealed class SmokeAndWeatherDirector
         var effectGuid = massiveFireball
             ? Se2DefinitionHelper.VanillaGuids.MassiveExplosionParticle
             : Se2DefinitionHelper.VanillaGuids.ExplosionVoxelV3Particle;
+        SpawnMeltdownParticle(
+            clientSession,
+            effectGuid,
+            worldPos,
+            orientation,
+            scale: Math.Clamp(scale, 0.5f, 22.0f),
+            lifetimeSeconds: lifetimeSeconds,
+            debugTag: massiveFireball ? "CD_MeltdownMassiveFireball" : "CD_MeltdownShockwaveRing",
+            useExtendedLightRadius: massiveFireball,
+            trackUntilAllClear: false);
+    }
+
+    /// <summary>
+    /// Spawns a high-scale, non-distance-culled particle for the Meltdown 360° Thermal Firewall or
+    /// Towering Mushroom Cloud (supporting scale up to 24x, upward velocity boost, ash-grey tinting,
+    /// and automatic graceful dissipation when Sector All Clear is announced).
+    /// </summary>
+    public ParticleEffectHandle? SpawnMeltdownParticle(
+        Session? clientSession,
+        Guid effectGuid,
+        Vector3D worldPos,
+        Quaternion orientation,
+        float scale,
+        double lifetimeSeconds,
+        string debugTag,
+        bool useExtendedLightRadius = false,
+        float velocityMultiplier = 1.0f,
+        ColorSRGB? colorTint = null,
+        bool trackUntilAllClear = false)
+    {
+        ApplyMeltdownLongRangeParticleVisibility();
         var handle = SpawnParticleInternal(
             clientSession,
             effectGuid,
             worldPos,
             orientation,
-            scale: Math.Clamp(scale, 0.5f, 10.0f),
-            debugTag: massiveFireball ? "CD_MeltdownMassiveFireball" : "CD_MeltdownShockwaveRing",
-            useExtendedLightRadius: massiveFireball);
+            scale: Math.Clamp(scale, 0.5f, 24.0f),
+            debugTag: debugTag,
+            useExtendedLightRadius: useExtendedLightRadius,
+            maxScaleClamp: 24.0f,
+            velocityMultiplier: velocityMultiplier,
+            colorOverride: colorTint);
         if (handle is not null)
         {
-            _activeAuxiliaryEffects.Add(new TrackedEffect(handle, DateTime.UtcNow.AddSeconds(Math.Clamp(lifetimeSeconds, 1.5, 25.0))));
+            var clampedLife = Math.Clamp(lifetimeSeconds, 1.5, 95.0);
+            _activeAuxiliaryEffects.Add(new TrackedEffect(handle, DateTime.UtcNow.AddSeconds(clampedLife)));
+            if (trackUntilAllClear)
+            {
+                _activeMeltdownAftermathEffects.Add(handle);
+            }
         }
+
+        return handle;
     }
 
     /// <summary>
-    /// Spawns a Ground-Zero Fallout Windstorm (<c>SandStormWeatherEvent</c>) right at <paramref name="groundZeroPos"/>
-    /// with a rapid 1.5 s transition and expands its <see cref="WeatherEventComponent.BoundingSphere"/> outward at
-    /// speed-of-sound (~300 m/s) to <paramref name="targetRadiusMeters"/> so players at the Extraction Safe Zone feel
-    /// the blast windfront roll over them shortly after the flash. Auto-clears cleanly and restores vanilla weather defs.
+    /// Ends an active Meltdown Fallout Windstorm and gracefully extinguishes any lingering Firewall
+    /// and Mushroom Cloud looping emitters (invoked automatically on Sector All Clear, Abort Evacuation, or Reset).
+    /// </summary>
+    public void EndMeltdownFalloutAndAftermath(Session? serverSession, bool immediateKillParticles = false)
+    {
+        if (_isMeltdownFalloutStormActive)
+        {
+            ClearWeather(serverSession);
+        }
+        else
+        {
+            RestoreMeltdownFalloutStormOverrides();
+        }
+
+        if (_activeMeltdownAftermathEffects.Count > 0)
+        {
+            for (var i = 0; i < _activeMeltdownAftermathEffects.Count; i++)
+            {
+                var h = _activeMeltdownAftermathEffects[i];
+                if (immediateKillParticles)
+                {
+                    DisposeEffectNow(h);
+                }
+                else
+                {
+                    StopAndDisposeGracefully(h);
+                }
+            }
+
+            _activeMeltdownAftermathEffects.Clear();
+        }
+
+        RestoreMeltdownLongRangeParticleVisibility();
+    }
+
+    /// <summary>
+    /// Spawns a Category-5 Ground-Zero Fallout Windstorm (<c>SandStormWeatherEvent</c>) right at <paramref name="groundZeroPos"/>
+    /// with 3.4x hurricane wind speed, violent grass-whipping &amp; camera buffeting, rapid 1.2 s transition, and expands its
+    /// <see cref="WeatherEventComponent.BoundingSphere"/> outward at speed-of-sound (~300 m/s) to <paramref name="targetRadiusMeters"/>.
+    /// Delivers a shockfront camera shake punch as the wavefront crosses the player, and stops cleanly on Sector All Clear.
     /// </summary>
     public bool TriggerMeltdownFalloutStorm(
         Session? serverSession,
         Vector3D groundZeroPos,
         double targetRadiusMeters,
         double initialRadiusMeters = 45.0,
-        double durationSeconds = 75.0,
+        double durationSeconds = 90.0,
         Random? rng = null)
     {
         if (serverSession is null || serverSession.IsUnloading)
@@ -434,7 +519,7 @@ internal sealed class SmokeAndWeatherDirector
         if (eventDef is not null)
         {
             var durSpan = TimeSpan.FromSeconds(clampedDuration);
-            var transitionSpan = TimeSpan.FromSeconds(1.5);
+            var transitionSpan = TimeSpan.FromSeconds(1.2);
             _snapshots.SnapshotAndSet(eventDef, nameof(WeatherEventDefinition.DurationMin), durSpan);
             _snapshots.SnapshotAndSet(eventDef, nameof(WeatherEventDefinition.DurationMax), durSpan);
             _snapshots.SnapshotAndSet(eventDef, nameof(WeatherEventDefinition.TransitionMin), transitionSpan);
@@ -443,40 +528,25 @@ internal sealed class SmokeAndWeatherDirector
             _snapshots.SnapshotAndSet(eventDef, nameof(WeatherEventDefinition.RadiusMax), clampedRadius);
         }
 
+        ApplyMeltdownFalloutStormOverrides(dm);
         ApplyFogMultiplierDefinitions(
             _settings with
             {
                 WeatherMode = WeatherDirectiveMode.Sandstorm,
-                FogDensityMultiplier = StatSetting.Fixed(1.35)
+                FogDensityMultiplier = StatSetting.Fixed(2.2)
             },
             random);
 
-        try
-        {
-            targetWeather.OnClearAllWeatherEvents();
-        }
-        catch
-        {
-        }
-
-        targetWeather.Enabled = true;
-        var prefab = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, Se2DefinitionHelper.VanillaGuids.SandStormWeatherEventServer);
-        var spawned = TrySpawnExactWeatherPrefab(targetWeather, prefab, groundZeroPos);
-        if (!spawned)
-        {
-            var stringId = ResolveWeatherStringId(targetWeather, prefab, "SandStormWeatherEvent");
-            targetWeather.OnSpawnWeatherEvent(stringId, groundZeroPos);
-        }
-
+        _falloutStormGeneration++;
+        var capturedGen = _falloutStormGeneration;
+        _isMeltdownFalloutStormActive = true;
         _activeWeatherMode = WeatherDirectiveMode.Sandstorm;
         _weatherExpiresAtUtc = DateTime.UtcNow.AddSeconds(clampedDuration);
         UpdateWeatherSightScale(serverSession, random);
 
-        // Expand the spawned WeatherEventComponent's BoundingSphere outward from Ground Zero at ~300 m/s
-        // on both server and client sessions so players at the Extraction Safe Zone see the flash first
-        // and feel the howling blast windfront hit seconds later.
-        _falloutStormGeneration++;
-        var capturedGen = _falloutStormGeneration;
+        var initialTransition = TimeSpan.FromSeconds(1.2);
+        var initialDuration = TimeSpan.FromSeconds(clampedDuration);
+        var prefab = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, Se2DefinitionHelper.VanillaGuids.SandStormWeatherEventServer);
 
         static void ApplyWeatherBounds(Session? session, Vector3D center, double radius, TimeSpan? transition = null, TimeSpan? duration = null)
         {
@@ -490,7 +560,7 @@ internal sealed class SmokeAndWeatherDirector
             foreach (var ev in Se2WorldContextScanner.FindAllComponents<WeatherEventComponent>(session))
             {
                 var d = Se2DefinitionHelper.DistanceBetween(ev.BoundingSphere.Center, center);
-                if (d < bestDist && d <= 250.0)
+                if (d < bestDist && d <= 500.0)
                 {
                     bestDist = d;
                     closest = ev;
@@ -520,29 +590,88 @@ internal sealed class SmokeAndWeatherDirector
             }
         }
 
-        var initialTransition = TimeSpan.FromSeconds(1.5);
-        var initialDuration = TimeSpan.FromSeconds(clampedDuration);
-        var activeClient = Se2WorldContextScanner.TryGetActiveClientSession(Se2WorldContextScanner.TryResolveGameCoreScene());
-        ApplyWeatherBounds(serverSession, groundZeroPos, clampedInitial, initialTransition, initialDuration);
-        ApplyWeatherBounds(activeClient, groundZeroPos, clampedInitial, initialTransition, initialDuration);
+        void SpawnStormOnServerThread()
+        {
+            if (capturedGen != _falloutStormGeneration || serverSession.IsUnloading)
+            {
+                return;
+            }
 
-        if (_tryEnqueueDelayed is not null && clampedRadius > clampedInitial + 5.0)
+            try
+            {
+                targetWeather.OnClearAllWeatherEvents();
+            }
+            catch
+            {
+            }
+
+            targetWeather.Enabled = true;
+            var spawned = TrySpawnExactWeatherPrefab(targetWeather, prefab, groundZeroPos);
+            if (!spawned)
+            {
+                var stringId = ResolveWeatherStringId(targetWeather, prefab, "SandStormWeatherEvent");
+                targetWeather.OnSpawnWeatherEvent(stringId, groundZeroPos);
+            }
+
+            ApplyWeatherBounds(serverSession, groundZeroPos, clampedInitial, initialTransition, initialDuration);
+        }
+
+        var serverTimer = Se2WorldContextScanner.TryFindComponent<TimerSessionComponent>(serverSession);
+        if (serverTimer is not null)
+        {
+            serverTimer.InvokeOnce(
+                TimeSpan.Zero,
+                SpawnStormOnServerThread,
+                Keen.VRage.Core.Game.GameSystems.GameTimes.TimeSource.GameTime);
+        }
+        else
+        {
+            SpawnStormOnServerThread();
+        }
+
+        // Expand the spawned WeatherEventComponent's BoundingSphere outward from Ground Zero at ~300 m/s
+        // on both server and client sessions so players at the Extraction Safe Zone see the flash first
+        // and feel the howling blast windfront + shockfront camera punch hit seconds later.
+        if (_tryEnqueueDelayed is not null)
         {
             const double expansionSpeedMps = 300.0;
             const double stepSeconds = 0.1;
             var currentRadius = clampedInitial;
+            var shockfrontHitPlayer = false;
+            var initialAppliedOnClient = false;
 
             void ExpandWavefrontStep()
             {
-                if (capturedGen != _falloutStormGeneration || serverSession.IsUnloading)
+                if (capturedGen != _falloutStormGeneration || !_isMeltdownFalloutStormActive || serverSession.IsUnloading)
                 {
                     return;
                 }
 
                 currentRadius = Math.Min(clampedRadius, currentRadius + (expansionSpeedMps * stepSeconds));
-                var liveClient = Se2WorldContextScanner.TryGetActiveClientSession(Se2WorldContextScanner.TryResolveGameCoreScene());
+                var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+                var liveClient = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
+                if (!initialAppliedOnClient && liveClient is not null)
+                {
+                    ApplyWeatherBounds(liveClient, groundZeroPos, currentRadius, initialTransition, initialDuration);
+                    initialAppliedOnClient = true;
+                }
+                else
+                {
+                    ApplyWeatherBounds(liveClient, groundZeroPos, currentRadius);
+                }
+
                 ApplyWeatherBounds(serverSession, groundZeroPos, currentRadius);
-                ApplyWeatherBounds(liveClient, groundZeroPos, currentRadius);
+
+                if (!shockfrontHitPlayer && liveClient is not null)
+                {
+                    var livePlayer = Se2WorldContextScanner.ResolvePlayerContext(coreScene, liveClient, serverSession);
+                    if (livePlayer.PlayerPosition.HasValue &&
+                        currentRadius >= Se2DefinitionHelper.DistanceBetween(livePlayer.PlayerPosition.Value, groundZeroPos))
+                    {
+                        shockfrontHitPlayer = true;
+                        TriggerShockfrontCameraShake(liveClient, power: 14.5f);
+                    }
+                }
 
                 if (currentRadius < clampedRadius - 1.0)
                 {
@@ -555,28 +684,71 @@ internal sealed class SmokeAndWeatherDirector
 
         BridgeDiagnosticsLogger.Info(
             "SmokeAndWeather",
-            $"Triggered Meltdown Fallout Windstorm at Ground Zero ({groundZeroPos.X:0.0},{groundZeroPos.Y:0.0},{groundZeroPos.Z:0.0}), expanding {clampedInitial:0}m -> {clampedRadius:0}m for {clampedDuration:0}s.");
+            $"Triggered Category-5 Meltdown Fallout Windstorm at Ground Zero ({groundZeroPos.X:0.0},{groundZeroPos.Y:0.0},{groundZeroPos.Z:0.0}), expanding {clampedInitial:0}m -> {clampedRadius:0}m (max {clampedDuration:0}s, stops on All Clear).");
         return true;
     }
 
     public int ClearWeather(Session? serverSession)
     {
-        var server = serverSession ?? Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene());
+        var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+        var server = serverSession ?? Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
+        var client = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
         var cleared = 0;
+        var wasMeltdownStorm = _isMeltdownFalloutStormActive;
+        _isMeltdownFalloutStormActive = false;
         _falloutStormGeneration++;
 
-        if (server is not null)
+        // 1. Immediately collapse BoundingSphere on both client and server WeatherEventComponents out of camera range
+        //    so CameraWeatherEffectsComponent.UpdateActiveWeatherEvent triggers OnWeatherEventExit (ResetWindSettings + StopAmbientSound)
+        //    on the very next client frame — guaranteeing wind never stays stuck blowing sideways.
+        CollapseActiveWeatherBoundsImmediate(client);
+        CollapseActiveWeatherBoundsImmediate(server);
+
+        // 2. Delete active weather entities on the In-Process Server Thread so IEntitySpawner.DeleteEntity
+        //    never trips Session.RemoveEntityFromScene thread assertions or silently fails on UpdateQueue.
+        if (server is { IsUnloading: false })
         {
-            foreach (var weather in Se2WorldContextScanner.FindAllComponents<PlanetWeatherComponent>(server))
+            var weathers = Se2WorldContextScanner.FindAllComponents<PlanetWeatherComponent>(server);
+            cleared = weathers.Count;
+
+            void ClearOnServerThread()
             {
-                try
+                if (server.IsUnloading) return;
+
+                foreach (var weather in Se2WorldContextScanner.FindAllComponents<PlanetWeatherComponent>(server))
                 {
-                    weather.OnClearAllWeatherEvents();
-                    cleared++;
+                    try
+                    {
+                        weather.OnClearAllWeatherEvents();
+                    }
+                    catch
+                    {
+                    }
                 }
-                catch
+
+                foreach (var ev in Se2WorldContextScanner.FindAllComponents<WeatherEventComponent>(server))
                 {
+                    try
+                    {
+                        Se2DefinitionHelper.SafeCloseServerEntity(server, ev.Entity);
+                    }
+                    catch
+                    {
+                    }
                 }
+            }
+
+            var serverTimer = Se2WorldContextScanner.TryFindComponent<TimerSessionComponent>(server);
+            if (serverTimer is not null)
+            {
+                serverTimer.InvokeOnce(
+                    TimeSpan.Zero,
+                    ClearOnServerThread,
+                    Keen.VRage.Core.Game.GameSystems.GameTimes.TimeSource.GameTime);
+            }
+            else
+            {
+                ClearOnServerThread();
             }
         }
 
@@ -584,9 +756,181 @@ internal sealed class SmokeAndWeatherDirector
         _activeWeatherMode = WeatherDirectiveMode.Off;
         _pendingWeatherApplyInWorld = false;
         _npcPatcher.SetWeatherSightScale(1.0, server);
-        RestoreOriginalFogModifiersIfClearBaseline();
+        RestoreMeltdownFalloutStormOverrides();
+        RestoreOriginalFogModifiersIfClearBaseline(forceRestoreSandstorm: wasMeltdownStorm);
         RestoreWeatherEventDefinitionsToVanilla();
         return cleared;
+    }
+
+    private static void CollapseActiveWeatherBoundsImmediate(Session? session)
+    {
+        if (session is null || session.IsUnloading) return;
+        var collapsedSphere = new BoundingSphereD(new Vector3D(0.0, -1_000_000_000.0, 0.0), 0.1);
+        foreach (var ev in Se2WorldContextScanner.FindAllComponents<WeatherEventComponent>(session))
+        {
+            try
+            {
+                BridgeReflectionHelpers.SetMemberValue(ev, nameof(WeatherEventComponent.BoundingSphere), collapsedSphere);
+                BridgeReflectionHelpers.SetMemberValue(ev, nameof(WeatherEventComponent.Duration), TimeSpan.Zero);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static void TriggerShockfrontCameraShake(Session? clientSession, float power)
+    {
+        if (clientSession is null || clientSession.IsUnloading) return;
+        var dm = Singleton<DefinitionManager>.Instance;
+        var shakeDef = Se2DefinitionHelper.TryGetDef<CameraShakeSettingsDefinition>(dm, Se2DefinitionHelper.VanillaGuids.WeatherCameraShakeSettingsDef);
+        if (shakeDef is null) return;
+
+        foreach (var shakeComp in Se2WorldContextScanner.FindAllComponents<CameraShakeComponent>(clientSession))
+        {
+            try
+            {
+                shakeComp.Shake(new CameraShakeArgs
+                {
+                    Settings = shakeDef,
+                    Power = power,
+                    Origin = null
+                });
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private void ApplyMeltdownFalloutStormOverrides(DefinitionManager dm)
+    {
+        var windGenDef = Se2DefinitionHelper.TryGetDef<WindGeneratorDefinition>(dm, Se2DefinitionHelper.VanillaGuids.SandStormWindGeneratorDef);
+        if (windGenDef is not null)
+        {
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.BaseSpeed), 85.0f);
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.MinGustStrength), 2.2f);
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.MaxGustStrength), 3.8f);
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.MinGustInterval), 1.0f);
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.MaxGustInterval), 2.5f);
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.MinGustDuration), 1.6f);
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.MaxGustDuration), 3.6f);
+        }
+
+        var camFxDef = Se2DefinitionHelper.TryGetDef<CameraWeatherEffectsDefinition>(dm, Se2DefinitionHelper.VanillaGuids.SandStormCameraWeatherEffectsDef);
+        if (camFxDef is not null)
+        {
+            _snapshots.SnapshotAndSet(camFxDef, nameof(CameraWeatherEffectsDefinition.ParticleSpawnCount), 75);
+            _snapshots.SnapshotAndSet(
+                camFxDef,
+                nameof(CameraWeatherEffectsDefinition.WindSettingsOverride),
+                (WindSettingsOverride?)new WindSettingsOverride
+                {
+                    StrengthMultiplier = 11.0f,
+                    GrassBendingAmplitudeMultiplier = 7.5f,
+                    ParticleWindAmplitudeMultiplier = 3.6f
+                });
+
+            var origShake = _snapshots.GetOriginalOrCurrent<WindShakeSettings?>(camFxDef, nameof(CameraWeatherEffectsDefinition.WindShake));
+            var shakeSettings = origShake?.ShakeSettings
+                                ?? Se2DefinitionHelper.TryGetDef<CameraShakeSettingsDefinition>(dm, Se2DefinitionHelper.VanillaGuids.WeatherCameraShakeSettingsDef);
+            if (shakeSettings is not null)
+            {
+                _snapshots.SnapshotAndSet(
+                    camFxDef,
+                    nameof(CameraWeatherEffectsDefinition.WindShake),
+                    (WindShakeSettings?)new WindShakeSettings
+                    {
+                        AmbientPower = 7.5f,
+                        ReferenceWindSpeed = 16.0f,
+                        GustPowerPerUnit = 28.0f,
+                        ShakeSettings = shakeSettings
+                    });
+            }
+        }
+    }
+
+    private void RestoreMeltdownFalloutStormOverrides()
+    {
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (dm is null) return;
+
+        var windGenDef = Se2DefinitionHelper.TryGetDef<WindGeneratorDefinition>(dm, Se2DefinitionHelper.VanillaGuids.SandStormWindGeneratorDef);
+        if (windGenDef is not null)
+        {
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.BaseSpeed), _snapshots.GetOriginalOrCurrent<float>(windGenDef, nameof(WindGeneratorDefinition.BaseSpeed)));
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.MinGustStrength), _snapshots.GetOriginalOrCurrent<float>(windGenDef, nameof(WindGeneratorDefinition.MinGustStrength)));
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.MaxGustStrength), _snapshots.GetOriginalOrCurrent<float>(windGenDef, nameof(WindGeneratorDefinition.MaxGustStrength)));
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.MinGustInterval), _snapshots.GetOriginalOrCurrent<float>(windGenDef, nameof(WindGeneratorDefinition.MinGustInterval)));
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.MaxGustInterval), _snapshots.GetOriginalOrCurrent<float>(windGenDef, nameof(WindGeneratorDefinition.MaxGustInterval)));
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.MinGustDuration), _snapshots.GetOriginalOrCurrent<float>(windGenDef, nameof(WindGeneratorDefinition.MinGustDuration)));
+            _snapshots.SnapshotAndSet(windGenDef, nameof(WindGeneratorDefinition.MaxGustDuration), _snapshots.GetOriginalOrCurrent<float>(windGenDef, nameof(WindGeneratorDefinition.MaxGustDuration)));
+        }
+
+        var camFxDef = Se2DefinitionHelper.TryGetDef<CameraWeatherEffectsDefinition>(dm, Se2DefinitionHelper.VanillaGuids.SandStormCameraWeatherEffectsDef);
+        if (camFxDef is not null)
+        {
+            _snapshots.SnapshotAndSet(camFxDef, nameof(CameraWeatherEffectsDefinition.ParticleSpawnCount), _snapshots.GetOriginalOrCurrent<int>(camFxDef, nameof(CameraWeatherEffectsDefinition.ParticleSpawnCount)));
+            _snapshots.SnapshotAndSet(camFxDef, nameof(CameraWeatherEffectsDefinition.WindSettingsOverride), _snapshots.GetOriginalOrCurrent<WindSettingsOverride?>(camFxDef, nameof(CameraWeatherEffectsDefinition.WindSettingsOverride)));
+            _snapshots.SnapshotAndSet(camFxDef, nameof(CameraWeatherEffectsDefinition.WindShake), _snapshots.GetOriginalOrCurrent<WindShakeSettings?>(camFxDef, nameof(CameraWeatherEffectsDefinition.WindShake)));
+        }
+    }
+
+    private void ApplyMeltdownLongRangeParticleVisibility()
+    {
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (dm is null) return;
+
+        Guid[] meltdownParticleGuids =
+        [
+            Se2DefinitionHelper.VanillaGuids.MassiveExplosionParticle,
+            Se2DefinitionHelper.VanillaGuids.ExplosionVoxelV3Particle,
+            Se2DefinitionHelper.VanillaGuids.VoxelExplosionParticle,
+            Se2DefinitionHelper.VanillaGuids.MeteorExplosionParticle,
+            Se2DefinitionHelper.VanillaGuids.FireLargeV3Particle,
+            Se2DefinitionHelper.VanillaGuids.FireMediumV3Particle,
+            Se2DefinitionHelper.VanillaGuids.MeteorSmokeV3Particle,
+            Se2DefinitionHelper.VanillaGuids.MeteorFireV3Particle,
+            Se2DefinitionHelper.VanillaGuids.SmokeLargeV3Particle
+        ];
+
+        foreach (var guid in meltdownParticleGuids)
+        {
+            var pDef = Se2DefinitionHelper.TryGetDef<ParticleEffectDefinition>(dm, guid);
+            if (pDef is not null && pDef.EffectMaxDistance < 3500f)
+            {
+                _snapshots.SnapshotAndSet(pDef, nameof(ParticleEffectDefinition.EffectMaxDistance), 3500f);
+            }
+        }
+    }
+
+    private void RestoreMeltdownLongRangeParticleVisibility()
+    {
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (dm is null) return;
+
+        Guid[] meltdownParticleGuids =
+        [
+            Se2DefinitionHelper.VanillaGuids.MassiveExplosionParticle,
+            Se2DefinitionHelper.VanillaGuids.ExplosionVoxelV3Particle,
+            Se2DefinitionHelper.VanillaGuids.VoxelExplosionParticle,
+            Se2DefinitionHelper.VanillaGuids.MeteorExplosionParticle,
+            Se2DefinitionHelper.VanillaGuids.FireLargeV3Particle,
+            Se2DefinitionHelper.VanillaGuids.FireMediumV3Particle,
+            Se2DefinitionHelper.VanillaGuids.MeteorSmokeV3Particle,
+            Se2DefinitionHelper.VanillaGuids.MeteorFireV3Particle,
+            Se2DefinitionHelper.VanillaGuids.SmokeLargeV3Particle
+        ];
+
+        foreach (var guid in meltdownParticleGuids)
+        {
+            var pDef = Se2DefinitionHelper.TryGetDef<ParticleEffectDefinition>(dm, guid);
+            if (pDef is not null)
+            {
+                var origDist = _snapshots.GetOriginalOrCurrent<float>(pDef, nameof(ParticleEffectDefinition.EffectMaxDistance));
+                _snapshots.SnapshotAndSet(pDef, nameof(ParticleEffectDefinition.EffectMaxDistance), origDist);
+            }
+        }
     }
 
     private void RestoreWeatherEventDefinitionsToVanilla()
@@ -624,9 +968,10 @@ internal sealed class SmokeAndWeatherDirector
         }
     }
 
-    private void RestoreOriginalFogModifiersIfClearBaseline()
+    private void RestoreOriginalFogModifiersIfClearBaseline(bool forceRestoreSandstorm = false)
     {
-        if (Math.Abs(_settings.FogDensityMultiplier.RepresentativeValue - 1.0) > 0.01)
+        var clearBaseline = Math.Abs(_settings.FogDensityMultiplier.RepresentativeValue - 1.0) <= 0.01;
+        if (!clearBaseline && !forceRestoreSandstorm)
         {
             return;
         }
@@ -634,14 +979,15 @@ internal sealed class SmokeAndWeatherDirector
         var dm = Singleton<DefinitionManager>.Instance;
         if (dm is null) return;
 
-        Guid[] modifierGuids =
-        [
-            Se2DefinitionHelper.VanillaGuids.RainWeatherModifier,
-            Se2DefinitionHelper.VanillaGuids.RainAcidWeatherModifier,
-            Se2DefinitionHelper.VanillaGuids.SnowWeatherModifier,
-            Se2DefinitionHelper.VanillaGuids.SnowStormWeatherModifier,
-            Se2DefinitionHelper.VanillaGuids.SandStormWeatherModifier
-        ];
+        Guid[] modifierGuids = clearBaseline
+            ? [
+                Se2DefinitionHelper.VanillaGuids.RainWeatherModifier,
+                Se2DefinitionHelper.VanillaGuids.RainAcidWeatherModifier,
+                Se2DefinitionHelper.VanillaGuids.SnowWeatherModifier,
+                Se2DefinitionHelper.VanillaGuids.SnowStormWeatherModifier,
+                Se2DefinitionHelper.VanillaGuids.SandStormWeatherModifier
+            ]
+            : [Se2DefinitionHelper.VanillaGuids.SandStormWeatherModifier];
 
         foreach (var modGuid in modifierGuids)
         {
@@ -674,6 +1020,8 @@ internal sealed class SmokeAndWeatherDirector
         }
 
         _activeAuxiliaryEffects.Clear();
+        _activeMeltdownAftermathEffects.Clear();
+        RestoreMeltdownLongRangeParticleVisibility();
         _smokeOccludedNpcs.Clear();
         _npcPatcher.ClearAllTemporaryPerceptionOverrides("smoke", serverSession);
         _npcPatcher.ClearAllWeaponFireSuppressions("smoke", serverSession);
@@ -1181,7 +1529,10 @@ internal sealed class SmokeAndWeatherDirector
         Quaternion orientation,
         float scale,
         string debugTag,
-        bool useExtendedLightRadius = false)
+        bool useExtendedLightRadius = false,
+        float maxScaleClamp = 12.0f,
+        float velocityMultiplier = 1.0f,
+        ColorSRGB? colorOverride = null)
     {
         if (clientSession is null) return null;
         var particles = Se2WorldContextScanner.TryFindComponent<ParticleEffectsSessionComponent>(clientSession);
@@ -1191,13 +1542,13 @@ internal sealed class SmokeAndWeatherDirector
 
         try
         {
-            var clampedScale = Math.Clamp(scale, 0.25f, 12.0f);
+            var clampedScale = Math.Clamp(scale, 0.25f, Math.Max(1.0f, maxScaleClamp));
             var userParams = new ParticleEffectUserParameters
             {
-                ColorMultiplier = new ColorSRGB(1f, 1f, 1f, 1f),
+                ColorMultiplier = colorOverride ?? new ColorSRGB(1f, 1f, 1f, 1f),
                 EmitterScaleMultiplier = clampedScale,
                 EmitterSizeMultiplier = clampedScale,
-                VelocityMultiplier = 1f,
+                VelocityMultiplier = Math.Clamp(velocityMultiplier, 0.1f, 5.0f),
                 ParticleAspectRatio = 1f,
                 SpreadsheetAnimationSpeedMultiplier = 1f,
                 UseExtendedLightRadius = useExtendedLightRadius

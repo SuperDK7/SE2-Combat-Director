@@ -249,4 +249,42 @@ public sealed class CombatDirectorMathPhase7Tests
             subsurfaceDepthMeters: 5.0);
         Assert.Equal(2, safeSub.Count(b => b.PlayHeavyWarheadAudio));
     }
+
+    [Fact]
+    public void BuildMeltdownFirewallAndMushroomCloudPlans_ProduceWideFirewall40x40SkirtVerticalStemAndOverhangingCap()
+    {
+        var firewallDefault = CombatDirectorMath.BuildMeltdownFirewallPlan(blastRadiusMeters: 45.0);
+        Assert.Equal(6, firewallDefault.Count);
+        Assert.Equal(0.0, firewallDefault[0].DelaySeconds);
+        // Outer firewall sweeps out to 3.2x blastRadius (>= 144 m radius / ~288 m diameter at 45 m default).
+        Assert.True(firewallDefault[^1].RadiusMeters >= 140.0);
+        for (var i = 1; i < firewallDefault.Count; i++)
+        {
+            Assert.True(firewallDefault[i].DelaySeconds > firewallDefault[i - 1].DelaySeconds);
+            Assert.True(firewallDefault[i].RadiusMeters > firewallDefault[i - 1].RadiusMeters);
+        }
+
+        Assert.Contains(firewallDefault, w => w.SpawnSustainedFireWall);
+
+        var mushroom = CombatDirectorMath.BuildMeltdownMushroomCloudPlan(blastRadiusMeters: 45.0);
+        var skirtRing = mushroom.First(n => n.Stage == CombatDirectorMath.MeltdownMushroomStage.BaseSkirt && n.EmitterCount > 1);
+        // Base skirt diameter must be >= 44 m (>= 40x40 m localized dust vortex).
+        Assert.True(skirtRing.RingRadiusMeters * 2.0 >= 44.0);
+
+        var stemTiers = mushroom.Where(n => n.Stage == CombatDirectorMath.MeltdownMushroomStage.RisingStem).ToArray();
+        Assert.Equal(7, stemTiers.Length);
+        for (var i = 1; i < stemTiers.Length; i++)
+        {
+            Assert.True(stemTiers[i].DelaySeconds > stemTiers[i - 1].DelaySeconds);
+            Assert.True(stemTiers[i].AltitudeMeters > stemTiers[i - 1].AltitudeMeters);
+        }
+
+        var mainCap = mushroom.Single(n => n.Stage == CombatDirectorMath.MeltdownMushroomStage.CapMainTorus);
+        var apex = mushroom.Single(n => n.Stage == CombatDirectorMath.MeltdownMushroomStage.CapApexCrown);
+        // Mushroom cap overhangs wider than both the stem and the base skirt, and towers > 180 m high.
+        Assert.True(mainCap.RingRadiusMeters > skirtRing.RingRadiusMeters * 1.5);
+        Assert.True(mainCap.RingRadiusMeters > stemTiers.Max(s => s.RingRadiusMeters) * 3.0);
+        Assert.True(apex.AltitudeMeters > mainCap.AltitudeMeters);
+        Assert.True(apex.AltitudeMeters >= 180.0);
+    }
 }

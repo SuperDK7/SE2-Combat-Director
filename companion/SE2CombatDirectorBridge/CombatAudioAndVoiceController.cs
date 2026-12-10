@@ -134,6 +134,8 @@ internal sealed class CombatAudioAndVoiceController
 
     public IReadOnlyList<TacticalAudioCueDto> RecentTacticalCues => _recentCues.ToArray();
 
+    public event Action? AllClearReached;
+
     public void Apply(TacticalAudioSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -274,6 +276,7 @@ internal sealed class CombatAudioAndVoiceController
             _allClearPending = false;
             if (!suppressAutoAllClear)
             {
+                AllClearReached?.Invoke();
                 PublishCue(TacticalVocalCatalog.CueKeys.SectorAllClear, isPilotingGrid: player.PilotedGrid is not null);
             }
         }

@@ -125,13 +125,18 @@ internal static class Se2DefinitionHelper
         public static readonly Guid BlockSound25 = new("dce3d51e-32e3-44b1-83d4-404a7811e17b");
         public static readonly Guid BlockSurvivalKit250 = new("5423f352-f93d-4368-8941-f20a07b40358");
 
-        // Particles (smoke, arrival flare, flash spark, meltdown explosion & shockwave)
+        // Particles (smoke, arrival flare, flash spark, meltdown explosion, firewall & mushroom cloud)
         public static readonly Guid SmokeMediumV3Particle = new("211a8659-ce9a-43df-acf0-b9b7f78cde1e");
         public static readonly Guid SmokeLargeV3Particle = new("00c66317-6b35-4d2b-9dd1-6dedf28b147d");
         public static readonly Guid FireMediumV3Particle = new("75eef969-0ec5-4551-99ca-544fbff5de89");
+        public static readonly Guid FireLargeV3Particle = new("21202bf6-7c7e-4e2f-b6f0-a687a6234a26");
         public static readonly Guid ConstructionSparkParticle = new("01e8797b-c0a8-4659-9d92-4b9efbf4cf25");
         public static readonly Guid MassiveExplosionParticle = new("4391c4ae-8536-4f15-99c3-d017433a7fe6");
         public static readonly Guid ExplosionVoxelV3Particle = new("86376315-5016-4202-9f7b-fddce5b5660a");
+        public static readonly Guid VoxelExplosionParticle = new("7c892ac6-0d6b-4ae4-ba63-9b75716357d0");
+        public static readonly Guid MeteorExplosionParticle = new("501388f3-a4bb-407a-823b-fd7ca4102583");
+        public static readonly Guid MeteorSmokeV3Particle = new("2fe8aeaf-e027-481f-ad83-46dbded464a2");
+        public static readonly Guid MeteorFireV3Particle = new("f0bf87f8-e638-459b-ade3-9317bf8fec48");
 
         // Weather server prefabs, modifier definitions & event definitions
         public static readonly Guid RainWeatherEventServer = new("649948d9-5cde-436f-bda5-a15b5040bf89");
@@ -156,6 +161,9 @@ internal static class Se2DefinitionHelper
         public static readonly Guid SnowStormWeatherEventDef = new("b20b0c9a-089a-4a8a-b693-38e75186f760");
         public static readonly Guid SnowWeatherEventDef = new("e591d9c4-1339-478f-932c-65e47a22e437");
         public static readonly Guid MeteorShowerWeatherEventDef = new("982b07e2-8f94-44db-bbc3-cdc1c72da57f");
+        public static readonly Guid SandStormWindGeneratorDef = new("873e0247-99f9-45cf-87b9-41947fe0d3e2");
+        public static readonly Guid SandStormCameraWeatherEffectsDef = new("4406374c-6ea6-4391-a5f3-3b0475db3c17");
+        public static readonly Guid WeatherCameraShakeSettingsDef = new("82ac2e73-052c-49c8-af64-6f775be3e523");
 
         // Consumables & items
         public static readonly Guid ConsumableMedikitSmall = new("3042ad6b-e888-4ee0-9e04-bf7cf77afd4a");

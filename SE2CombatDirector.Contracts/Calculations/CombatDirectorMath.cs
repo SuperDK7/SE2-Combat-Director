@@ -407,6 +407,32 @@ public static class CombatDirectorMath
         bool UseWarhead250,
         bool PlayHeavyWarheadAudio = false);
 
+    public enum MeltdownMushroomStage
+    {
+        BaseSkirt = 0,
+        RisingStem = 1,
+        CapUnderCurl = 2,
+        CapMainTorus = 3,
+        CapApexCrown = 4
+    }
+
+    public readonly record struct MeltdownFirewallWaveSpec(
+        double DelaySeconds,
+        double RadiusMeters,
+        int EmitterCount,
+        float BlastScale,
+        float FireScale,
+        bool SpawnSustainedFireWall);
+
+    public readonly record struct MeltdownMushroomNodeSpec(
+        double DelaySeconds,
+        double AltitudeMeters,
+        double RingRadiusMeters,
+        int EmitterCount,
+        float SmokeScale,
+        float FireScale,
+        MeltdownMushroomStage Stage);
+
     /// <summary>
     /// Computes the escalating interval (in seconds) between non-destructive countdown warning tremors
     /// around the <c>MELTDOWN CORE</c> site as <paramref name="remainingSeconds"/> approaches zero.
@@ -512,5 +538,100 @@ public static class CombatDirectorMath
 
         shockwaves.Add(new MeltdownBlastSpec(4.0, 0.0, 0.0, 0.5, safeFinalScalar, 0.0f, UseWarhead250: true, PlayHeavyWarheadAudio: true));
         return shockwaves;
+    }
+
+    /// <summary>
+    /// Builds a 6-wave expanding 360-degree Thermal Firewall plan radiating outward from <c>0.35x</c>
+    /// to <c>3.20x</c> of <paramref name="blastRadiusMeters"/> (e.g. ~144 m radius / ~288 m diameter at 45 m default,
+    /// up to ~256 m radius / ~512 m diameter at 80 m) with sustained perimeter walls of fire.
+    /// </summary>
+    public static IReadOnlyList<MeltdownFirewallWaveSpec> BuildMeltdownFirewallPlan(double blastRadiusMeters = 45.0)
+    {
+        var radius = Math.Clamp(double.IsFinite(blastRadiusMeters) ? blastRadiusMeters : 45.0, 15.0, 80.0);
+        var scaleRatio = (float)(radius / 45.0);
+
+        return
+        [
+            new(0.00, Math.Max(10.0, radius * 0.35), 12, Math.Clamp(3.6f * scaleRatio, 2.2f, 6.8f), Math.Clamp(3.8f * scaleRatio, 2.4f, 6.8f), SpawnSustainedFireWall: true),
+            new(0.45, Math.Max(18.0, radius * 0.75), 14, Math.Clamp(4.0f * scaleRatio, 2.5f, 7.4f), Math.Clamp(4.2f * scaleRatio, 2.6f, 7.5f), SpawnSustainedFireWall: true),
+            new(0.95, Math.Max(28.0, radius * 1.25), 16, Math.Clamp(4.5f * scaleRatio, 2.8f, 8.2f), Math.Clamp(4.8f * scaleRatio, 3.0f, 8.5f), SpawnSustainedFireWall: true),
+            new(1.55, Math.Max(42.0, radius * 1.80), 18, Math.Clamp(5.0f * scaleRatio, 3.0f, 9.0f), Math.Clamp(5.2f * scaleRatio, 3.2f, 9.2f), SpawnSustainedFireWall: true),
+            new(2.20, Math.Max(60.0, radius * 2.45), 20, Math.Clamp(5.4f * scaleRatio, 3.2f, 9.8f), Math.Clamp(4.8f * scaleRatio, 3.0f, 8.8f), SpawnSustainedFireWall: true),
+            new(2.90, Math.Max(80.0, radius * 3.20), 22, Math.Clamp(5.8f * scaleRatio, 3.4f, 10.5f), Math.Clamp(4.2f * scaleRatio, 2.6f, 7.8f), SpawnSustainedFireWall: false)
+        ];
+    }
+
+    /// <summary>
+    /// Builds a 3D Nuclear / Reactor Meltdown Mushroom Cloud plan rising straight upward along planetary local-up:
+    /// 1. Localized ~44x44 m+ Ground-Zero churning grey dirt/ash base skirt (wind-immune),
+    /// 2. 7 sequential vertical rising grey dust/fire column tiers shooting skyward to ~180-240 m altitude,
+    /// 3. Wide overhanging toroidal Mushroom Cap (under-curl, wide outer torus ring, and glowing apex dome).
+    /// </summary>
+    public static IReadOnlyList<MeltdownMushroomNodeSpec> BuildMeltdownMushroomCloudPlan(double blastRadiusMeters = 45.0)
+    {
+        var radius = Math.Clamp(double.IsFinite(blastRadiusMeters) ? blastRadiusMeters : 45.0, 15.0, 80.0);
+        var heightScale = Math.Clamp(0.75 + ((radius - 15.0) / 65.0) * 0.65, 0.75, 1.40);
+        var sizeScale = (float)heightScale;
+
+        // 1. Base Skirt: guaranteed >= 40x40 m localized churning dust/dirt vortex (radius >= 22 m => >= 44 m diameter).
+        var skirtRadius = Math.Max(22.0, radius * 0.55);
+        var nodes = new List<MeltdownMushroomNodeSpec>(12)
+        {
+            new(0.05, AltitudeMeters: 2.5, RingRadiusMeters: 0.0, EmitterCount: 1, SmokeScale: Math.Clamp(8.0f * sizeScale, 5.5f, 13.0f), FireScale: Math.Clamp(5.5f * sizeScale, 3.8f, 9.0f), MeltdownMushroomStage.BaseSkirt),
+            new(0.20, AltitudeMeters: 3.5, RingRadiusMeters: skirtRadius, EmitterCount: 10, SmokeScale: Math.Clamp(6.8f * sizeScale, 4.8f, 11.0f), FireScale: Math.Clamp(4.0f * sizeScale, 2.8f, 6.8f), MeltdownMushroomStage.BaseSkirt)
+        };
+
+        // 2. Rising Grey Column Stem: 7 vertical tiers climbing sequentially upward from 16 m -> 178 m (scaled).
+        double[] baseStemAltitudes = [16.0, 38.0, 62.0, 88.0, 116.0, 146.0, 176.0];
+        for (var i = 0; i < baseStemAltitudes.Length; i++)
+        {
+            var t = i / (double)(baseStemAltitudes.Length - 1);
+            var alt = baseStemAltitudes[i] * heightScale;
+            var stemRingRadius = (5.5 + (t * 4.5)) * heightScale;
+            var smokeScale = Math.Clamp((5.8f + ((float)t * 2.4f)) * sizeScale, 4.5f, 12.5f);
+            var fireScale = Math.Clamp((4.2f - ((float)t * 0.8f)) * sizeScale, 2.5f, 6.8f);
+            nodes.Add(new MeltdownMushroomNodeSpec(
+                DelaySeconds: 0.30 + (i * 0.40),
+                AltitudeMeters: alt,
+                RingRadiusMeters: stemRingRadius,
+                EmitterCount: i < 2 ? 3 : 4,
+                SmokeScale: smokeScale,
+                FireScale: fireScale,
+                Stage: MeltdownMushroomStage.RisingStem));
+        }
+
+        // 3. Overhanging Toroidal Mushroom Cap & Crown (wider than both the stem and base skirt!).
+        var underCurlRadius = Math.Max(30.0, skirtRadius * 1.30);
+        var mainTorusRadius = Math.Max(46.0, skirtRadius * 1.95);
+        var crownRadius = Math.Max(22.0, skirtRadius * 0.95);
+
+        nodes.Add(new MeltdownMushroomNodeSpec(
+            DelaySeconds: 2.85,
+            AltitudeMeters: 168.0 * heightScale,
+            RingRadiusMeters: underCurlRadius,
+            EmitterCount: 8,
+            SmokeScale: Math.Clamp(9.5f * sizeScale, 7.0f, 15.0f),
+            FireScale: Math.Clamp(5.8f * sizeScale, 4.0f, 9.5f),
+            Stage: MeltdownMushroomStage.CapUnderCurl));
+
+        nodes.Add(new MeltdownMushroomNodeSpec(
+            DelaySeconds: 3.20,
+            AltitudeMeters: 194.0 * heightScale,
+            RingRadiusMeters: mainTorusRadius,
+            EmitterCount: 12,
+            SmokeScale: Math.Clamp(12.5f * sizeScale, 9.0f, 19.0f),
+            FireScale: Math.Clamp(5.0f * sizeScale, 3.5f, 8.5f),
+            Stage: MeltdownMushroomStage.CapMainTorus));
+
+        nodes.Add(new MeltdownMushroomNodeSpec(
+            DelaySeconds: 3.55,
+            AltitudeMeters: 220.0 * heightScale,
+            RingRadiusMeters: crownRadius,
+            EmitterCount: 6,
+            SmokeScale: Math.Clamp(14.0f * sizeScale, 10.0f, 21.0f),
+            FireScale: Math.Clamp(6.2f * sizeScale, 4.2f, 10.0f),
+            Stage: MeltdownMushroomStage.CapApexCrown));
+
+        return nodes;
     }
 }

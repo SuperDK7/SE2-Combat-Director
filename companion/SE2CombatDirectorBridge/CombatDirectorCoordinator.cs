@@ -128,6 +128,12 @@ internal sealed class CombatDirectorCoordinator
         _worldOperationsDirector.RequisitionEarned += (pts, reason) => _nemesisController.AwardRequisition(pts, reason);
         _worldOperationsDirector.TacticalCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
         _worldOperationsDirector.VipPromotedToWingman += vip => _wingmanController.PromoteRescuedVip(vip);
+        _audioController.AllClearReached += () =>
+        {
+            var activeServer = Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene())
+                               ?? _lastServerSession;
+            _worldOperationsDirector.OnSectorAllClear(activeServer);
+        };
         _baseEscalationDirector.EscalationCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
         _nightStealthController.AmbushCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
         _nemesisController.NemesisCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
