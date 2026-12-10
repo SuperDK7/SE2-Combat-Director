@@ -23,7 +23,8 @@ public enum Se2LaunchFailureKind
     Se2NotFound = 2,
     PluginMissingUnextractedZip = 3,
     PluginMissing = 4,
-    ProcessFailed = 5
+    ProcessFailed = 5,
+    Se2AlreadyRunningWithoutPlugin = 6
 }
 
 /// <summary>
@@ -37,7 +38,8 @@ public sealed record Se2LaunchResult(
     string? PluginDllPath,
     string StatusMessage,
     string? ErrorMessage = null,
-    Se2LaunchFailureKind FailureKind = Se2LaunchFailureKind.None);
+    Se2LaunchFailureKind FailureKind = Se2LaunchFailureKind.None,
+    IReadOnlyList<string>? LoadedPluginDllPaths = null);
 
 /// <summary>
 /// Abstraction over <see cref="Process.Start(ProcessStartInfo)"/> for testable process launching.
@@ -48,8 +50,9 @@ public interface IProcessLauncher
 }
 
 /// <summary>
-/// Resolves Space Engineers 2 and <c>SE2CombatDirectorBridge.dll</c> paths and launches SE2
-/// with <c>-plugins:</c> and per-launch loopback authentication environment variables.
+/// Resolves Space Engineers 2 and <c>SE2CombatDirectorBridge.dll</c> paths, participates in the shared
+/// <c>%LocalAppData%\SE2-ProtoBridge\plugins.json</c> co-launch registry, and launches SE2 with <c>-plugins:</c>
+/// and per-launch loopback authentication environment variables.
 /// </summary>
 public interface ISe2LauncherService
 {
@@ -58,4 +61,13 @@ public interface ISe2LauncherService
     string? TryResolvePluginDllPath(string? pluginDllPathOverride = null, string buildConfiguration = "Release");
 
     Task<Se2LaunchResult> LaunchAsync(Se2LaunchRequest? request = null, CancellationToken cancellationToken = default);
+
+    bool TryRegisterCompanionPlugin(
+        string? pluginDllPathOverride = null,
+        int? defaultPort = null,
+        string buildConfiguration = "Release") => false;
+
+    bool IsSe2ProcessRunning() => false;
+
+    IReadOnlyList<CompanionRegisteredPlugin> GetRegisteredCompanionPlugins() => [];
 }

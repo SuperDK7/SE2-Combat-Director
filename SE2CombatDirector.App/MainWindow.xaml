@@ -634,7 +634,7 @@
                                     Command="{Binding Bridge.LaunchSe2Command}"
                                     HorizontalAlignment="Stretch"
                                     Padding="8,6"
-                                    ToolTip="Launch SpaceEngineers2.exe with the Combat Director bridge plugin and a per-launch loopback Bearer token.">
+                                    ToolTip="Launch SpaceEngineers2.exe with Combat Director and all registered ProtoBridge companion plugins.">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <Viewbox Width="13" Height="13" Margin="0,0,6,0">
                                         <Path Width="24"
@@ -750,6 +750,11 @@
                                                            Foreground="{StaticResource TextDimBrush}"
                                                            FontSize="10.5"
                                                            Margin="0,3,0,0" />
+                                                <TextBlock Text="{Binding Bridge.CoLaunchPluginsSummaryText}"
+                                                           Foreground="{StaticResource TextDimBrush}"
+                                                           FontSize="10.5"
+                                                           TextWrapping="Wrap"
+                                                           Margin="0,4,0,0" />
                                             </StackPanel>
                                         </Border>
                                     </StackPanel>

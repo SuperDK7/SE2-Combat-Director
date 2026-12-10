@@ -70,9 +70,10 @@ During cold boot and Main Menu loading, `DefinitionManager.DefinitionSetPushed` 
 
 ## 4. Loopback HTTP Security (`127.0.0.1`)
 
-- **Port Allocation Convention (Side-by-Side Compatibility):**
+- **Port Allocation & Multi-Plugin Co-Launch Convention (Side-by-Side Compatibility):**
   - `127.0.0.1:58421` — SE1-SE2 Grid Design Studio (`SE2GridStudioBridge`)
   - `127.0.0.1:58422` — SE2 Combat Director (`SE2CombatDirectorBridge`)
+  - Desktop launchers auto-register their `.dll` in `%LocalAppData%\SE2-ProtoBridge\plugins.json` (`BridgePluginRegistry` / `FileCompanionPluginRegistry`, user-only DACL + `Local\SE2ProtoBridge_PluginRegistry` mutex) and launch `SpaceEngineers2.exe` with SE2's semicolon-delimited `"-plugins:<Primary.dll>;<Peer1.dll>;..."` switch (`PluginHost.LoadPlugins`). Co-launched peer plugins authenticate automatically via their own Tier-4 `bridge.token`. If `SpaceEngineers2.exe` is already running without the plugin loaded on initial probe, surface a clear one-time SE2 restart notice.
 - **Mandatory Hardening on Raw `TcpListener(IPAddress.Loopback, port)`:**
   - Enforce single-value security headers (`Host`, `Origin`, `Authorization`, `Content-Length`, `Transfer-Encoding`, `Content-Type`).
   - Reject non-loopback `Host` headers and any browser `Origin` header (`403 Forbidden` anti-CSRF).

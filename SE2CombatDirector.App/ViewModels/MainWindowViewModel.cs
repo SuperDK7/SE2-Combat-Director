@@ -351,6 +351,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             });
 
             await Bridge.ProbeHealthSilentAsync(cancellationToken);
+            if (Bridge.IsSe2RunningWithoutBridge)
+            {
+                await _uiDispatcher.InvokeAsync(() => StatusMessage = Bridge.BridgeSummaryText);
+            }
 
             Task? refreshRosterTask = null;
             await _uiDispatcher.InvokeAsync(() =>
@@ -762,6 +766,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         if (!Bridge.IsConnected)
         {
+            if (Bridge.IsSe2RunningWithoutBridge)
+            {
+                _errorDialogService.ShowWarning("WAR DEMO — Restart Space Engineers 2 Required", Bridge.BridgeSummaryText);
+                StatusMessage = Bridge.BridgeSummaryText;
+                return;
+            }
+
             const string offlineGuidance =
                 "Load into a Space Engineers 2 world first!\n\n" +
                 "1. Click 'Launch Proto SE2' on the left.\n" +

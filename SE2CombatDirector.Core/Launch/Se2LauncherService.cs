@@ -26,6 +26,8 @@ public sealed class SystemProcessLauncher : IProcessLauncher
 public sealed class Se2LauncherService : ISe2LauncherService
 {
     public const string DefaultSteamInstallDirectory = @"C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers2";
+    public const string PluginRegistryId = "SE2CombatDirectorBridge";
+    public const string CompanionAppName = "SE2 Combat Director";
     private const string Se2ExeRelativePath = @"Game2\SpaceEngineers2.exe";
     private const string SteamCommonSe2RelativePath = @"steamapps\common\SpaceEngineers2";
     private const string SteamLibraryVdfRelativePath = @"steamapps\libraryfolders.vdf";
@@ -43,6 +45,8 @@ public sealed class Se2LauncherService : ISe2LauncherService
     private readonly string _appBaseDirectory;
     private readonly IBridgeLaunchHandoffStore? _handoffStore;
     private readonly ILaunchSessionTokenStore? _launchSessionTokenStore;
+    private readonly ICompanionPluginRegistry? _companionPluginRegistry;
+    private readonly ISe2ProcessDetector? _processDetector;
 
     public Se2LauncherService(
         IProcessLauncher processLauncher,
@@ -51,7 +55,9 @@ public sealed class Se2LauncherService : ISe2LauncherService
         IBridgeLaunchHandoffStore? handoffStore = null,
         ILaunchSessionTokenStore? launchSessionTokenStore = null,
         Func<string, string?>? readAllTextOrNull = null,
-        Func<IEnumerable<string>>? steamRootCandidatesProvider = null)
+        Func<IEnumerable<string>>? steamRootCandidatesProvider = null,
+        ICompanionPluginRegistry? companionPluginRegistry = null,
+        ISe2ProcessDetector? processDetector = null)
     {
         _processLauncher = processLauncher ?? throw new ArgumentNullException(nameof(processLauncher));
         _usesRealFileSystem = fileExists is null;
@@ -63,6 +69,8 @@ public sealed class Se2LauncherService : ISe2LauncherService
             : Path.GetFullPath(appBaseDirectoryOverride);
         _handoffStore = handoffStore;
         _launchSessionTokenStore = launchSessionTokenStore;
+        _companionPluginRegistry = companionPluginRegistry;
+        _processDetector = processDetector;
     }
 
     public string? TryResolveSe2ExecutablePath(string? installDirOverride = null)
@@ -262,6 +270,48 @@ public sealed class Se2LauncherService : ISe2LauncherService
         return null;
     }
 
+    public bool TryRegisterCompanionPlugin(
+        string? pluginDllPathOverride = null,
+        int? defaultPort = null,
+        string buildConfiguration = "Release")
+    {
+        if (_companionPluginRegistry is null)
+        {
+            return false;
+        }
+
+        var pluginDllPath = TryResolvePluginDllPath(pluginDllPathOverride, buildConfiguration);
+        if (string.IsNullOrWhiteSpace(pluginDllPath))
+        {
+            return false;
+        }
+
+        var effectivePort = defaultPort is > 0 and <= 65535
+            ? defaultPort.Value
+            : BridgeProtocolConstants.DefaultPort;
+        return TryRegisterResolvedPluginDll(pluginDllPath, effectivePort);
+    }
+
+    public bool IsSe2ProcessRunning() =>
+        _processDetector?.IsSpaceEngineers2Running() ?? false;
+
+    public IReadOnlyList<CompanionRegisteredPlugin> GetRegisteredCompanionPlugins()
+    {
+        if (_companionPluginRegistry is null)
+        {
+            return [];
+        }
+
+        try
+        {
+            return _companionPluginRegistry.GetRegisteredPlugins();
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
     public Task<Se2LaunchResult> LaunchAsync(Se2LaunchRequest? request = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -318,7 +368,26 @@ public sealed class Se2LauncherService : ISe2LauncherService
                 FailureKind: runningFromZip ? Se2LaunchFailureKind.PluginMissingUnextractedZip : Se2LaunchFailureKind.PluginMissing));
         }
 
-        var startInfo = BuildProcessStartInfo(exePath, pluginDllPath, port, token);
+        TryRegisterResolvedPluginDll(pluginDllPath, port);
+
+        if (IsSe2ProcessRunning())
+        {
+            var alreadyRunningMsg =
+                $"Space Engineers 2 is already running without {PluginDllFileName} loaded on 127.0.0.1:{port} (SE2 only loads -plugins: at game startup). " +
+                "Combat Director is now registered in the shared ProtoBridge plugin list — close Space Engineers 2 and launch it again (from Combat Director or any ProtoBridge companion app) so all plugins load together.";
+            return Task.FromResult(new Se2LaunchResult(
+                Launched: false,
+                Port: port,
+                BearerToken: string.Empty,
+                ExecutablePath: exePath,
+                PluginDllPath: pluginDllPath,
+                StatusMessage: alreadyRunningMsg,
+                ErrorMessage: alreadyRunningMsg,
+                FailureKind: Se2LaunchFailureKind.Se2AlreadyRunningWithoutPlugin));
+        }
+
+        var launchDllPaths = ResolveCoLaunchDllPaths(pluginDllPath, port);
+        var startInfo = BuildProcessStartInfo(exePath, launchDllPaths, port, token);
         var wroteHandoff = false;
         try
         {
@@ -367,13 +436,19 @@ public sealed class Se2LauncherService : ISe2LauncherService
                 }
             }
 
+            var peerCount = Math.Max(0, launchDllPaths.Count - 1);
+            var statusMessage = peerCount > 0
+                ? $"Launched Space Engineers 2 with Combat Director + {peerCount} companion plugin(s) ({string.Join(", ", launchDllPaths.Skip(1).Select(Path.GetFileName))}) on 127.0.0.1:{port}."
+                : $"Launched Space Engineers 2 with Combat Director on 127.0.0.1:{port}.";
+
             return Task.FromResult(new Se2LaunchResult(
                 Launched: true,
                 Port: port,
                 BearerToken: token,
                 ExecutablePath: exePath,
                 PluginDllPath: pluginDllPath,
-                StatusMessage: $"Launched Space Engineers 2 with Combat Director on 127.0.0.1:{port}."));
+                StatusMessage: statusMessage,
+                LoadedPluginDllPaths: launchDllPaths));
         }
         catch (Exception ex)
         {
@@ -393,6 +468,55 @@ public sealed class Se2LauncherService : ISe2LauncherService
                 ErrorMessage: msg,
                 FailureKind: Se2LaunchFailureKind.ProcessFailed));
         }
+    }
+
+    private bool TryRegisterResolvedPluginDll(string pluginDllPath, int port)
+    {
+        if (_companionPluginRegistry is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var existing = _companionPluginRegistry.GetRegisteredPlugins()
+                .FirstOrDefault(p => string.Equals(p.PluginId, PluginRegistryId, StringComparison.OrdinalIgnoreCase));
+            var preserveEnabled = existing?.Enabled ?? true;
+
+            _companionPluginRegistry.RegisterOrUpdatePlugin(
+                pluginId: PluginRegistryId,
+                appName: CompanionAppName,
+                dllPath: pluginDllPath,
+                defaultPort: port,
+                enabled: preserveEnabled);
+            return true;
+        }
+        catch
+        {
+            // Non-fatal: registry access must never prevent launching SE2.
+            return false;
+        }
+    }
+
+    private IReadOnlyList<string> ResolveCoLaunchDllPaths(string primaryPluginDllPath, int primaryPort)
+    {
+        if (_companionPluginRegistry is not null)
+        {
+            try
+            {
+                var resolved = _companionPluginRegistry.ResolveLaunchPluginDllPaths(primaryPluginDllPath, primaryPort);
+                if (resolved.Count > 0)
+                {
+                    return resolved;
+                }
+            }
+            catch
+            {
+                // Fall back to primary plugin alone if the shared registry cannot be read.
+            }
+        }
+
+        return [Path.GetFullPath(primaryPluginDllPath)];
     }
 
     private static IEnumerable<string> DiscoverDefaultSteamRootCandidates()
@@ -466,14 +590,25 @@ public sealed class Se2LauncherService : ISe2LauncherService
         int port,
         string bearerToken)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginDllPath);
+        return BuildProcessStartInfo(executablePath, [pluginDllPath], port, bearerToken);
+    }
+
+    public static ProcessStartInfo BuildProcessStartInfo(
+        string executablePath,
+        IReadOnlyList<string> pluginDllPaths,
+        int port,
+        string bearerToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
+        ArgumentNullException.ThrowIfNull(pluginDllPaths);
         ArgumentException.ThrowIfNullOrWhiteSpace(bearerToken);
 
+        var arguments = FileCompanionPluginRegistry.FormatSe2PluginsArgument(pluginDllPaths);
         var startInfo = new ProcessStartInfo
         {
             FileName = executablePath,
-            Arguments = $"\"-plugins:{pluginDllPath}\"",
+            Arguments = arguments,
             WorkingDirectory = Path.GetDirectoryName(executablePath) ?? string.Empty,
             UseShellExecute = false
         };

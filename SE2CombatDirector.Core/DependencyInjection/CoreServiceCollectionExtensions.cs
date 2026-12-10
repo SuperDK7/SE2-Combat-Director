@@ -28,13 +28,17 @@ public static class CoreServiceCollectionExtensions
                 sessionTokenReader: sp.GetRequiredService<IBridgeSessionTokenReader>(),
                 launchSessionTokenStore: sp.GetRequiredService<ILaunchSessionTokenStore>()));
         services.TryAddSingleton<IProcessLauncher, SystemProcessLauncher>();
+        services.TryAddSingleton<ICompanionPluginRegistry>(static _ => new FileCompanionPluginRegistry());
+        services.TryAddSingleton<ISe2ProcessDetector, SystemSe2ProcessDetector>();
         services.TryAddSingleton<IBridgeLaunchHandoffStore>(static sp =>
             new FileBridgeLaunchHandoffStore(sp.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<ISe2LauncherService>(static sp =>
             new Se2LauncherService(
                 sp.GetRequiredService<IProcessLauncher>(),
                 handoffStore: sp.GetRequiredService<IBridgeLaunchHandoffStore>(),
-                launchSessionTokenStore: sp.GetRequiredService<ILaunchSessionTokenStore>()));
+                launchSessionTokenStore: sp.GetRequiredService<ILaunchSessionTokenStore>(),
+                companionPluginRegistry: sp.GetRequiredService<ICompanionPluginRegistry>(),
+                processDetector: sp.GetRequiredService<ISe2ProcessDetector>()));
 
         return services;
     }

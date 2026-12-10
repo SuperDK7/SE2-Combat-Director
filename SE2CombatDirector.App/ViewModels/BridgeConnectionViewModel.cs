@@ -199,6 +199,12 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     private string _bridgeSummaryText = $"Loopback 127.0.0.1:{BridgeProtocolConstants.DefaultPort} — launch SE2 or probe health.";
 
     [ObservableProperty]
+    private string _coLaunchPluginsSummaryText = "ProtoBridge co-launch: checking registered companion plugins...";
+
+    [ObservableProperty]
+    private bool _isSe2RunningWithoutBridge;
+
+    [ObservableProperty]
     private string? _bridgeLogPath;
 
     [ObservableProperty]
@@ -331,6 +337,8 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         _bearerToken = _bridgeClient.HasExplicitBearerTokenOverride
             ? (opts.BearerToken?.Trim() ?? string.Empty)
             : string.Empty;
+
+        RefreshCoLaunchPluginsSummary();
     }
 
     public event Action<string>? StatusPublished;
@@ -458,7 +466,11 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
 
     partial void OnPortChanged(int value)
     {
-        if (!_suppressSettingsChanged) UserSettingsChanged?.Invoke();
+        if (!_suppressSettingsChanged)
+        {
+            UserSettingsChanged?.Invoke();
+            EnsureCompanionPluginRegistered();
+        }
     }
 
     partial void OnSe2InstallDirOverrideChanged(string value)
@@ -468,7 +480,11 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
 
     partial void OnPluginDllPathOverrideChanged(string value)
     {
-        if (!_suppressSettingsChanged) UserSettingsChanged?.Invoke();
+        if (!_suppressSettingsChanged)
+        {
+            UserSettingsChanged?.Invoke();
+            EnsureCompanionPluginRegistered();
+        }
     }
 
     partial void OnAutoPollTelemetryChanged(bool value)
@@ -485,12 +501,40 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         }
     }
 
+    public void EnsureCompanionPluginRegistered()
+    {
+        var dllOverride = string.IsNullOrWhiteSpace(PluginDllPathOverride) ? null : PluginDllPathOverride;
+        _launcherService.TryRegisterCompanionPlugin(dllOverride, Port);
+        RefreshCoLaunchPluginsSummary();
+    }
+
+    public void RefreshCoLaunchPluginsSummary()
+    {
+        var registered = _launcherService.GetRegisteredCompanionPlugins();
+        if (registered.Count == 0)
+        {
+            CoLaunchPluginsSummaryText = "ProtoBridge co-launch: auto-registers on launch (%LocalAppData%\\SE2-ProtoBridge\\plugins.json).";
+            return;
+        }
+
+        var enabledPeers = registered
+            .Where(p => p.Enabled && p.DllExists && !string.Equals(p.PluginId, Se2LauncherService.PluginRegistryId, StringComparison.OrdinalIgnoreCase))
+            .Select(p => p.AppName)
+            .ToList();
+
+        CoLaunchPluginsSummaryText = enabledPeers.Count > 0
+            ? $"ProtoBridge co-launch ready: Combat Director + {enabledPeers.Count} peer app(s) ({string.Join(", ", enabledPeers)})."
+            : "ProtoBridge co-launch ready: Combat Director registered (any new ProtoBridge apps will co-load automatically).";
+    }
+
     public async Task ProbeHealthSilentAsync(CancellationToken cancellationToken = default)
     {
         if (Volatile.Read(ref _disposed) != 0 || IsBusy)
         {
             return;
         }
+
+        EnsureCompanionPluginRegistered();
 
         if (!TryApplyEndpointConfig(out _))
         {
@@ -508,11 +552,12 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
             BridgeTelemetryResult? telemetry = health.IsReachable
                 ? await _bridgeClient.GetTelemetryAsync(cancellationToken)
                 : null;
+            var se2Running = !health.IsReachable && health.StatusCode != 401 && _launcherService.IsSe2ProcessRunning();
 
             await _uiDispatcher.InvokeAsync(() =>
             {
-                ApplyHealthAndTelemetry(health, telemetry);
-                if (health.IsReachable && AutoPollTelemetry)
+                ApplyHealthAndTelemetry(health, telemetry, se2Running);
+                if ((health.IsReachable || se2Running) && AutoPollTelemetry)
                 {
                     StartLiveTelemetryLoop();
                 }
@@ -534,6 +579,8 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
             return;
         }
 
+        EnsureCompanionPluginRegistered();
+
         if (!TryApplyEndpointConfig(out var configError))
         {
             _uiDispatcher.InvokeOrPost(() => PublishStatus(configError));
@@ -552,12 +599,13 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
             BridgeTelemetryResult? telemetry = health.IsReachable
                 ? await _bridgeClient.GetTelemetryAsync(cancellationToken)
                 : null;
+            var se2Running = !health.IsReachable && health.StatusCode != 401 && _launcherService.IsSe2ProcessRunning();
 
             await _uiDispatcher.InvokeAsync(() =>
             {
-                ApplyHealthAndTelemetry(health, telemetry);
+                ApplyHealthAndTelemetry(health, telemetry, se2Running);
                 PublishStatus(BridgeSummaryText);
-                if (health.IsReachable && AutoPollTelemetry)
+                if ((health.IsReachable || se2Running) && AutoPollTelemetry)
                 {
                     StartLiveTelemetryLoop();
                 }
@@ -702,6 +750,20 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
             {
                 await _uiDispatcher.InvokeAsync(() =>
                 {
+                    RefreshCoLaunchPluginsSummary();
+                    if (launchResult.FailureKind == Se2LaunchFailureKind.Se2AlreadyRunningWithoutPlugin)
+                    {
+                        MarkSe2RunningWithoutBridge(launchResult.StatusMessage);
+                        PublishStatus(BridgeSummaryText);
+                        _errorDialogService.ShowWarning("Restart Space Engineers 2 Required", launchResult.StatusMessage);
+                        if (AutoPollTelemetry)
+                        {
+                            StartLiveTelemetryLoop();
+                        }
+
+                        return;
+                    }
+
                     MarkOffline(launchResult.ErrorMessage ?? launchResult.StatusMessage);
                     PublishStatus(BridgeSummaryText);
                     var dialogTitle = launchResult.FailureKind == Se2LaunchFailureKind.PluginMissingUnextractedZip
@@ -714,6 +776,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
 
             await _uiDispatcher.InvokeAsync(() =>
             {
+                RefreshCoLaunchPluginsSummary();
                 _bridgeClient.Configure(new CombatBridgeClientOptions(
                     BaseUrl: $"http://{BridgeProtocolConstants.LoopbackHost}:{launchResult.Port}",
                     BearerToken: requestedToken));
@@ -1056,7 +1119,10 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         }
     }
 
-    private void ApplyHealthAndTelemetry(BridgeHealthCheckResult health, BridgeTelemetryResult? telemetry)
+    private void ApplyHealthAndTelemetry(
+        BridgeHealthCheckResult health,
+        BridgeTelemetryResult? telemetry,
+        bool isSe2ProcessRunning = false)
     {
         StampLastChecked();
 
@@ -1064,6 +1130,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         {
             if (health.StatusCode == 401)
             {
+                IsSe2RunningWithoutBridge = false;
                 IsConnected = false;
                 IsGameReady = false;
                 IsInWorld = false;
@@ -1075,10 +1142,19 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
                 return;
             }
 
+            if (isSe2ProcessRunning)
+            {
+                MarkSe2RunningWithoutBridge(
+                    $"Space Engineers 2 is already running without SE2CombatDirectorBridge loaded on 127.0.0.1:{Port}. " +
+                    "Combat Director is registered in ProtoBridge — restart Space Engineers 2 once (from here or any companion app) so all plugins load together.");
+                return;
+            }
+
             MarkOffline($"Offline — {health.ErrorMessage ?? $"No bridge listening on 127.0.0.1:{Port}."}");
             return;
         }
 
+        IsSe2RunningWithoutBridge = false;
         IsConnected = true;
         IsGameReady = health.GameReady;
         BridgeLogPath = health.LogPath;
@@ -1202,8 +1278,18 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         OnPropertyChanged(nameof(HasActiveNpcs));
     }
 
+    private void MarkSe2RunningWithoutBridge(string reason)
+    {
+        MarkOffline(reason);
+        IsSe2RunningWithoutBridge = true;
+        ConnectionBadgeText = "Restart SE2 Needed";
+        ConnectionStateKind = "Warning";
+        BridgeSummaryText = reason;
+    }
+
     private void MarkOffline(string reason)
     {
+        IsSe2RunningWithoutBridge = false;
         IsConnected = false;
         IsGameReady = false;
         IsInWorld = false;
@@ -1343,6 +1429,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
                     consecutiveFailures++;
                     if (consecutiveFailures >= 2)
                     {
+                        var se2StillRunning = health.StatusCode != 401 && _launcherService.IsSe2ProcessRunning();
                         _uiDispatcher.InvokeOrPost(() =>
                         {
                             if (Volatile.Read(ref _disposed) != 0 || ct.IsCancellationRequested)
@@ -1353,6 +1440,11 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
                             if (IsConnected)
                             {
                                 MarkOffline($"SE2 bridge disconnected (127.0.0.1:{Port}) — awaiting reconnect...");
+                                PublishStatus(BridgeSummaryText);
+                            }
+                            else if (IsSe2RunningWithoutBridge && !se2StillRunning)
+                            {
+                                MarkOffline($"Offline — Space Engineers 2 closed. Click Launch Proto SE2 to start with all registered plugins.");
                                 PublishStatus(BridgeSummaryText);
                             }
                         });

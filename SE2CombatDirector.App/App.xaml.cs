@@ -8,6 +8,7 @@ using SE2CombatDirector.App.Services;
 using SE2CombatDirector.App.ViewModels;
 using SE2CombatDirector.Core.Bridge;
 using SE2CombatDirector.Core.DependencyInjection;
+using SE2CombatDirector.Core.Launch;
 using SE2CombatDirector.Core.Storage;
 
 namespace SE2CombatDirector.App;
@@ -109,6 +110,8 @@ public partial class App : Application
                 services.AddSingleton<IProfileStore>(sp => new ProfileStore(sp.GetRequiredService<TimeProvider>(), _smokeTempDir));
                 services.AddSingleton<INemesisRosterStore>(_ => new NemesisRosterStore(_smokeTempDir));
                 services.AddSingleton<IAppUserSettingsStore>(_ => new FileAppUserSettingsStore(_smokeTempDir));
+                services.AddSingleton<ICompanionPluginRegistry>(_ => new FileCompanionPluginRegistry(Path.Combine(_smokeTempDir, FileCompanionPluginRegistry.DefaultRegistryFolderName)));
+                services.AddSingleton<ISe2ProcessDetector>(NullSe2ProcessDetector.Instance);
                 services.AddSingleton<ICombatBridgeClient>(_ => new AppSmokeRunner.SmokeOfflineBridgeClient());
                 services.AddSingleton<IErrorDialogService>(NullErrorDialogService.Instance);
                 services.AddSingleton<IShellService>(NullShellService.Instance);

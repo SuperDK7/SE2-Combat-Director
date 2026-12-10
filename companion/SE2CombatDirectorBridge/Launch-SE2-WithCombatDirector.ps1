@@ -11,6 +11,59 @@ $ErrorActionPreference = "Stop"
 $prevPort = $env:SE2_COMBAT_DIRECTOR_PORT
 $prevToken = $env:SE2_COMBAT_DIRECTOR_TOKEN
 
+function Resolve-ProtoBridgePluginsArgument {
+    param(
+        [string]$PrimaryDllPath,
+        [int]$PrimaryPort = 58422
+    )
+
+    $normalizedPrimary = [System.IO.Path]::GetFullPath($PrimaryDllPath)
+    $resolved = New-Object System.Collections.Generic.List[string]
+    $seenPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $seenIds = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $claimedPorts = @{}
+
+    [void]$resolved.Add($normalizedPrimary)
+    [void]$seenPaths.Add($normalizedPrimary)
+    [void]$seenIds.Add("SE2CombatDirectorBridge")
+    if ($PrimaryPort -gt 0) { $claimedPorts[$PrimaryPort] = "SE2CombatDirectorBridge" }
+
+    $registryPath = Join-Path $env:LOCALAPPDATA "SE2-ProtoBridge\plugins.json"
+    if (Test-Path -LiteralPath $registryPath) {
+        try {
+            $info = Get-Item -LiteralPath $registryPath
+            if ($info.Length -gt 0 -and $info.Length -le 65536 -and (($info.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                $doc = Get-Content -LiteralPath $registryPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($null -ne $doc -and $doc.schemaVersion -eq 1 -and $null -ne $doc.plugins) {
+                    foreach ($entry in $doc.plugins) {
+                        if ($null -eq $entry -or !$entry.enabled) { continue }
+                        $id = "$($entry.pluginId)".Trim()
+                        $dll = "$($entry.dllPath)".Trim()
+                        if ([string]::IsNullOrWhiteSpace($id) -or [string]::IsNullOrWhiteSpace($dll)) { continue }
+                        if ($dll.Contains(';') -or $dll.Contains('"') -or $dll.StartsWith('\\') -or !$dll.EndsWith('.dll', [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+                        $fullDll = [System.IO.Path]::GetFullPath($dll)
+                        if ($seenIds.Contains($id) -or $seenPaths.Contains($fullDll)) { continue }
+                        if (!(Test-Path -LiteralPath $fullDll)) { continue }
+                        if ($null -ne $entry.defaultPort) {
+                            $p = [int]$entry.defaultPort
+                            if ($claimedPorts.ContainsKey($p)) { continue }
+                            $claimedPorts[$p] = $id
+                        }
+                        [void]$seenIds.Add($id)
+                        [void]$seenPaths.Add($fullDll)
+                        [void]$resolved.Add($fullDll)
+                    }
+                }
+            }
+        }
+        catch {
+            Write-Warning "Unable to read shared ProtoBridge plugins.json; launching with primary plugin only."
+        }
+    }
+
+    return "`"-plugins:$($resolved -join ';')`""
+}
+
 function Write-BridgeLaunchHandoff {
     # One-shot handoff (bridge-session.json, 180 s) so a Steam-relaunched SE2 process that lost the
     # environment variables can still authenticate. Atomic write (temp + move); user-profile ACL applies.
@@ -73,11 +126,14 @@ try {
         $handoffPath = Write-BridgeLaunchHandoff -HandoffPort $(if ($Port -gt 0) { $Port } else { 58422 }) -HandoffToken $Token.Trim()
     }
 
+    $effectiveLaunchPort = if ($Port -gt 0) { $Port } else { 58422 }
+    $pluginsArg = Resolve-ProtoBridgePluginsArgument -PrimaryDllPath $dllPath -PrimaryPort $effectiveLaunchPort
     Write-Host "Launching Space Engineers 2 with SE2CombatDirectorBridge plugin..." -ForegroundColor Green
-    Write-Host "Loopback endpoint: http://127.0.0.1:$(if ($Port -gt 0) { $Port } else { 58422 })" -ForegroundColor Cyan
+    Write-Host "Plugins arg: $pluginsArg" -ForegroundColor DarkCyan
+    Write-Host "Loopback endpoint: http://127.0.0.1:$effectiveLaunchPort" -ForegroundColor Cyan
     Write-Host "To turn off later, simply close SE2 and launch normally from Steam." -ForegroundColor Yellow
     try {
-        Start-Process -FilePath $exePath -ArgumentList "`"-plugins:$dllPath`"" -WorkingDirectory (Split-Path -Parent $exePath)
+        Start-Process -FilePath $exePath -ArgumentList $pluginsArg -WorkingDirectory (Split-Path -Parent $exePath)
     }
     catch {
         if ($handoffPath) { Remove-Item -LiteralPath $handoffPath -Force -ErrorAction SilentlyContinue }
