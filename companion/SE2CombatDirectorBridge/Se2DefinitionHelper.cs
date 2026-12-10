@@ -61,6 +61,9 @@ internal static class Se2DefinitionHelper
         public static readonly Guid ProjectilePistol = new("5aff4bea-667c-478f-81ab-e72bbb38c97b");
         public static readonly Guid ProjectileRocketLauncher = new("e080664d-8ad4-4c2a-ace0-6ce53dc503c1");
         public static readonly Guid RocketExplosion = new("0c9bc035-c704-4793-b8d1-69f005423604");
+        public static readonly Guid Warhead250Explosion = new("e17de747-821c-419d-913f-d396302c2a12");
+        public static readonly Guid Warhead250ServerComposition = new("369adcdc-cae9-4910-9deb-db895f7c550c");
+        public static readonly Guid Reactor750Explosion = new("c055a0d5-f32b-4b57-a838-117b01e7ca3d");
         public static readonly Guid RifleGunTool = new("15598221-dc91-4fd4-9a16-9fb00c9bb90b");
         public static readonly Guid GunCameraAds = new("84f771be-af7e-4fcf-8502-0f62553afece");
         public static readonly Guid SocialIndicator = new("5017917f-78cb-4896-a3ac-0c3102680da5");

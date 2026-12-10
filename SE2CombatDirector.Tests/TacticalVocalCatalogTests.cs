@@ -132,4 +132,25 @@ public sealed class TacticalVocalCatalogTests
         Assert.Equal(customCooldownLine, customResolved.SpokenText);
         Assert.False(customResolved.UseRadioSquelch);
     }
+
+    [Theory]
+    [InlineData(TacticalVocalCatalog.CueKeys.EvacuationStarted)]
+    [InlineData(TacticalVocalCatalog.CueKeys.EvacuationCountdown120)]
+    [InlineData(TacticalVocalCatalog.CueKeys.EvacuationCountdown60)]
+    [InlineData(TacticalVocalCatalog.CueKeys.EvacuationCountdown30)]
+    [InlineData(TacticalVocalCatalog.CueKeys.EvacuationCountdown10)]
+    [InlineData(TacticalVocalCatalog.CueKeys.EvacuationFailed)]
+    public void EvacuationCountdownAndDetonationCues_ResolveToAthenaCriticalOrdnanceWithoutSquelch(string cueKey)
+    {
+        var resolved = TacticalVocalCatalog.Resolve(
+            cueKey,
+            TacticalRadioVoiceStyle.MixedFemaleForwardCrew,
+            rng: new Random(23));
+
+        Assert.Equal(cueKey, resolved.CueKey);
+        Assert.Equal(TacticalVoicePersona.AthenaShipAi, resolved.Persona);
+        Assert.Equal(TacticalCuePriority.CriticalOrdnance, resolved.Priority);
+        Assert.False(resolved.UseRadioSquelch);
+        Assert.False(string.IsNullOrWhiteSpace(resolved.SpokenText));
+    }
 }

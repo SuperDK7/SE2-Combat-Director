@@ -389,4 +389,92 @@ public static class CombatDirectorMath
 
         return (true, 0);
     }
+
+    /// <summary>
+    /// Describes a single staggered blast in an Emergency Evacuation / Meltdown detonation chain.
+    /// </summary>
+    public readonly record struct MeltdownBlastSpec(
+        double DelaySeconds,
+        double OffsetX,
+        double OffsetZ,
+        double HeightOffsetMeters,
+        float RadiusScalar,
+        float DamageScalar,
+        bool UseWarhead250);
+
+    /// <summary>
+    /// Computes the escalating interval (in seconds) between non-destructive countdown warning tremors
+    /// around the <c>MELTDOWN CORE</c> site as <paramref name="remainingSeconds"/> approaches zero.
+    /// </summary>
+    public static double ComputeMeltdownWarningIntervalSeconds(double remainingSeconds) => remainingSeconds switch
+    {
+        <= 15.0 => 4.5,
+        <= 60.0 => 11.0,
+        _ => 22.0
+    };
+
+    /// <summary>
+    /// Builds a staggered multi-blast meltdown detonation plan around the meltdown core.
+    /// Hardcore mode produces 8 heavy staggered blasts spanning ~38–52 m destructive radius over ~5.6 s;
+    /// non-hardcore mode produces 6 dramatic non-destructive shockwave VFX/SFX bursts over ~4.0 s.
+    /// </summary>
+    public static IReadOnlyList<MeltdownBlastSpec> BuildMeltdownDetonationPlan(
+        bool hardcoreDestructive,
+        Random? random = null)
+    {
+        var rng = random ?? Random.Shared;
+        var baseAngle = rng.NextDouble() * Math.PI * 2.0;
+
+        if (hardcoreDestructive)
+        {
+            var blasts = new List<MeltdownBlastSpec>(8)
+            {
+                // Initial core containment breach (Warhead250: 18 m * 1.35 = ~24.3 m)
+                new(0.0, 0.0, 0.0, 1.5, 1.35f, 1.25f, UseWarhead250: true)
+            };
+
+            // 6 staggered perimeter blasts (60 deg ring at 18–31 m radius) combining for a ~38–52 m destruction footprint.
+            for (var i = 0; i < 6; i++)
+            {
+                var angle = baseAngle + (i * (Math.PI * 2.0 / 6.0)) + ((rng.NextDouble() - 0.5) * 0.25);
+                var dist = 18.0 + (rng.NextDouble() * 13.0);
+                var useWarhead = i % 2 == 0;
+                blasts.Add(new MeltdownBlastSpec(
+                    DelaySeconds: (i + 1) * 0.8,
+                    OffsetX: Math.Cos(angle) * dist,
+                    OffsetZ: Math.Sin(angle) * dist,
+                    HeightOffsetMeters: 1.5 + (rng.NextDouble() * 2.5),
+                    RadiusScalar: useWarhead ? 1.15f : 1.40f,
+                    DamageScalar: useWarhead ? 1.05f : 1.20f,
+                    UseWarhead250: useWarhead));
+            }
+
+            // Final catastrophic core collapse (Warhead250: 18 m * 1.45 = ~26.1 m)
+            blasts.Add(new MeltdownBlastSpec(5.6, 0.0, 0.0, 2.5, 1.45f, 1.40f, UseWarhead250: true));
+            return blasts;
+        }
+
+        // Safe / Hardcore OFF: 6 dramatic non-destructive shockwave bursts around the meltdown core.
+        var shockwaves = new List<MeltdownBlastSpec>(6)
+        {
+            new(0.0, 0.0, 0.0, 2.0, 1.20f, 0.0f, UseWarhead250: true)
+        };
+
+        for (var i = 0; i < 4; i++)
+        {
+            var angle = baseAngle + (i * (Math.PI * 2.0 / 4.0)) + ((rng.NextDouble() - 0.5) * 0.30);
+            var dist = 16.0 + (rng.NextDouble() * 14.0);
+            shockwaves.Add(new MeltdownBlastSpec(
+                DelaySeconds: (i + 1) * 0.8,
+                OffsetX: Math.Cos(angle) * dist,
+                OffsetZ: Math.Sin(angle) * dist,
+                HeightOffsetMeters: 2.0 + (rng.NextDouble() * 2.0),
+                RadiusScalar: 1.05f,
+                DamageScalar: 0.0f,
+                UseWarhead250: true));
+        }
+
+        shockwaves.Add(new MeltdownBlastSpec(4.0, 0.0, 0.0, 3.0, 1.35f, 0.0f, UseWarhead250: true));
+        return shockwaves;
+    }
 }

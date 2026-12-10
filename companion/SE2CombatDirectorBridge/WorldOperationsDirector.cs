@@ -6,11 +6,14 @@ using System.Text.Json;
 using Keen.Game2.Simulation.GameSystems.AI;
 using Keen.Game2.Simulation.GameSystems.AI.NPC;
 using Keen.Game2.Simulation.GameSystems.Antennas;
+using Keen.Game2.Simulation.GameSystems.Explosions;
 using Keen.Game2.Simulation.GameSystems.FloatingObjects;
+using Keen.Game2.Simulation.GameSystems.GameTimes;
 using Keen.Game2.Simulation.GameSystems.Identities;
 using Keen.Game2.Simulation.GameSystems.Ownership;
 using Keen.Game2.Simulation.GameSystems.ProjectileSystems;
 using Keen.Game2.Simulation.WorldObjects.Characters;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
 using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.VRage.AI.BehaviorTree.Definitions;
@@ -20,9 +23,12 @@ using Keen.VRage.Core.Game.Definitions;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS;
 using Keen.VRage.DCS.Components;
+using Keen.VRage.DCS.Definitions;
 using Keen.VRage.Library.Definitions;
 using Keen.VRage.Library.Mathematics;
 using Keen.VRage.Library.Utils;
+using SE2CombatDirector.Contracts;
+using SE2CombatDirector.Contracts.Audio;
 using SE2CombatDirector.Contracts.Calculations;
 using SE2CombatDirector.Contracts.Profiles;
 
@@ -51,8 +57,13 @@ internal sealed class WorldOperationsDirector
     private readonly List<EnemyBunkerState> _bunkers = new();
     private readonly List<VipRescueState> _vipRescues = new();
     private readonly List<DropPodState> _dropPods = new();
+    private readonly object _blackoutSync = new();
+    private readonly List<PowerableBlockComponent> _blackoutDisabledBlocks = new();
 
     private EvacuationState? _evacuation;
+    private Se2GpsHelper.MarkerHandle? _postEvacuationCoreMarker;
+    private int _evacuationGeneration;
+    private DateTime? _blackoutRestoreAtUtc;
     private WorldOperationsSettings _settings = new();
     private LootDropSettings _lootSettings = new();
     private bool _motionLoopScheduled;
@@ -223,6 +234,7 @@ internal sealed class WorldOperationsDirector
         TickBunkers(serverSession, player, profile, isNighttime, activePlayerAntennas, now, rng);
         TickVipRescues(serverSession, clientSession, player, profile, now, rng);
         TickEvacuation(serverSession, clientSession, player, profile, now, rng);
+        TickBlackoutRestore(serverSession, now);
         EnsureMotionLoopIfNeeded();
     }
 
@@ -540,49 +552,115 @@ internal sealed class WorldOperationsDirector
             return (true, "Emergency Evacuation is already underway!");
         }
 
+        // Clean up any lingering post-evacuation core marker or active blackout before starting a new sequence.
+        Se2GpsHelper.TryRemoveMarker(_postEvacuationCoreMarker);
+        _postEvacuationCoreMarker = null;
+        RestoreBlackoutBlocksNow(serverSession);
+        _evacuationGeneration++;
+
+        var playerPos = player.PlayerPosition.Value;
+        var coreLocalUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
+
+        // Lock the meltdown epicenter ONCE at activation: use the player's base center if currently near base (<= 90 m),
+        // otherwise use the exact location where Evacuation was activated (snapped cleanly to terrain if on a planet).
+        Vector3D meltdownCorePos;
+        if (_npcPatcher.ResolvedBaseCenterPosition is { } basePos &&
+            Se2DefinitionHelper.DistanceBetween(playerPos, basePos) <= 90.0)
+        {
+            meltdownCorePos = basePos;
+        }
+        else
+        {
+            meltdownCorePos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, playerPos, playerPos, coreLocalUp, 12.0, out var snappedCore)
+                ? snappedCore
+                : playerPos;
+        }
+
         var distMeters = Math.Clamp(_settings.Evacuation.ExtractionDistanceKilometers.Resolve(rng) * 1000.0, 300.0, 15000.0);
         var angle = rng.NextDouble() * Math.PI * 2.0;
-        var origin = _npcPatcher.ResolvedBaseCenterPosition ?? player.PlayerPosition.Value;
         var zoneWt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(
             serverSession,
             player,
-            origin,
-            origin,
+            meltdownCorePos,
+            meltdownCorePos,
             Math.Cos(angle) * distMeters,
             Math.Sin(angle) * distMeters,
             heightAboveSurface: 0.5);
 
         var minutes = Math.Clamp(_settings.Evacuation.CountdownMinutes.Resolve(rng), 1.0, 60.0);
-        var marker = Se2GpsHelper.TryCreateMarker(
+        var totalSeconds = minutes * 60.0;
+        var safeZoneMarker = Se2GpsHelper.TryCreateMarker(
             serverSession,
             "EXTRACTION SAFE ZONE",
-            $"Load critical cargo and reach this extraction zone within {minutes:0.#} min!",
+            $"Evacuate the meltdown perimeter and reach this safe zone within {minutes:0.#} min!",
             zoneWt.Position,
             new ColorSRGB(0.2f, 1f, 0.55f, 1f),
             removeWithEntity: false);
 
-        var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, zoneWt.Position, player);
-        _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, zoneWt.Position + up * 2.0, zoneWt.Orientation);
+        var hardcoreMode = _settings.Evacuation.HardcoreDestroyGridOnMeltdown;
+        var coreDescription = hardcoreMode
+            ? "HARDCORE REACTOR MELTDOWN EPICENTER — ~40–50 m blast radius will destroy grids & terrain at T-0!"
+            : "REACTOR MELTDOWN EPICENTER — shockwave, 45 s base blackout & Omega pursuit wave at T-0!";
+        var meltdownCoreMarker = Se2GpsHelper.TryCreateMarker(
+            serverSession,
+            "MELTDOWN CORE",
+            coreDescription,
+            meltdownCorePos,
+            new ColorSRGB(1f, 0.18f, 0.12f, 1f),
+            removeWithEntity: false);
 
+        var safeUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, zoneWt.Position, player);
+        _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, zoneWt.Position + safeUp * 2.0, zoneWt.Orientation);
+
+        // Fire an immediate non-destructive ignition tremor & smoke plume at MELTDOWN CORE so activation is felt right away.
+        TriggerWarningTremorAtCore(serverSession, clientSession, player, meltdownCorePos, intenseCameraShake: false, rng);
+
+        var now = DateTime.UtcNow;
         _evacuation = new EvacuationState(
-            zoneWt.Position,
-            DateTime.UtcNow.AddMinutes(minutes),
-            DateTime.UtcNow.AddSeconds(30),
-            marker);
+            meltdownCorePos: meltdownCorePos,
+            safeZonePos: zoneWt.Position,
+            deadlineUtc: now.AddMinutes(minutes),
+            nextTremorAtUtc: now.AddSeconds(Math.Min(12.0, Math.Max(4.0, totalSeconds * 0.15))),
+            safeZoneMarker: safeZoneMarker,
+            meltdownCoreMarker: meltdownCoreMarker,
+            announced120: totalSeconds <= 135.0,
+            announced60: totalSeconds <= 70.0,
+            announced30: totalSeconds <= 35.0,
+            announced10: totalSeconds <= 12.0);
 
-        TacticalCueRaised?.Invoke("EvacuationStarted");
-        return (true, $"EMERGENCY EVACUATION STARTED: Reach Safe Zone ({Math.Round(distMeters / 1000.0, 2)} km away) in {minutes:0.#} min!");
+        BridgeDiagnosticsLogger.Info(
+            "Evacuation",
+            $"Started Emergency Evacuation: core=({meltdownCorePos.X:0.0},{meltdownCorePos.Y:0.0},{meltdownCorePos.Z:0.0}), safeZoneDist={distMeters:0}m, countdown={minutes:0.#}m, hardcore={hardcoreMode}.");
+
+        TacticalCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.EvacuationStarted);
+        var modeLabel = hardcoreMode ? "HARDCORE destructive meltdown (~40–50 m)" : "Shockwave + 45s EMP blackout + Omega wave";
+        return (true, $"EMERGENCY EVACUATION STARTED ({modeLabel}): Clear MELTDOWN CORE and reach Safe Zone ({Math.Round(distMeters / 1000.0, 2)} km away) in {minutes:0.#} min!");
     }
 
     public (bool Ok, string Message) CancelEvacuationNow()
     {
-        if (_evacuation is null)
+        var hadAny = _evacuation is not null || _postEvacuationCoreMarker is not null;
+        _evacuationGeneration++;
+
+        if (_evacuation is not null)
+        {
+            Se2GpsHelper.TryRemoveMarker(_evacuation.SafeZoneMarker);
+            Se2GpsHelper.TryRemoveMarker(_evacuation.MeltdownCoreMarker);
+            _evacuation = null;
+        }
+
+        if (_postEvacuationCoreMarker is not null)
+        {
+            Se2GpsHelper.TryRemoveMarker(_postEvacuationCoreMarker);
+            _postEvacuationCoreMarker = null;
+        }
+
+        if (!hadAny)
         {
             return (true, "No active evacuation countdown.");
         }
 
-        Se2GpsHelper.TryRemoveMarker(_evacuation.Marker);
-        _evacuation = null;
+        BridgeDiagnosticsLogger.Info("Evacuation", "Cancelled active Emergency Evacuation countdown (no detonation).");
         return (true, "Cancelled active evacuation countdown.");
     }
 
@@ -743,11 +821,21 @@ internal sealed class WorldOperationsDirector
         foreach (var p in _dropPods) Se2GpsHelper.TryRemoveMarker(p.Marker);
         _dropPods.Clear();
 
+        _evacuationGeneration++;
         if (_evacuation is not null)
         {
-            Se2GpsHelper.TryRemoveMarker(_evacuation.Marker);
+            Se2GpsHelper.TryRemoveMarker(_evacuation.SafeZoneMarker);
+            Se2GpsHelper.TryRemoveMarker(_evacuation.MeltdownCoreMarker);
             _evacuation = null;
         }
+
+        if (_postEvacuationCoreMarker is not null)
+        {
+            Se2GpsHelper.TryRemoveMarker(_postEvacuationCoreMarker);
+            _postEvacuationCoreMarker = null;
+        }
+
+        RestoreBlackoutBlocksNow(serverSession);
 
         _gridFactory.DespawnAllUnclaimedGrids(serverSession);
         _lootSettings = new LootDropSettings();
@@ -1048,37 +1136,125 @@ internal sealed class WorldOperationsDirector
     {
         if (_evacuation is null) return;
 
+        var ev = _evacuation;
         var playerPos = player.PlayerPosition!.Value;
-        var distToSafeZone = Se2DefinitionHelper.DistanceBetween(playerPos, _evacuation.SafeZonePos);
+        var distToSafeZone = Se2DefinitionHelper.DistanceBetween(playerPos, ev.SafeZonePos);
         if (distToSafeZone <= 65.0)
         {
-            Se2GpsHelper.TryRemoveMarker(_evacuation.Marker);
+            Se2GpsHelper.TryRemoveMarker(ev.SafeZoneMarker);
+            var corePos = ev.MeltdownCorePos;
+            var coreMarker = ev.MeltdownCoreMarker;
+            var hardcore = _settings.Evacuation.HardcoreDestroyGridOnMeltdown;
             _evacuation = null;
+            _postEvacuationCoreMarker = coreMarker;
+            var capturedGen = _evacuationGeneration;
+
             SpawnAlliedSupplyCache(serverSession, clientSession, playerPos, profile, rng, "Extraction Cache");
             RequisitionEarned?.Invoke(75, "Completed Emergency Evacuation");
-            TacticalCueRaised?.Invoke("EvacuationSucceeded");
+            TacticalCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.EvacuationSucceeded);
+
+            BridgeDiagnosticsLogger.Info(
+                "Evacuation",
+                $"Player reached Extraction Safe Zone ({distToSafeZone:0.0} m). Scheduling distant meltdown detonation at core ({corePos.X:0.0},{corePos.Y:0.0},{corePos.Z:0.0}) [hardcore={hardcore}].");
+
+            // Detonate the meltdown core dramatically in the distance 2.5 s after safe arrival so the player can watch/hear it from safety.
+            _ = _tryEnqueueDelayed(() =>
+            {
+                if (capturedGen != _evacuationGeneration || serverSession.IsUnloading) return;
+                TriggerMeltdownSequence(
+                    serverSession,
+                    clientSession,
+                    player,
+                    profile,
+                    corePos,
+                    hardcoreDestructive: hardcore,
+                    spawnOmegaPursuitWave: false,
+                    rng);
+            }, TimeSpan.FromSeconds(2.5));
+
+            ScheduleCoreMarkerCleanup(coreMarker, capturedGen, TimeSpan.FromSeconds(14.0));
             return;
         }
 
-        if (now >= _evacuation.NextTremorAtUtc)
+        var remainingSeconds = (ev.DeadlineUtc - now).TotalSeconds;
+        if (remainingSeconds <= 0.0)
         {
-            _evacuation.NextTremorAtUtc = now.AddSeconds(75);
-            var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
-            _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, playerPos + up * 6.0, Quaternion.Identity);
-        }
-
-        if (now >= _evacuation.DeadlineUtc)
-        {
-            Se2GpsHelper.TryRemoveMarker(_evacuation.Marker);
-            var anchor = _npcPatcher.ResolvedBaseCenterPosition ?? playerPos;
-            if (_settings.Evacuation.HardcoreDestroyGridOnMeltdown)
-            {
-                FireMeltdownRocketAt(serverSession, anchor, player);
-            }
-
+            Se2GpsHelper.TryRemoveMarker(ev.SafeZoneMarker);
+            var corePos = ev.MeltdownCorePos;
+            var coreMarker = ev.MeltdownCoreMarker;
+            var hardcore = _settings.Evacuation.HardcoreDestroyGridOnMeltdown;
             _evacuation = null;
-            TacticalCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.EvacuationFailed);
+            _postEvacuationCoreMarker = coreMarker;
+            var capturedGen = _evacuationGeneration;
+
+            BridgeDiagnosticsLogger.Info(
+                "Evacuation",
+                $"Evacuation countdown expired at T-0! Triggering meltdown at core ({corePos.X:0.0},{corePos.Y:0.0},{corePos.Z:0.0}) [hardcore={hardcore}].");
+
+            TacticalCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.EvacuationFailed);
+            TriggerMeltdownSequence(
+                serverSession,
+                clientSession,
+                player,
+                profile,
+                corePos,
+                hardcoreDestructive: hardcore,
+                spawnOmegaPursuitWave: !hardcore,
+                rng);
+
+            ScheduleCoreMarkerCleanup(coreMarker, capturedGen, TimeSpan.FromSeconds(12.0));
+            return;
         }
+
+        // Countdown voice warnings at 2 min, 60 s, 30 s, and 10 s (no extra enemy pursuit waves during countdown).
+        if (!ev.Announced120 && remainingSeconds <= 120.5)
+        {
+            ev.Announced120 = true;
+            TacticalCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.EvacuationCountdown120);
+        }
+        else if (!ev.Announced60 && remainingSeconds <= 60.5)
+        {
+            ev.Announced60 = true;
+            TacticalCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.EvacuationCountdown60);
+        }
+        else if (!ev.Announced30 && remainingSeconds <= 30.5)
+        {
+            ev.Announced30 = true;
+            TacticalCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.EvacuationCountdown30);
+        }
+        else if (!ev.Announced10 && remainingSeconds <= 10.5)
+        {
+            ev.Announced10 = true;
+            TacticalCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.EvacuationCountdown10);
+        }
+
+        // Escalating non-destructive warning blasts/tremors around MELTDOWN CORE during the countdown.
+        if (now >= ev.NextTremorAtUtc)
+        {
+            var nextInterval = CombatDirectorMath.ComputeMeltdownWarningIntervalSeconds(remainingSeconds);
+            ev.NextTremorAtUtc = now.AddSeconds(nextInterval);
+            TriggerWarningTremorAtCore(
+                serverSession,
+                clientSession,
+                player,
+                ev.MeltdownCorePos,
+                intenseCameraShake: remainingSeconds <= 15.0,
+                rng);
+        }
+    }
+
+    private void ScheduleCoreMarkerCleanup(Se2GpsHelper.MarkerHandle? coreMarker, int capturedGen, TimeSpan delay)
+    {
+        if (coreMarker is null) return;
+        _ = _tryEnqueueDelayed(() =>
+        {
+            if (capturedGen != _evacuationGeneration) return;
+            Se2GpsHelper.TryRemoveMarker(coreMarker);
+            if (ReferenceEquals(_postEvacuationCoreMarker, coreMarker))
+            {
+                _postEvacuationCoreMarker = null;
+            }
+        }, delay);
     }
 
     private void EnsureMotionLoopIfNeeded()
@@ -1327,34 +1503,464 @@ internal sealed class WorldOperationsDirector
         _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, wt.Position, wt.Orientation);
     }
 
-    private static void FireMeltdownRocketAt(Session serverSession, Vector3D targetPos, Se2WorldContextScanner.PlayerContextInfo player)
+    private void TriggerWarningTremorAtCore(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Vector3D corePos,
+        bool intenseCameraShake,
+        Random rng)
     {
-        var dm = Singleton<DefinitionManager>.Instance;
-        var projSys = Se2WorldContextScanner.TryFindComponent<ProjectileSystemSessionComponent>(serverSession);
-        var rocketDef = Se2DefinitionHelper.TryGetDef<ProjectileDefinition>(dm, Se2DefinitionHelper.VanillaGuids.ProjectileRocketLauncher);
-        if (projSys is null || rocketDef is null) return;
+        var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, corePos, player);
+        var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(up, player.CameraForward);
+        var angle = rng.NextDouble() * Math.PI * 2.0;
+        var radius = 4.0 + (rng.NextDouble() * 14.0);
+        var candidate = corePos + (fwd * (Math.Cos(angle) * radius)) + (right * (Math.Sin(angle) * radius));
+        var blastPos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, corePos, up, 16.0, out var snapped)
+            ? snapped + (up * 1.2)
+            : candidate + (up * 1.2);
 
-        var src = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, player.PlayerPosition);
-        if (src is null || !Se2WorldContextScanner.TryReadWorldTransform(src, out var srcWt)) return;
+        var orient = Se2DefinitionHelper.CreateOrientedTransform(blastPos, blastPos + fwd, up).Orientation;
+        _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, blastPos, orient);
+        _smokeAndWeather.SpawnSmokeCloud(clientSession, blastPos + (up * 1.5), orient, durationSeconds: 18.0, radiusMeters: 10.0, particleScale: 2.2f, debugTag: "CD_MeltdownWarningSmoke");
 
-        var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, targetPos, player);
-        var (fwd, _) = Se2DefinitionHelper.BuildTangentFrame(up);
-        var shotWorld = Se2DefinitionHelper.CreateOrientedTransform(targetPos + up * 4.0, targetPos, fwd);
-        var invSrc = Quaternion.Conjugate(srcWt.Orientation);
-        var relPos = Se2WorldContextScanner.RotateVectorByQuaternion(shotWorld.Position - srcWt.Position, invSrc);
-        var relRot = Quaternion.Normalize(invSrc * shotWorld.Orientation);
-        var rel = new RelativeTransform(new Vector3((float)relPos.X, (float)relPos.Y, (float)relPos.Z), relRot);
+        TriggerMeltdownExplosionOnServerThread(
+            serverSession,
+            blastPos,
+            up,
+            applyDamage: false,
+            useWarhead250Def: true,
+            useWarhead250SpecificEffect: intenseCameraShake,
+            radiusScalar: intenseCameraShake ? 0.9f : 0.6f,
+            damageScalar: 0.0f,
+            label: intenseCameraShake ? "MeltdownFinalTremor" : "MeltdownWarningTremor");
+    }
 
+    private void TriggerMeltdownSequence(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        Vector3D corePos,
+        bool hardcoreDestructive,
+        bool spawnOmegaPursuitWave,
+        Random rng)
+    {
+        if (serverSession.IsUnloading) return;
+
+        var capturedGen = _evacuationGeneration;
+        var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, corePos, player);
+        var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(up, player.CameraForward);
+        var plan = CombatDirectorMath.BuildMeltdownDetonationPlan(hardcoreDestructive, rng);
+
+        BridgeDiagnosticsLogger.Info(
+            "Evacuation",
+            $"Executing meltdown detonation plan: {plan.Count} staggered blasts around ({corePos.X:0.0},{corePos.Y:0.0},{corePos.Z:0.0}), hardcoreDestructive={hardcoreDestructive}, omegaWave={spawnOmegaPursuitWave}.");
+
+        foreach (var spec in plan)
+        {
+            var capturedSpec = spec;
+            void FireSingleBlast()
+            {
+                if (capturedGen != _evacuationGeneration || serverSession.IsUnloading) return;
+
+                var candidate = corePos + (fwd * capturedSpec.OffsetX) + (right * capturedSpec.OffsetZ);
+                var blastPos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, corePos, up, 22.0, out var snapped)
+                    ? snapped + (up * capturedSpec.HeightOffsetMeters)
+                    : candidate + (up * capturedSpec.HeightOffsetMeters);
+
+                var orient = Se2DefinitionHelper.CreateOrientedTransform(blastPos, blastPos + fwd, up).Orientation;
+                _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, blastPos, orient);
+                _smokeAndWeather.SpawnSmokeCloud(
+                    clientSession,
+                    blastPos + (up * 3.0),
+                    orient,
+                    durationSeconds: 32.0,
+                    radiusMeters: 18.0,
+                    particleScale: 4.0f,
+                    debugTag: "CD_MeltdownPlume");
+
+                TriggerMeltdownExplosionOnServerThread(
+                    serverSession,
+                    blastPos,
+                    up,
+                    applyDamage: hardcoreDestructive,
+                    useWarhead250Def: capturedSpec.UseWarhead250,
+                    useWarhead250SpecificEffect: true,
+                    radiusScalar: capturedSpec.RadiusScalar,
+                    damageScalar: capturedSpec.DamageScalar,
+                    label: hardcoreDestructive ? "MeltdownHardcoreBlast" : "MeltdownShockwaveBurst");
+            }
+
+            if (capturedSpec.DelaySeconds <= 0.01)
+            {
+                FireSingleBlast();
+            }
+            else
+            {
+                _ = _tryEnqueueDelayed(FireSingleBlast, TimeSpan.FromSeconds(capturedSpec.DelaySeconds));
+            }
+        }
+
+        if (!hardcoreDestructive)
+        {
+            TriggerTemporaryBasePowerBlackout(serverSession, corePos, player.LocalOwnerId, TimeSpan.FromSeconds(45.0));
+            if (spawnOmegaPursuitWave)
+            {
+                SpawnMeltdownOmegaWave(serverSession, clientSession, player, profile, corePos, rng);
+            }
+        }
+    }
+
+    private static void TriggerMeltdownExplosionOnServerThread(
+        Session serverSession,
+        Vector3D blastPos,
+        Vector3D localUp,
+        bool applyDamage,
+        bool useWarhead250Def,
+        bool useWarhead250SpecificEffect,
+        float radiusScalar,
+        float damageScalar,
+        string label)
+    {
         try
         {
-            BridgeDiagnosticsLogger.Info(
-                "Explosions",
-                $"MeltdownRocket fired at ({targetPos.X:0.0},{targetPos.Y:0.0},{targetPos.Z:0.0}).");
-            projSys.ShootProjectile(rocketDef, rel, src, src, src.DEntity, null, null);
+            var dm = Singleton<DefinitionManager>.Instance;
+            if (serverSession.IsUnloading || dm is null) return;
+
+            var explosionsServer = Se2WorldContextScanner.TryFindComponent<ExplosionsServerSessionComponent>(serverSession);
+            var effectsServer = Se2WorldContextScanner.TryFindComponent<ExplosionEffectsServerSessionComponent>(serverSession);
+            if (explosionsServer is null && effectsServer is null) return;
+
+            var rocketExp = Se2DefinitionHelper.TryGetDef<ExplosionDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RocketExplosion);
+            var warheadExp = Se2DefinitionHelper.TryGetDef<ExplosionDefinition>(dm, Se2DefinitionHelper.VanillaGuids.Warhead250Explosion);
+            var reactorExp = Se2DefinitionHelper.TryGetDef<ExplosionDefinition>(dm, Se2DefinitionHelper.VanillaGuids.Reactor750Explosion);
+            var warheadComposite = Se2DefinitionHelper.TryGetDef<EntityCompositeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.Warhead250ServerComposition);
+
+            var damageExpDef = useWarhead250Def
+                ? (warheadExp ?? reactorExp ?? rocketExp)
+                : (reactorExp ?? warheadExp ?? rocketExp);
+
+            var upNorm = localUp;
+            if (upNorm.Normalize() < 1e-4)
+            {
+                upNorm = new Vector3D(0, 1, 0);
+            }
+
+            var normal = new Vector3((float)upNorm.X, (float)upNorm.Y, (float)upNorm.Z);
+
+            void ExecuteOnServerThread()
+            {
+                try
+                {
+                    if (serverSession.IsUnloading) return;
+
+                    var effectRadius = (damageExpDef?.ExplosionRadius ?? 18.0f) * Math.Max(0.25f, radiusScalar);
+                    if (applyDamage && explosionsServer is not null && damageExpDef is not null)
+                    {
+                        var hit = new ExplosionHit(
+                            definition: damageExpDef,
+                            center: blastPos,
+                            fromProjectile: false,
+                            damageScalar: Math.Max(0.1f, damageScalar),
+                            radiusScalar: Math.Max(0.25f, radiusScalar),
+                            destroyInRange: false,
+                            normalDirection: normal);
+                        effectRadius = hit.Radius;
+
+                        // Warhead250 & Reactor750 have CollisionMaterial == null, so CreateExplosionAsync applies
+                        // full grid/block/voxel/player damage & blast wave cleanly without duplicating VFX.
+                        _ = explosionsServer.CreateExplosionAsync(
+                            hit,
+                            materialHit: rocketExp?.CollisionMaterial!,
+                            applyDamage: true,
+                            useExtendedLightRadius: true);
+                    }
+
+                    if (effectsServer is not null)
+                    {
+                        if (useWarhead250SpecificEffect && warheadComposite is not null)
+                        {
+                            // Triggers native SE2 Warhead250 mushroom fireball VFX, ExplosionWarhead250 3D audio,
+                            // native CameraShake, and scorch decals!
+                            effectsServer.CreateExplosionEffect(
+                                blastPos,
+                                normal,
+                                effectRadius,
+                                warheadComposite,
+                                audioParameter: null,
+                                useExtendedLightRadius: true);
+                        }
+                        else if (rocketExp?.CollisionMaterial is not null)
+                        {
+                            effectsServer.CreateExplosionEffect(
+                                blastPos,
+                                normal,
+                                rocketExp.CollisionMaterial,
+                                rocketExp.CollisionMaterial,
+                                rocketExp,
+                                useExtendedLightRadius: true);
+                        }
+                    }
+
+                    BridgeDiagnosticsLogger.Info(
+                        "Explosions",
+                        $"{label} detonated at ({blastPos.X:0.0},{blastPos.Y:0.0},{blastPos.Z:0.0}) [applyDamage={applyDamage}, radius~{effectRadius:0.0}m].");
+                }
+                catch (Exception ex)
+                {
+                    BridgeDiagnosticsLogger.Warn("Evacuation", $"{label} execution failed on server thread.", ex);
+                }
+            }
+
+            var serverTimer = Se2WorldContextScanner.TryFindComponent<TimerSessionComponent>(serverSession);
+            if (serverTimer is not null)
+            {
+                serverTimer.InvokeOnce(
+                    TimeSpan.Zero,
+                    ExecuteOnServerThread,
+                    Keen.VRage.Core.Game.GameSystems.GameTimes.TimeSource.GameTime);
+            }
+            else
+            {
+                ExecuteOnServerThread();
+            }
         }
-        catch
+        catch (Exception ex)
         {
+            BridgeDiagnosticsLogger.Warn("Evacuation", $"Failed scheduling {label}.", ex);
         }
+    }
+
+    private void TriggerTemporaryBasePowerBlackout(
+        Session serverSession,
+        Vector3D corePos,
+        string? localOwnerId,
+        TimeSpan duration)
+    {
+        if (serverSession.IsUnloading || string.IsNullOrWhiteSpace(localOwnerId)) return;
+
+        var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
+        if (ownership is null) return;
+
+        void ExecuteBlackoutOnServerThread()
+        {
+            try
+            {
+                if (serverSession.IsUnloading) return;
+
+                var disabled = new List<PowerableBlockComponent>();
+                foreach (var entity in Se2WorldContextScanner.SafeEnumerateEntities(serverSession.Entities))
+                {
+                    if (entity.DEntity.IsEmpty || entity.Scene is null) continue;
+
+                    var owningGrid = Se2WorldContextScanner.TryResolveOwningCubeGrid(entity);
+                    var ownerEntity = owningGrid?.Entity ?? entity;
+                    if (ownerEntity.DEntity.IsEmpty || ownerEntity.Scene is null) continue;
+
+                    string? ownerStr;
+                    try
+                    {
+                        ownerStr = ownership.TryGetOwnerOf(ownerEntity).ToString();
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(ownerStr) ||
+                        ownerStr.Equals("0", StringComparison.Ordinal) ||
+                        !ownerStr.Equals(localOwnerId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (!Se2WorldContextScanner.TryReadWorldTransform(entity, out var wt) ||
+                        Se2DefinitionHelper.DistanceBetween(wt.Position, corePos) > 120.0)
+                    {
+                        continue;
+                    }
+
+                    var pbc = Se2DefinitionHelper.FindComponentOnEntity<PowerableBlockComponent>(entity);
+                    if (pbc is not null && pbc.Enabled && !pbc.IsDestroyed)
+                    {
+                        try
+                        {
+                            pbc.Enabled = false;
+                            disabled.Add(pbc);
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+
+                if (disabled.Count > 0)
+                {
+                    lock (_blackoutSync)
+                    {
+                        _blackoutDisabledBlocks.AddRange(disabled);
+                        _blackoutRestoreAtUtc = DateTime.UtcNow.Add(duration);
+                    }
+
+                    BridgeDiagnosticsLogger.Info(
+                        "Evacuation",
+                        $"Meltdown EMP blackout disabled {disabled.Count} player base block(s) within 120 m for {duration.TotalSeconds:0}s.");
+                    TacticalCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.TurretsOffline);
+                }
+            }
+            catch (Exception ex)
+            {
+                BridgeDiagnosticsLogger.Warn("Evacuation", "Failed applying temporary meltdown EMP blackout.", ex);
+            }
+        }
+
+        var serverTimer = Se2WorldContextScanner.TryFindComponent<TimerSessionComponent>(serverSession);
+        if (serverTimer is not null)
+        {
+            serverTimer.InvokeOnce(
+                TimeSpan.Zero,
+                ExecuteBlackoutOnServerThread,
+                Keen.VRage.Core.Game.GameSystems.GameTimes.TimeSource.GameTime);
+        }
+        else
+        {
+            ExecuteBlackoutOnServerThread();
+        }
+    }
+
+    private void TickBlackoutRestore(Session serverSession, DateTime now)
+    {
+        DateTime? restoreAt;
+        lock (_blackoutSync)
+        {
+            restoreAt = _blackoutRestoreAtUtc;
+        }
+
+        if (restoreAt.HasValue && now >= restoreAt.Value)
+        {
+            RestoreBlackoutBlocksNow(serverSession);
+        }
+    }
+
+    private void RestoreBlackoutBlocksNow(Session? serverSession)
+    {
+        List<PowerableBlockComponent> toRestore;
+        lock (_blackoutSync)
+        {
+            if (_blackoutDisabledBlocks.Count == 0)
+            {
+                _blackoutRestoreAtUtc = null;
+                return;
+            }
+
+            toRestore = new List<PowerableBlockComponent>(_blackoutDisabledBlocks);
+            _blackoutDisabledBlocks.Clear();
+            _blackoutRestoreAtUtc = null;
+        }
+
+        if (serverSession is null || serverSession.IsUnloading) return;
+
+        void ExecuteRestoreOnServerThread()
+        {
+            var restoredCount = 0;
+            foreach (var pbc in toRestore)
+            {
+                try
+                {
+                    if (!serverSession.IsUnloading &&
+                        Se2DefinitionHelper.IsEntityInServerScene(serverSession, pbc.Entity) &&
+                        !pbc.IsDestroyed)
+                    {
+                        pbc.Enabled = true;
+                        restoredCount++;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            if (restoredCount > 0)
+            {
+                BridgeDiagnosticsLogger.Info("Evacuation", $"Meltdown EMP blackout ended — restored power to {restoredCount} base block(s).");
+            }
+        }
+
+        var serverTimer = Se2WorldContextScanner.TryFindComponent<TimerSessionComponent>(serverSession);
+        if (serverTimer is not null)
+        {
+            serverTimer.InvokeOnce(
+                TimeSpan.Zero,
+                ExecuteRestoreOnServerThread,
+                Keen.VRage.Core.Game.GameSystems.GameTimes.TimeSource.GameTime);
+        }
+        else
+        {
+            ExecuteRestoreOnServerThread();
+        }
+    }
+
+    private void SpawnMeltdownOmegaWave(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        CombatDirectorProfile profile,
+        Vector3D corePos,
+        Random rng)
+    {
+        if (serverSession.IsUnloading || !player.PlayerPosition.HasValue) return;
+
+        var dm = Singleton<DefinitionManager>.Instance;
+        var playerPos = player.PlayerPosition.Value;
+        var anchor = Se2DefinitionHelper.DistanceBetween(playerPos, corePos) <= 140.0 ? corePos : playerPos;
+        var maxCap = Math.Clamp(profile.Safety.MaxActivePluginNpcs, BridgeProtocolConstants.MinActiveNpcCap, BridgeProtocolConstants.MaxActiveNpcCap);
+        var waveCount = Math.Clamp(Math.Min(6, maxCap), 3, 6);
+
+        var boatmanPrefab = dm is not null ? Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, Se2DefinitionHelper.VanillaGuids.BoatmanMalePrefab) : null;
+        var jetpackBt = dm is not null ? Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.JetpackPatrolAndRestBt) : null;
+
+        var reqs = new List<DirectedSpawnRequest>(waveCount);
+        var baseAngle = rng.NextDouble() * Math.PI * 2.0;
+        for (var i = 0; i < waveCount; i++)
+        {
+            var angle = baseAngle + (i * (Math.PI * 2.0 / waveCount)) + ((rng.NextDouble() - 0.5) * 0.25);
+            var dist = 55.0 + (rng.NextDouble() * 30.0);
+            var wt = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(
+                serverSession,
+                player,
+                anchor,
+                playerPos,
+                Math.Cos(angle) * dist,
+                Math.Sin(angle) * dist,
+                heightAboveSurface: 0.4);
+
+            PrefabDefinition? npcPrefab = null;
+            BehaviorTreeDefinition? bt = null;
+            if (i < 2 && dm is not null && jetpackBt is not null)
+            {
+                npcPrefab = _npcPatcher.PickNativeJetpackPrefab(dm, rng, preferBoatman: true);
+                if (npcPrefab is not null) bt = jetpackBt;
+            }
+            else if (i % 2 == 0 && boatmanPrefab is not null)
+            {
+                npcPrefab = boatmanPrefab;
+            }
+
+            reqs.Add(new DirectedSpawnRequest(
+                Transform: wt,
+                Category: PluginSpawnCategory.Wave,
+                DebugName: $"CD_MeltdownOmega_{i + 1}",
+                NpcPrefab: npcPrefab,
+                BehaviorTree: bt,
+                InitialThreatPosition: playerPos));
+            _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, wt.Position, wt.Orientation);
+        }
+
+        _npcPatcher.EnqueueDirectedSpawns(reqs, serverSession, evictAmbientIfFull: true);
+        _npcPatcher.TriggerImmediateDrain(serverSession, player, rng);
+        BridgeDiagnosticsLogger.Info("Evacuation", $"Dispatched Omega pursuit wave ({reqs.Count} elite hostiles) following meltdown breach.");
+        TacticalCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.RedAlertBattleStations);
     }
 
     private sealed class ExpeditionDropState(Entity gridEntity, string label, Vector3D position, DateTime deadlineUtc, bool SalvageSquadSpawned, Se2GpsHelper.MarkerHandle? marker)
@@ -1407,11 +2013,27 @@ internal sealed class WorldOperationsDirector
         public Se2GpsHelper.MarkerHandle? Marker { get; } = marker;
     }
 
-    private sealed class EvacuationState(Vector3D safeZonePos, DateTime deadlineUtc, DateTime nextTremorAtUtc, Se2GpsHelper.MarkerHandle? marker)
+    private sealed class EvacuationState(
+        Vector3D meltdownCorePos,
+        Vector3D safeZonePos,
+        DateTime deadlineUtc,
+        DateTime nextTremorAtUtc,
+        Se2GpsHelper.MarkerHandle? safeZoneMarker,
+        Se2GpsHelper.MarkerHandle? meltdownCoreMarker,
+        bool announced120,
+        bool announced60,
+        bool announced30,
+        bool announced10)
     {
+        public Vector3D MeltdownCorePos { get; } = meltdownCorePos;
         public Vector3D SafeZonePos { get; } = safeZonePos;
         public DateTime DeadlineUtc { get; } = deadlineUtc;
         public DateTime NextTremorAtUtc { get; set; } = nextTremorAtUtc;
-        public Se2GpsHelper.MarkerHandle? Marker { get; } = marker;
+        public Se2GpsHelper.MarkerHandle? SafeZoneMarker { get; } = safeZoneMarker;
+        public Se2GpsHelper.MarkerHandle? MeltdownCoreMarker { get; } = meltdownCoreMarker;
+        public bool Announced120 { get; set; } = announced120;
+        public bool Announced60 { get; set; } = announced60;
+        public bool Announced30 { get; set; } = announced30;
+        public bool Announced10 { get; set; } = announced10;
     }
 }

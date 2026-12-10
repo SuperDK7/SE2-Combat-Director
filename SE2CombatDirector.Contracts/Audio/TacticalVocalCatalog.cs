@@ -58,6 +58,10 @@ public static class TacticalVocalCatalog
         public const string FriendlyConvoy = "FriendlyConvoy";
         public const string EnemyBunker = "EnemyBunker";
         public const string EvacuationStarted = "EvacuationStarted";
+        public const string EvacuationCountdown120 = "EvacuationCountdown120";
+        public const string EvacuationCountdown60 = "EvacuationCountdown60";
+        public const string EvacuationCountdown30 = "EvacuationCountdown30";
+        public const string EvacuationCountdown10 = "EvacuationCountdown10";
         public const string EvacuationSucceeded = "EvacuationSucceeded";
         public const string EvacuationFailed = "EvacuationFailed";
         public const string VipRescue = "VipRescue";
@@ -450,11 +454,47 @@ public static class TacticalVocalCatalog
 
             [CueKeys.EvacuationStarted] = new(
                 TacticalVoicePersona.AthenaShipAi,
-                TacticalCuePriority.HighAlert,
+                TacticalCuePriority.CriticalOrdnance,
                 UseRadioSquelch: false,
                 [
-                    "Red Alert! Emergency evacuation sequence initiated — proceed to extraction zone!",
-                    "Reactor meltdown klaxon active! Clear the base and reach extraction immediately!"
+                    "Red Alert! Emergency evacuation sequence initiated — clear the meltdown core and proceed to extraction!",
+                    "Reactor meltdown klaxon active! Evacuate the blast zone and reach extraction immediately!"
+                ]),
+
+            [CueKeys.EvacuationCountdown120] = new(
+                TacticalVoicePersona.AthenaShipAi,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: false,
+                [
+                    "Reactor instability escalating! Two minutes to core meltdown — clear the blast zone!",
+                    "Warning. Two minutes remaining before catastrophic reactor breach!"
+                ]),
+
+            [CueKeys.EvacuationCountdown60] = new(
+                TacticalVoicePersona.AthenaShipAi,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: false,
+                [
+                    "Warning! Sixty seconds to reactor meltdown! Reach the extraction safe zone immediately!",
+                    "One minute to core detonation! Clear the meltdown perimeter now!"
+                ]),
+
+            [CueKeys.EvacuationCountdown30] = new(
+                TacticalVoicePersona.AthenaShipAi,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: false,
+                [
+                    "Critical alert! Thirty seconds to meltdown detonation! Move, move!",
+                    "Thirty seconds to core breach! Containment failing rapidly!"
+                ]),
+
+            [CueKeys.EvacuationCountdown10] = new(
+                TacticalVoicePersona.AthenaShipAi,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: false,
+                [
+                    "Final warning! Ten seconds to meltdown detonation! Brace for impact!",
+                    "Core containment lost — ten seconds to catastrophic detonation!"
                 ]),
 
             [CueKeys.EvacuationSucceeded] = new(
@@ -462,8 +502,8 @@ public static class TacticalVocalCatalog
                 TacticalCuePriority.Operations,
                 UseRadioSquelch: true,
                 [
-                    "Extraction complete! All survivors accounted for — outstanding work.",
-                    "Safe zone reached — standing down evacuation alert."
+                    "Extraction complete! You are clear of the blast radius — eyes on the meltdown core!",
+                    "Safe zone reached — extraction cache deployed. Stand clear for distant core detonation!"
                 ]),
 
             [CueKeys.EvacuationFailed] = new(

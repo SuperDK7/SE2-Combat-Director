@@ -169,7 +169,7 @@
 
         <!-- Card 5: Emergency Evacuation / Meltdown -->
         <controls:SectionCardControl Title="Emergency Evacuation / Meltdown"
-                                     Subtitle="10-minute reactor meltdown extraction race to a distant safe zone."
+                                     Subtitle="Reactor meltdown race with MELTDOWN CORE GPS, escalating warning tremors, voice countdown, and T-0 detonation."
                                      IconKey="IconAlert">
             <controls:SectionCardControl.HeaderRightContent>
                 <CheckBox Style="{StaticResource ToggleSwitchStyle}"
@@ -181,7 +181,7 @@
                 <StackPanel IsEnabled="{Binding EvacuationEnabled}">
                     <controls:StatRowControl DataContext="{Binding EvacuationCountdownMinutes}" />
                     <controls:StatRowControl DataContext="{Binding EvacuationDistanceKm}" />
-                    <CheckBox Content="Hardcore: Meltdown bombardment triggers direct rocket strikes on base if timer expires"
+                    <CheckBox Content="Hardcore: Meltdown detonates ~40-50 m multi-blast destroying grids &amp; terrain (OFF = shockwave VFX/SFX + 45 s base blackout + Omega wave)"
                               IsChecked="{Binding HardcoreDestroyGridOnMeltdown, Mode=TwoWay}"
                               Margin="0,6,0,0" />
                 </StackPanel>

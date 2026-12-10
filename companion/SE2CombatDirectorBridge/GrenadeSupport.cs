@@ -404,6 +404,7 @@ internal sealed class GrenadeSupport
         {
             var firedSoFar = _surroundTestShotsFired;
             StopSurroundExplosionTest();
+            BridgeDiagnosticsLogger.Info("Explosions", $"Stopped 60s 360° surround explosion test early ({firedSoFar} blast(s) fired).");
             return (true, $"Stopped 360° surround explosion test ({firedSoFar} blast(s) fired).");
         }
 
@@ -416,17 +417,20 @@ internal sealed class GrenadeSupport
         _surroundTestEndsAtUtc = now.AddSeconds(SurroundTestDurationSeconds);
         _surroundTestShotsFired = 0;
 
-        _ = TryFireSurroundTestExplosion(serverSession, clientSession, player, rng, out var firstDistMeters);
+        var firstFired = TryFireSurroundTestExplosion(serverSession, clientSession, player, rng, out var firstDistMeters);
         var nextDelay = RollSurroundTestIntervalSeconds(rng);
         _nextSurroundTestShotAtUtc = now.AddSeconds(nextDelay);
 
         BridgeDiagnosticsLogger.Info(
             "Explosions",
-            $"Started 60s 360° surround explosion test (10-40m, 3-10s random, zero craters + protect grids; firstDist={firstDistMeters:0.0}m, nextIn={nextDelay:0.1}s).");
+            $"Started 60s 360° surround explosion test (10-40m, 3-10s random, zero craters + protect grids; firstFired={firstFired}, firstDist={firstDistMeters:0.0}m, nextIn={nextDelay:0.0}s).");
 
+        var firstSummary = firstFired
+            ? $"first blast at {firstDistMeters:0} m"
+            : "waiting for next clear spot";
         return (
             true,
-            $"Started 60s 360° surround explosion test (10–40 m away, every 3–10 s randomly, zero craters & grid protection; first blast at {firstDistMeters:0} m, next in {nextDelay:0.0}s). Click again to stop early.");
+            $"Started 60s 360° surround explosion test (10–40 m away, every 3–10 s randomly, zero craters & grid protection; {firstSummary}, next in {nextDelay:0.0}s). Click again to stop early.");
     }
 
     public void StopSurroundExplosionTest()
@@ -512,32 +516,77 @@ internal sealed class GrenadeSupport
         var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
         var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
 
-        if (!TryResolveSurroundTestImpactPoint(serverSession, player, playerPos, localUp, fwd, right, rng, out var impactPos))
+        var hasGridSafeSpot = TryResolveSurroundTestImpactPoint(
+            serverSession,
+            player,
+            playerPos,
+            localUp,
+            fwd,
+            right,
+            rng,
+            out var impactPos,
+            out var snappedToPlanet);
+
+        if (hasGridSafeSpot && snappedToPlanet)
         {
-            return false;
+            actualDistanceMeters = Se2DefinitionHelper.DistanceBetween(playerPos, impactPos);
+            var simOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
+            _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), simOrient);
+
+            var fired = DetonateSimulatedGrenadeOnGameThread(
+                preferredSource: null,
+                impactPos: impactPos,
+                localUp: localUp,
+                tangentFwd: fwd,
+                clientSession: clientSession,
+                clearPendingFlag: false,
+                playerPos: playerPos,
+                fallbackGridEntity: player.PilotedGrid?.Entity,
+                forceZeroVoxelCraters: true,
+                forceZeroDamage: true);
+            if (!fired)
+            {
+                fired = TryTriggerDirectExplosionEffect(serverSession, impactPos, localUp, "surround-test-fallback");
+            }
+
+            if (fired)
+            {
+                _surroundTestShotsFired++;
+            }
+
+            return fired;
+        }
+
+        // Player is in space (no planet voxels below) or inside a large base/station grid bounding box where no
+        // grid-clear rocket impact point exists within 10–40 m: trigger a pure audio+visual SE2 explosion effect
+        // (zero physics, zero damage, zero voxel edits) so 360° surround testing still works reliably everywhere.
+        if (!hasGridSafeSpot)
+        {
+            var angle = rng.NextDouble() * 2.0 * Math.PI;
+            var dist = SurroundTestMinDistanceMeters +
+                       (rng.NextDouble() * (SurroundTestMaxDistanceMeters - SurroundTestMinDistanceMeters));
+            var candidate = playerPos + (fwd * (Math.Cos(angle) * dist)) + (right * (Math.Sin(angle) * dist));
+            impactPos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, playerPos, localUp, 22.0, out var snapped) &&
+                        Se2DefinitionHelper.DistanceBetween(playerPos, snapped) <= SurroundTestMaxDistanceMeters + 5.0
+                ? snapped
+                : candidate;
         }
 
         actualDistanceMeters = Se2DefinitionHelper.DistanceBetween(playerPos, impactPos);
-        var simOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
-        _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), simOrient);
+        var fallbackOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
+        _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), fallbackOrient);
 
-        var fired = DetonateSimulatedGrenadeOnGameThread(
-            preferredSource: null,
-            impactPos: impactPos,
-            localUp: localUp,
-            tangentFwd: fwd,
-            clientSession: clientSession,
-            clearPendingFlag: false,
-            playerPos: playerPos,
-            fallbackGridEntity: player.PilotedGrid?.Entity,
-            forceZeroVoxelCraters: true,
-            forceZeroDamage: true);
-        if (fired)
+        var effectTriggered = TryTriggerDirectExplosionEffect(
+            serverSession,
+            impactPos,
+            localUp,
+            snappedToPlanet ? "surround-test-grid-safe-vfx" : "surround-test-space-vfx");
+        if (effectTriggered)
         {
             _surroundTestShotsFired++;
         }
 
-        return fired;
+        return effectTriggered;
     }
 
     private static bool TryResolveSurroundTestImpactPoint(
@@ -548,7 +597,8 @@ internal sealed class GrenadeSupport
         Vector3D fwd,
         Vector3D right,
         Random rng,
-        out Vector3D resolvedImpactPos)
+        out Vector3D resolvedImpactPos,
+        out bool snappedToPlanet)
     {
         var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
         var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
@@ -562,9 +612,15 @@ internal sealed class GrenadeSupport
             var dist = SurroundTestMinDistanceMeters +
                        (rng.NextDouble() * (SurroundTestMaxDistanceMeters - SurroundTestMinDistanceMeters));
             var candidate = playerPos + (fwd * (Math.Cos(angle) * dist)) + (right * (Math.Sin(angle) * dist));
-            var snappedPos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, playerPos, localUp, 65.0, out var snapped)
-                ? snapped
-                : candidate;
+            var snappedOk = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, playerPos, localUp, 22.0, out var snapped);
+            var snappedPos = snappedOk ? snapped : candidate;
+
+            // Keep final 3D distance within the requested 10–40 m surround ring (with slight terrain-slope tolerance).
+            var dist3D = Se2DefinitionHelper.DistanceBetween(playerPos, snappedPos);
+            if (dist3D < SurroundTestMinDistanceMeters - 1.5 || dist3D > SurroundTestMaxDistanceMeters + 5.0)
+            {
+                continue;
+            }
 
             // Keep every test explosion >= 8.5 m outside the outer bounding box of all nearby grids (rovers, ships, buildings).
             var grids = Se2WorldContextScanner.CollectWorldGridCandidates(coreScene, serverSession, snappedPos, ownership, player.LocalOwnerId);
@@ -581,11 +637,13 @@ internal sealed class GrenadeSupport
             if (!tooCloseToGrid)
             {
                 resolvedImpactPos = snappedPos;
+                snappedToPlanet = snappedOk;
                 return true;
             }
         }
 
         resolvedImpactPos = default;
+        snappedToPlanet = false;
         return false;
     }
 
@@ -773,25 +831,17 @@ internal sealed class GrenadeSupport
             }
 
             var sourceEntity = ResolveProjectileSourceEntity(serverSession, preferredSource, impactPos, playerPos, fallbackGridEntity);
-            if (sourceEntity is null || !Se2WorldContextScanner.TryReadWorldTransform(sourceEntity, out var sourceWt))
+            if (sourceEntity is null || !Se2WorldContextScanner.TryReadWorldTransform(sourceEntity, out _))
             {
                 var fallbackOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + tangentFwd, localUp).Orientation;
                 _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), fallbackOrient);
-                return false;
+                return TryTriggerDirectExplosionEffect(serverSession, impactPos, localUp, "no-projectile-source");
             }
 
-            // Aim straight downward (-localUp) from 2.2 m above the surface impact point using tangentFwd as orthogonal up.
-            var shotOrigin = impactPos + (localUp * 2.2);
+            // Aim straight downward (-localUp) from 5.0 m above the surface impact point using tangentFwd as orthogonal up.
+            // 5.0 m clears steep terrain/LOD offsets while impacting in ~25 ms at 200 m/s.
+            var shotOrigin = impactPos + (localUp * 5.0);
             var shotWorld = Se2DefinitionHelper.CreateOrientedTransform(shotOrigin, impactPos, tangentFwd);
-
-            var invSrcOrient = Quaternion.Conjugate(sourceWt.Orientation);
-            var relPosD = Se2WorldContextScanner.RotateVectorByQuaternion(shotWorld.Position - sourceWt.Position, invSrcOrient);
-            var relOrient = Quaternion.Normalize(Quaternion.Concatenate(shotWorld.Orientation, invSrcOrient));
-            var relTransform = new RelativeTransform
-            {
-                Position = new Vector3((float)relPosD.X, (float)relPosD.Y, (float)relPosD.Z),
-                Orientation = relOrient
-            };
 
             var scheduledRestore = false;
             ApplyTemporaryGrenadeExplosionOverride(dm, forceZeroVoxelCraters, forceZeroDamage);
@@ -802,13 +852,25 @@ internal sealed class GrenadeSupport
             {
                 BridgeDiagnosticsLogger.Info(
                     "Explosions",
-                    $"SimulatedGrenade detonated via source={sourceEntity.DebugName ?? Se2WorldContextScanner.TryReadEntityPackedId(sourceEntity, sourceEntity)} at ({impactPos.X:0.0},{impactPos.Y:0.0},{impactPos.Z:0.0}).");
+                    $"SimulatedGrenade detonated via source={sourceEntity.DebugName ?? Se2WorldContextScanner.TryReadEntityPackedId(sourceEntity, sourceEntity)} at ({impactPos.X:0.0},{impactPos.Y:0.0},{impactPos.Z:0.0}) [zeroCraters={forceZeroVoxelCraters}, zeroDamage={forceZeroDamage}].");
+
+                static RelativeTransform ComputeRelativeShotTransform(WorldTransform sourceWt, WorldTransform desiredShotWorld)
+                {
+                    var invSrcOrient = Quaternion.Conjugate(sourceWt.Orientation);
+                    var relPosD = Se2WorldContextScanner.RotateVectorByQuaternion(desiredShotWorld.Position - sourceWt.Position, invSrcOrient);
+                    var relOrient = Quaternion.Normalize(invSrcOrient * desiredShotWorld.Orientation);
+                    return new RelativeTransform
+                    {
+                        Position = new Vector3((float)relPosD.X, (float)relPosD.Y, (float)relPosD.Z),
+                        Orientation = relOrient
+                    };
+                }
 
                 var serverTimer = Se2WorldContextScanner.TryFindComponent<TimerSessionComponent>(serverSession);
                 if (serverTimer is not null)
                 {
                     var capturedSrc = sourceEntity;
-                    var capturedRel = relTransform;
+                    var capturedShotWorld = shotWorld;
                     var capturedProj = rocketProj;
                     serverTimer.InvokeOnce(
                         TimeSpan.Zero,
@@ -816,9 +878,14 @@ internal sealed class GrenadeSupport
                         {
                             try
                             {
-                                if (!serverSession.IsUnloading && Se2DefinitionHelper.IsEntityActive(capturedSrc))
+                                // Compute RelativeTransform live on the Server Thread right before ShootProjectile so a
+                                // moving or rotating source entity never causes multi-frame lever-arm aim drift.
+                                if (!serverSession.IsUnloading &&
+                                    Se2DefinitionHelper.IsEntityActive(capturedSrc) &&
+                                    Se2WorldContextScanner.TryReadWorldTransform(capturedSrc, out var liveSourceWt))
                                 {
-                                    projectileSystem.ShootProjectile(capturedProj, capturedRel, capturedSrc, capturedSrc, capturedSrc.DEntity, null, null);
+                                    var liveRel = ComputeRelativeShotTransform(liveSourceWt, capturedShotWorld);
+                                    projectileSystem.ShootProjectile(capturedProj, liveRel, capturedSrc, capturedSrc, capturedSrc.DEntity, null, null);
                                 }
                             }
                             catch
@@ -827,11 +894,12 @@ internal sealed class GrenadeSupport
                         },
                         Keen.VRage.Core.Game.GameSystems.GameTimes.TimeSource.GameTime);
                 }
-                else
+                else if (Se2WorldContextScanner.TryReadWorldTransform(sourceEntity, out var directSourceWt))
                 {
+                    var directRel = ComputeRelativeShotTransform(directSourceWt, shotWorld);
                     projectileSystem.ShootProjectile(
                         rocketProj,
-                        relTransform,
+                        directRel,
                         sourceEntity,
                         sourceEntity,
                         sourceEntity.DEntity,
@@ -847,7 +915,7 @@ internal sealed class GrenadeSupport
                     {
                         ApplyRocketExplosionProfileBaseline(Singleton<DefinitionManager>.Instance, forceRestore: true);
                     }
-                }, TimeSpan.FromMilliseconds(250));
+                }, TimeSpan.FromMilliseconds(400));
                 return true;
             }
             finally
@@ -876,6 +944,86 @@ internal sealed class GrenadeSupport
         }
     }
 
+    private static bool TryTriggerDirectExplosionEffect(
+        Session serverSession,
+        Vector3D explosionPos,
+        Vector3D localUp,
+        string reason)
+    {
+        try
+        {
+            var dm = Singleton<DefinitionManager>.Instance;
+            if (serverSession.IsUnloading || dm is null)
+            {
+                return false;
+            }
+
+            var rocketExp = Se2DefinitionHelper.TryGetDef<ExplosionDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RocketExplosion);
+            var effectsComp = Se2WorldContextScanner.TryFindComponent<ExplosionEffectsServerSessionComponent>(serverSession);
+            if (rocketExp is null || rocketExp.CollisionMaterial is null || effectsComp is null)
+            {
+                return false;
+            }
+
+            var upNorm = localUp;
+            if (upNorm.Normalize() < 1e-4)
+            {
+                upNorm = new Vector3D(0, 1, 0);
+            }
+
+            var normal = new Vector3((float)upNorm.X, (float)upNorm.Y, (float)upNorm.Z);
+            var material = rocketExp.CollisionMaterial;
+
+            BridgeDiagnosticsLogger.Info(
+                "Explosions",
+                $"DirectExplosionEffect ({reason}) at ({explosionPos.X:0.0},{explosionPos.Y:0.0},{explosionPos.Z:0.0}).");
+
+            var serverTimer = Se2WorldContextScanner.TryFindComponent<TimerSessionComponent>(serverSession);
+            if (serverTimer is not null)
+            {
+                serverTimer.InvokeOnce(
+                    TimeSpan.Zero,
+                    () =>
+                    {
+                        try
+                        {
+                            if (!serverSession.IsUnloading)
+                            {
+                                effectsComp.CreateExplosionEffect(
+                                    explosionPos,
+                                    normal,
+                                    material,
+                                    material,
+                                    rocketExp,
+                                    useExtendedLightRadius: false);
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    },
+                    Keen.VRage.Core.Game.GameSystems.GameTimes.TimeSource.GameTime);
+            }
+            else
+            {
+                effectsComp.CreateExplosionEffect(
+                    explosionPos,
+                    normal,
+                    material,
+                    material,
+                    rocketExp,
+                    useExtendedLightRadius: false);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("GrenadeSupport", $"DirectExplosionEffect ({reason}) failed.", ex);
+            return false;
+        }
+    }
+
     private static Entity? ResolveProjectileSourceEntity(
         Session serverSession,
         Entity? preferredSource,
@@ -887,6 +1035,16 @@ internal sealed class GrenadeSupport
             Se2WorldContextScanner.TryReadWorldTransform(preferredSource!, out _))
         {
             return preferredSource;
+        }
+
+        // When no specific NPC thrower is provided (manual/surround test), prefer the local server player character
+        // first so the relative offset lever arm stays short (~10-40 m) rather than referencing a distant NPC.
+        var fallbackChar = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, playerPos)
+                           ?? Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, clientPlayerPosition: null);
+        if (Se2DefinitionHelper.IsEntityActive(fallbackChar) &&
+            Se2WorldContextScanner.TryReadWorldTransform(fallbackChar!, out _))
+        {
+            return fallbackChar;
         }
 
         var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
@@ -909,15 +1067,6 @@ internal sealed class GrenadeSupport
             {
                 return nearest;
             }
-        }
-
-        // Resolve the server player character using playerPos (never impactPos, which is 10..40m away!).
-        var fallbackChar = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, playerPos)
-                           ?? Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, clientPlayerPosition: null);
-        if (Se2DefinitionHelper.IsEntityActive(fallbackChar) &&
-            Se2WorldContextScanner.TryReadWorldTransform(fallbackChar!, out _))
-        {
-            return fallbackChar;
         }
 
         // If the player is seated inside a vehicle/cockpit whose character transform is parented, use the piloted server grid
@@ -1453,7 +1602,10 @@ internal sealed class GrenadeSupport
 
             var targetRadius = overrideRadiusMeters ?? Math.Max(0.25f, origRadius * (float)radiusScale);
             _snapshots.SnapshotAndSet(expDef, nameof(ExplosionDefinition.ExplosionRadius), targetRadius);
-            _snapshots.SnapshotAndSet(expDef, nameof(ExplosionDefinition.BlastWaveCoefficient), Math.Max(0.1f, origBlast * (float)radiusScale));
+            _snapshots.SnapshotAndSet(
+                expDef,
+                nameof(ExplosionDefinition.BlastWaveCoefficient),
+                damageMultiplier <= 0.0001f ? 0.0f : Math.Max(0.1f, origBlast * (float)radiusScale));
             _snapshots.SnapshotAndSet(expDef, nameof(ExplosionDefinition.MaximumVoxelHardnessAffected), maxVoxelHardness);
 
             if (Math.Abs(damageMultiplier - 1f) > 0.005f)
@@ -1481,9 +1633,20 @@ internal sealed class GrenadeSupport
             var origArea = _snapshots.GetOriginalOrCurrent<float>(rocketProj, nameof(ProjectileDefinition.AreaEffectsRadius));
             var origDeform = _snapshots.GetOriginalOrCurrent<float>(rocketProj, nameof(ProjectileDefinition.DeformationCoefficient));
 
-            _snapshots.SnapshotAndSet(rocketProj, nameof(ProjectileDefinition.AreaEffectsRadius), Math.Max(0.25f, origArea * (float)radiusScale));
+            // SE2 VoxelHitReceiverComponent.TryReceiveProjectileHit returns early WITHOUT reducing projectileIntegrity
+            // whenever ProjectileDefinition.MaximumVoxelHardnessAffected == 0, causing rockets to phase straight through
+            // planet terrain without ever calling ExplodeProjectile. For zero-crater mode (maxVoxelHardness <= 0),
+            // keep ProjectileDefinition.MaximumVoxelHardnessAffected = 1 and set AreaEffectsRadius = 0f:
+            // VoxelHitReceiverComponent.ApplyDamage(radius <= 0f) skips OperationCutOut (0 voxel damage) and returns 1.0f,
+            // dealing BaseVoxelDamageToProjectiles (50) > Integrity (15) so the rocket detonates cleanly on impact while
+            // ExplosionDefinition.MaximumVoxelHardnessAffected = 0 skips explosion voxel cratering.
+            var zeroCraterMode = maxVoxelHardness <= 0;
+            var projectileAreaRadius = zeroCraterMode ? 0.0f : Math.Max(0.25f, origArea * (float)radiusScale);
+            var projectileMaxHardness = zeroCraterMode ? 1 : Math.Clamp(maxVoxelHardness, 1, 8);
+
+            _snapshots.SnapshotAndSet(rocketProj, nameof(ProjectileDefinition.AreaEffectsRadius), projectileAreaRadius);
             _snapshots.SnapshotAndSet(rocketProj, nameof(ProjectileDefinition.DeformationCoefficient), Math.Max(1f, origDeform * (float)radiusScale));
-            _snapshots.SnapshotAndSet(rocketProj, nameof(ProjectileDefinition.MaximumVoxelHardnessAffected), Math.Min(8, maxVoxelHardness));
+            _snapshots.SnapshotAndSet(rocketProj, nameof(ProjectileDefinition.MaximumVoxelHardnessAffected), projectileMaxHardness);
         }
     }
 

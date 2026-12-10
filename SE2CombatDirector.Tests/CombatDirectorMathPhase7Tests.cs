@@ -164,4 +164,43 @@ public sealed class CombatDirectorMathPhase7Tests
         Assert.False(dawnTick2.IsNighttime);
         Assert.Equal(0, dawnTick2.ConsecutiveOppositeTicks);
     }
+
+    [Fact]
+    public void ComputeMeltdownWarningIntervalSeconds_EscalatesAsDeadlineApproaches()
+    {
+        var early = CombatDirectorMath.ComputeMeltdownWarningIntervalSeconds(180.0);
+        var finalMinute = CombatDirectorMath.ComputeMeltdownWarningIntervalSeconds(45.0);
+        var finalSeconds = CombatDirectorMath.ComputeMeltdownWarningIntervalSeconds(12.0);
+
+        Assert.True(early > finalMinute);
+        Assert.True(finalMinute > finalSeconds);
+        Assert.True(finalSeconds >= 3.0);
+    }
+
+    [Fact]
+    public void BuildMeltdownDetonationPlan_HardcoreVsSafe_ProducesExpectedCountsTimingAndFootprint()
+    {
+        var hardcorePlan = CombatDirectorMath.BuildMeltdownDetonationPlan(hardcoreDestructive: true, random: new Random(17));
+        Assert.Equal(8, hardcorePlan.Count);
+        Assert.Equal(0.0, hardcorePlan[0].DelaySeconds);
+        Assert.True(hardcorePlan[^1].DelaySeconds >= 5.0);
+        Assert.All(hardcorePlan, blast =>
+        {
+            Assert.True(blast.DamageScalar > 0.0f);
+            Assert.True(blast.RadiusScalar >= 1.0f);
+        });
+
+        // Ring blasts span 18–31 m from core so combined blast radii (~18–26 m) cover ~38–52 m around core.
+        var ringDistances = hardcorePlan
+            .Skip(1)
+            .Take(6)
+            .Select(b => Math.Sqrt((b.OffsetX * b.OffsetX) + (b.OffsetZ * b.OffsetZ)))
+            .ToArray();
+        Assert.All(ringDistances, d => Assert.InRange(d, 17.9, 31.1));
+
+        var safePlan = CombatDirectorMath.BuildMeltdownDetonationPlan(hardcoreDestructive: false, random: new Random(17));
+        Assert.Equal(6, safePlan.Count);
+        Assert.Equal(0.0, safePlan[0].DelaySeconds);
+        Assert.All(safePlan, burst => Assert.Equal(0.0f, burst.DamageScalar));
+    }
 }

@@ -637,8 +637,14 @@ internal sealed class CombatAudioAndVoiceController
                 PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_WarningWarheadActivated", 0.72f);
                 break;
             case TacticalVocalCatalog.CueKeys.EvacuationFailed:
+            case TacticalVocalCatalog.CueKeys.EvacuationCountdown30:
+            case TacticalVocalCatalog.CueKeys.EvacuationCountdown10:
                 PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlockAlert_0505_8", 0.75f);
                 PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_WarningWarheadActivated", 0.78f);
+                break;
+            case TacticalVocalCatalog.CueKeys.EvacuationCountdown120:
+            case TacticalVocalCatalog.CueKeys.EvacuationCountdown60:
+                PlayInGameHudEvent("event:/UI/SoundBlock/Warning", 0.70f);
                 break;
             case TacticalVocalCatalog.CueKeys.RocketsInbound:
             case TacticalVocalCatalog.CueKeys.ShipCombatEvasive:
