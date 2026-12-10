@@ -420,7 +420,7 @@ public sealed class SquadsAndModesTabViewModel : SettingsSectionViewModelBase
         });
     }
 
-    public CombatModesSettings BuildModesSettings(BossSettings preservedBoss, SupplyDropSettings? preservedSupplyDrops = null) => new()
+    public CombatModesSettings BuildModesSettings() => new()
     {
         Waves = new WaveDirectorSettings
         {
@@ -450,13 +450,11 @@ public sealed class SquadsAndModesTabViewModel : SettingsSectionViewModelBase
             UseJetpackAirborneTroopers = UseJetpackAirborneTroopers,
             JetpackTrooperSharePercent = JetpackTrooperSharePercent
         },
-        Boss = preservedBoss,
         Chaos = new ChaosSettings
         {
             Enabled = ChaosEnabled,
             RandomizeDoctrinePerEncounter = RandomizeDoctrinePerEncounter
-        },
-        SupplyDrops = preservedSupplyDrops ?? new SupplyDropSettings()
+        }
     };
 
     public SafetyGuardSettings BuildSafetySettings() => new()

@@ -141,9 +141,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         LootTabViewModel loot,
         SmokeWeatherGrenadesTabViewModel smokeWeatherGrenades,
         BossTabViewModel boss,
+        OperationsTabViewModel operations,
+        CampaignAndAlliesTabViewModel campaignAndAllies,
         TimeProvider? timeProvider = null,
-        OperationsTabViewModel? operations = null,
-        CampaignAndAlliesTabViewModel? campaignAndAllies = null,
         IAppUserSettingsStore? userSettingsStore = null,
         IFileDialogService? fileDialogService = null,
         IShellService? shellService = null)
@@ -173,8 +173,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Loot = loot ?? throw new ArgumentNullException(nameof(loot));
         SmokeWeatherGrenades = smokeWeatherGrenades ?? throw new ArgumentNullException(nameof(smokeWeatherGrenades));
         Boss = boss ?? throw new ArgumentNullException(nameof(boss));
-        Operations = operations ?? new OperationsTabViewModel(Bridge);
-        CampaignAndAllies = campaignAndAllies ?? new CampaignAndAlliesTabViewModel(Bridge, uiDispatcher: _uiDispatcher, fileDialogService: _fileDialogService, errorDialogService: _errorDialogService);
+        Operations = operations ?? throw new ArgumentNullException(nameof(operations));
+        CampaignAndAllies = campaignAndAllies ?? throw new ArgumentNullException(nameof(campaignAndAllies));
 
         LoadPersistedUiSettings();
 
@@ -402,11 +402,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             Loot = Loot.BuildSettings(),
             SmokeAndWeather = SmokeWeatherGrenades.BuildSmokeAndWeatherSettings(),
             Grenades = SmokeWeatherGrenades.BuildGrenadeSettings(),
-            Modes = SquadsAndModes.BuildModesSettings(Boss.BuildSettings(), Loot.BuildSupplyDropSettings()),
+            Modes = SquadsAndModes.BuildModesSettings() with
+            {
+                Boss = Boss.BuildSettings(),
+                SupplyDrops = Loot.BuildSupplyDropSettings()
+            },
             Safety = SquadsAndModes.BuildSafetySettings(),
-            Operations = Operations.BuildSettings(
-                CampaignAndAllies.BuildBaseEscalationSettings(),
-                CampaignAndAllies.BuildNightStealthSettings()),
+            Operations = Operations.BuildSettings() with
+            {
+                BaseEscalation = CampaignAndAllies.BuildBaseEscalationSettings(),
+                NightStealth = CampaignAndAllies.BuildNightStealthSettings()
+            },
             Campaign = CampaignAndAllies.BuildCampaignSettings(),
             Audio = CampaignAndAllies.BuildAudioSettings()
         };
@@ -1492,7 +1498,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _userSettingsStore.Save(new AppUserSettings
+        var existing = _userSettingsStore.Load();
+        _userSettingsStore.Save(existing with
         {
             Port = Bridge.Port,
             Se2InstallDirOverride = string.IsNullOrWhiteSpace(Bridge.Se2InstallDirOverride) ? null : Bridge.Se2InstallDirOverride.Trim(),

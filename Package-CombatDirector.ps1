@@ -1,9 +1,10 @@
 param(
-    [string]$Version = "1.2.0",
+    [string]$Version = "1.2.1",
     [string]$SE2InstallDir = "C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers2",
     [string]$OutputDir = "",
     [switch]$SkipTests,
-    [switch]$NoRestore
+    [switch]$NoRestore,
+    [switch]$RefreshScreenshots
 )
 
 $ErrorActionPreference = "Stop"
@@ -121,7 +122,22 @@ if ($proc.ExitCode -ne 0) {
 }
 Write-Host "Packaged smoke test passed (report: $smokeReport)." -ForegroundColor Green
 
+if ($RefreshScreenshots) {
+    $screenshotsDir = Join-Path $repoRoot "docs\images"
+    Write-Host "   Capturing fresh storefront PNG screenshots into '$screenshotsDir'..." -ForegroundColor Cyan
+    $shotProc = Start-Process -FilePath $packagedExe -ArgumentList "--capture-screenshots", $screenshotsDir -Wait -PassThru
+    if ($shotProc.ExitCode -ne 0) {
+        throw "Packaged SE2CombatDirector.App.exe --capture-screenshots failed with exit code $($shotProc.ExitCode)."
+    }
+    Write-Host "   Storefront screenshots refreshed." -ForegroundColor Green
+}
+
 Write-Host "6/6 Creating release archive '$zipPath' and SHA256SUMS.txt..." -ForegroundColor Cyan
+$stampNow = Get-Date
+Get-ChildItem -Path $stageDir -Recurse -File | ForEach-Object {
+    $_.CreationTime = $stampNow
+    $_.LastWriteTime = $stampNow
+}
 if (Test-Path $zipPath) {
     Remove-Item -Path $zipPath -Force
 }

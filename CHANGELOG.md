@@ -2,6 +2,13 @@
 
 All notable changes to **SE2 Combat Director** are documented here.
 
+## [1.2.1] — 2026-12-10 (Settings Persistence Fix, Pure DI/SoC Hardening & Storefront Showcase)
+
+### Bug Fixes & Hardening
+- **Fixed `ui-settings.json` Exit-Overwrite Bug (`A-05`):** Unified window geometry (`Left`, `Top`, `Width`, `Height`, `IsMaximized`) and user preferences (`Port`, `Se2InstallDirOverride`, `PluginDllPathOverride`, `AutoPollTelemetry`, `IsLiveDrawerOpen`, `ApplyCountdown*`) under `IAppUserSettingsStore` so closing the app never overwrites saved custom Space Engineers 2 paths or bridge settings.
+- **Pure Constructor DI & Sibling Tab Decoupling (`A-01`, `A-02`, `R-03`):** Removed concrete fallback allocations in ViewModels, decoupled `SquadsAndModesTabViewModel` and `OperationsTabViewModel` settings builders, enabled `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>` across all projects, and forwarded the companion launcher script to the root co-launch script.
+- **Storefront Documentation, Live Screenshots & Community Trust (`R-04`):** Captured 5 live high-DPI storefront screenshots (`--capture-screenshots`), refreshed `README.md` with all `v1.2.x` gameplay features, and added `SECURITY.md`, `THIRD_PARTY_NOTICES.md`, and `.github/ISSUE_TEMPLATE/bug_report.md`.
+
 ## [1.2.0] — 2026-12-10 (Zero-G Jetpack Combat, Direct FMOD 3D Audio & Multi-Plugin Co-Launch)
 
 ### Highlights for Players

@@ -38,7 +38,8 @@ public partial class App : Application
         services.TryAddSingleton<IErrorDialogService, WpfErrorDialogService>();
         services.TryAddSingleton<IShellService, WpfShellService>();
         services.TryAddSingleton<IFileDialogService, WpfFileDialogService>();
-        services.TryAddSingleton<IWindowAppearanceService, WpfWindowAppearanceService>();
+        services.TryAddSingleton<IWindowAppearanceService>(static sp =>
+            new WpfWindowAppearanceService(sp.GetRequiredService<IAppUserSettingsStore>()));
         services.TryAddSingleton<ITacticalSpeechSynthesizer>(static _ =>
             OperatingSystem.IsWindows()
                 ? new WindowsOneCoreSpeechSynthesizer()

@@ -266,7 +266,7 @@ public sealed class WpfStaBindingTests : IDisposable
             UseJetpackAirborneTroopers = true,
             JetpackTrooperSharePercent = 80.0
         };
-        var builtModes = squadsVm.BuildModesSettings(new BossSettings());
+        var builtModes = squadsVm.BuildModesSettings();
         Assert.True(builtModes.Paratroopers.UseJetpackAirborneTroopers);
         Assert.Equal(80.0, builtModes.Paratroopers.JetpackTrooperSharePercent);
         WpfStaBindingHarness.AssertNoBindingErrors(

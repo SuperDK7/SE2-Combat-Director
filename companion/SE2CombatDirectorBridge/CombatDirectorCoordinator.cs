@@ -1208,6 +1208,6 @@ internal sealed class CombatDirectorCoordinator
             return plusIdx > 0 ? info[..plusIdx] : info;
         }
 
-        return asm.GetName().Version?.ToString(3) ?? "1.2.0";
+        return asm.GetName().Version?.ToString(3) ?? "1.2.1";
     }
 }

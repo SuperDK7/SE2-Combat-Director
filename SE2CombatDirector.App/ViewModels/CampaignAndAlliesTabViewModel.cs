@@ -97,7 +97,7 @@ public sealed partial class CampaignAndAlliesTabViewModel : SettingsSectionViewM
         _shellService = shellService ?? NullShellService.Instance;
         _fileDialogService = fileDialogService ?? NullFileDialogService.Instance;
         _bridgeClient = bridgeClient;
-        _uiDispatcher = uiDispatcher ?? new WpfUiDispatcher();
+        _uiDispatcher = uiDispatcher ?? NullUiDispatcher.Instance;
         _errorDialogService = errorDialogService ?? NullErrorDialogService.Instance;
 
         if (Bridge is not null)

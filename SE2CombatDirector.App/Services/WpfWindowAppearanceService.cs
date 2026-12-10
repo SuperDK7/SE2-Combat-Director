@@ -1,17 +1,16 @@
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
-using SE2CombatDirector.Contracts;
-using SE2CombatDirector.Contracts.Serialization;
+using SE2CombatDirector.Core.Storage;
 
 namespace SE2CombatDirector.App.Services;
 
 /// <summary>
 /// Applies Windows 11 DWM immersive dark title bars, computes DPI-safe work-area clamped bounds
-/// across Per-Monitor V2 displays, and atomically persists <c>ui-settings.json</c>.
+/// across Per-Monitor V2 displays, and persists window geometry through the shared <see cref="IAppUserSettingsStore"/>
+/// so closing the window never overwrites saved SE2 paths, port, or drawer preferences (<c>A-05</c>).
 /// </summary>
 public sealed class WpfWindowAppearanceService : IWindowAppearanceService
 {
@@ -20,40 +19,24 @@ public sealed class WpfWindowAppearanceService : IWindowAppearanceService
     private const uint MonitorDefaultToNearest = 0x00000002;
     private const double DefaultTargetWidthDip = 1280.0;
     private const double DefaultTargetHeightDip = 820.0;
-    private const string SettingsFileName = "ui-settings.json";
 
-    private readonly string _settingsFilePath;
+    private readonly IAppUserSettingsStore _settingsStore;
 
-    public WpfWindowAppearanceService()
-        : this(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            BridgeProtocolConstants.AppDataFolderName,
-            SettingsFileName))
+    public WpfWindowAppearanceService(IAppUserSettingsStore settingsStore)
+    {
+        _settingsStore = settingsStore ?? throw new ArgumentNullException(nameof(settingsStore));
+    }
+
+    public WpfWindowAppearanceService(string settingsDirectoryOrFilePath)
+        : this(CreateFileStore(settingsDirectoryOrFilePath))
     {
     }
 
-    public WpfWindowAppearanceService(string settingsFilePath)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(settingsFilePath);
-        _settingsFilePath = settingsFilePath;
-    }
-
-    public void Attach(
-        Window window,
-        Action<string>? onDpiScaleChanged = null,
-        Func<bool>? isLiveDrawerOpenGetter = null,
-        Action<bool>? isLiveDrawerOpenSetter = null,
-        Func<(bool Enabled, int Seconds)>? countdownGetter = null,
-        Action<bool, int>? countdownSetter = null)
+    public void Attach(Window window, Action<string>? onDpiScaleChanged = null)
     {
         ArgumentNullException.ThrowIfNull(window);
 
         var saved = TryLoadSettings();
-        if (saved is not null)
-        {
-            isLiveDrawerOpenSetter?.Invoke(saved.IsLiveDrawerOpen);
-            countdownSetter?.Invoke(saved.ApplyCountdownEnabled, Math.Clamp(saved.ApplyCountdownSeconds, 0, 120));
-        }
 
         // Apply initial startup bounds before Show() using the primary work area.
         var initialWorkArea = SystemParameters.WorkArea;
@@ -107,17 +90,13 @@ public sealed class WpfWindowAppearanceService : IWindowAppearanceService
                 ? window.RestoreBounds
                 : new Rect(window.Left, window.Top, window.Width, window.Height);
 
-            var countdown = countdownGetter?.Invoke() ?? (true, 30);
             var snapshot = new UiWindowSettings
             {
                 Left = double.IsFinite(bounds.Left) ? Math.Round(bounds.Left, 1) : null,
                 Top = double.IsFinite(bounds.Top) ? Math.Round(bounds.Top, 1) : null,
                 Width = double.IsFinite(bounds.Width) && bounds.Width > 0 ? Math.Round(bounds.Width, 1) : null,
                 Height = double.IsFinite(bounds.Height) && bounds.Height > 0 ? Math.Round(bounds.Height, 1) : null,
-                IsMaximized = window.WindowState == WindowState.Maximized,
-                IsLiveDrawerOpen = isLiveDrawerOpenGetter?.Invoke() ?? false,
-                ApplyCountdownEnabled = countdown.Enabled,
-                ApplyCountdownSeconds = Math.Clamp(countdown.Seconds, 0, 120)
+                IsMaximized = window.WindowState == WindowState.Maximized
             };
             TrySaveSettings(snapshot);
         };
@@ -205,40 +184,44 @@ public sealed class WpfWindowAppearanceService : IWindowAppearanceService
 
     public UiWindowSettings? TryLoadSettings()
     {
-        try
-        {
-            if (!File.Exists(_settingsFilePath))
-            {
-                return null;
-            }
-
-            var json = File.ReadAllText(_settingsFilePath);
-            return JsonSerializer.Deserialize<UiWindowSettings>(json, CombatJsonOptions.Default);
-        }
-        catch
+        var loaded = _settingsStore.Load();
+        if (loaded.Left is null && loaded.Top is null && loaded.Width is null && loaded.Height is null && !loaded.IsMaximized)
         {
             return null;
         }
+
+        return new UiWindowSettings
+        {
+            Left = loaded.Left,
+            Top = loaded.Top,
+            Width = loaded.Width,
+            Height = loaded.Height,
+            IsMaximized = loaded.IsMaximized
+        };
     }
 
     public void TrySaveSettings(UiWindowSettings settings)
     {
-        try
+        ArgumentNullException.ThrowIfNull(settings);
+        var existing = _settingsStore.Load();
+        _settingsStore.Save(existing with
         {
-            var dir = Path.GetDirectoryName(_settingsFilePath);
-            if (!string.IsNullOrWhiteSpace(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
+            Left = settings.Left,
+            Top = settings.Top,
+            Width = settings.Width,
+            Height = settings.Height,
+            IsMaximized = settings.IsMaximized
+        });
+    }
 
-            var json = JsonSerializer.Serialize(settings, CombatJsonOptions.Default);
-            var tempPath = $"{_settingsFilePath}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(tempPath, json);
-            File.Move(tempPath, _settingsFilePath, overwrite: true);
-        }
-        catch
-        {
-        }
+    private static IAppUserSettingsStore CreateFileStore(string settingsDirectoryOrFilePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(settingsDirectoryOrFilePath);
+        var fullPath = Path.GetFullPath(settingsDirectoryOrFilePath.Trim());
+        var dir = fullPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+            ? (Path.GetDirectoryName(fullPath) ?? fullPath)
+            : fullPath;
+        return new FileAppUserSettingsStore(dir);
     }
 
     private static void TryEnableImmersiveDarkTitleBar(Window window)

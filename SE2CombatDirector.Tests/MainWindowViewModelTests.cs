@@ -401,17 +401,14 @@ public sealed class MainWindowViewModelTests : IDisposable
             Top = 2500,
             Width = 2200,
             Height = 1400,
-            IsMaximized = false,
-            IsLiveDrawerOpen = true,
-            ApplyCountdownEnabled = false,
-            ApplyCountdownSeconds = 45
+            IsMaximized = false
         };
         service.TrySaveSettings(saved);
         var loaded = service.TryLoadSettings();
         Assert.NotNull(loaded);
-        Assert.True(loaded.IsLiveDrawerOpen);
-        Assert.False(loaded.ApplyCountdownEnabled);
-        Assert.Equal(45, loaded.ApplyCountdownSeconds);
+        Assert.Equal(4000, loaded.Left);
+        Assert.Equal(2500, loaded.Top);
+        Assert.False(loaded.IsMaximized);
         Assert.Equal(2200, loaded.Width);
 
         var workArea175Dpi = new Rect(0, 0, 1097, 617);
@@ -717,6 +714,8 @@ public sealed class MainWindowViewModelTests : IDisposable
             new LootTabViewModel(bridgeVm),
             new SmokeWeatherGrenadesTabViewModel(bridgeVm),
             new BossTabViewModel(),
+            new OperationsTabViewModel(bridgeVm),
+            new CampaignAndAlliesTabViewModel(bridgeVm, uiDispatcher: uiDispatcher, errorDialogService: dialog),
             timeProvider);
     }
 

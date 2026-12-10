@@ -200,22 +200,50 @@ internal static class AppSmokeRunner
             vm.HasUnsavedEdits = false;
             vm.SelectedTabIndex = 0;
             vm.IsLiveDrawerOpen = true;
+            ScrollPrimaryContentViewer(window, scrollToBottom: false);
             await SaveWindowPngAsync(window, Path.Combine(outputDirectory, "control-panel-hero.png"));
 
-            // Shot 2: World Operations & Planetary Warfare tab (Planetary Convoy & Outpost War)
+            // Shot 2: Player, Long-Range Sniper Rifle & Battle Loadout tab
+            var ghost = vm.Presets.FirstOrDefault(p => p.PresetId == BuiltInCombatPresets.GhostReconOverwatchId);
+            if (ghost is not null) vm.SelectedPreset = ghost;
+            vm.PlayerAndLoadout.SniperRifleEnabled = true;
+            vm.PlayerAndLoadout.AutoGrantStartingGear = true;
+            vm.PlayerAndLoadout.IncludeRocketLauncher = true;
+            vm.PlayerAndLoadout.RocketAmmoCount = 4;
+            vm.PlayerAndLoadout.FragGrenadeCount = 3;
+            vm.PlayerAndLoadout.FlashbangCount = 2;
+            vm.HasUnsavedEdits = false;
+            vm.SelectedTabIndex = 2;
+            vm.IsLiveDrawerOpen = false;
+            ScrollPrimaryContentViewer(window, scrollToBottom: true);
+            await SaveWindowPngAsync(window, Path.Combine(outputDirectory, "player-loadout-tab.png"));
+
+            // Shot 3: Smoke, Planet Weather Storms & Native 4.1.1 Grenades tab
+            if (siege is not null) vm.SelectedPreset = siege;
+            vm.SmokeWeatherGrenades.NativeKeenGrenadesDetected = true;
+            vm.HasUnsavedEdits = false;
+            vm.SelectedTabIndex = 4;
+            vm.IsLiveDrawerOpen = false;
+            ScrollPrimaryContentViewer(window, scrollToBottom: false);
+            await SaveWindowPngAsync(window, Path.Combine(outputDirectory, "smoke-weather-tab.png"));
+
+            // Shot 4: World Operations, Convoys, Bunkers & Reactor Meltdown tab
             var convoy = vm.Presets.FirstOrDefault(p => p.PresetId == BuiltInCombatPresets.PlanetaryConvoyOutpostWarId);
             if (convoy is not null) vm.SelectedPreset = convoy;
             vm.HasUnsavedEdits = false;
             vm.SelectedTabIndex = 6;
             vm.IsLiveDrawerOpen = false;
+            ScrollPrimaryContentViewer(window, scrollToBottom: false);
             await SaveWindowPngAsync(window, Path.Combine(outputDirectory, "operations-tab.png"));
 
-            // Shot 3: Allies, Campaign, Wingman & Audio Deck tab (Nemesis Uprising)
+            // Shot 5: Allies, Talkative Valkyrie-1 Wingman, Nemesis Rivals & Radio Deck tab
             var nemesis = vm.Presets.FirstOrDefault(p => p.PresetId == BuiltInCombatPresets.NemesisUprisingId);
             if (nemesis is not null) vm.SelectedPreset = nemesis;
+            vm.CampaignAndAllies.EnableTalkativeComms = true;
             vm.HasUnsavedEdits = false;
             vm.SelectedTabIndex = 7;
             vm.IsLiveDrawerOpen = false;
+            ScrollPrimaryContentViewer(window, scrollToBottom: false);
             await SaveWindowPngAsync(window, Path.Combine(outputDirectory, "allies-campaign-tab.png"));
 
             return 0;
@@ -233,6 +261,27 @@ internal static class AppSmokeRunner
             catch
             {
             }
+        }
+    }
+
+    private static void ScrollPrimaryContentViewer(Window window, bool scrollToBottom)
+    {
+        window.UpdateLayout();
+        var viewer = FindVisualChildren<ScrollViewer>(window)
+            .OrderByDescending(sv => sv.ActualWidth * sv.ActualHeight)
+            .FirstOrDefault();
+        if (viewer is null)
+        {
+            return;
+        }
+
+        if (scrollToBottom)
+        {
+            viewer.ScrollToBottom();
+        }
+        else
+        {
+            viewer.ScrollToTop();
         }
     }
 

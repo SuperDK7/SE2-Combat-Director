@@ -274,6 +274,30 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
         Assert.True(loaded.IsLiveDrawerOpen);
         Assert.True(loaded.ApplyCountdownEnabled);
         Assert.Equal(15, loaded.ApplyCountdownSeconds);
+
+        // Verify WpfWindowAppearanceService saving window geometry on close preserves SE2 paths, port, and UI preferences (A-05).
+        var windowService = new WpfWindowAppearanceService(store);
+        windowService.TrySaveSettings(new UiWindowSettings
+        {
+            Left = 180,
+            Top = 95,
+            Width = 1360,
+            Height = 840,
+            IsMaximized = false
+        });
+
+        var afterWindowClose = store.Load();
+        Assert.Equal(58499, afterWindowClose.Port);
+        Assert.Equal(@"D:\SteamLibrary\steamapps\common\SpaceEngineers2", afterWindowClose.Se2InstallDirOverride);
+        Assert.Equal(@"D:\Tools\SE2CombatDirectorBridge.dll", afterWindowClose.PluginDllPathOverride);
+        Assert.False(afterWindowClose.AutoPollTelemetry);
+        Assert.True(afterWindowClose.IsLiveDrawerOpen);
+        Assert.True(afterWindowClose.ApplyCountdownEnabled);
+        Assert.Equal(15, afterWindowClose.ApplyCountdownSeconds);
+        Assert.Equal(180, afterWindowClose.Left);
+        Assert.Equal(95, afterWindowClose.Top);
+        Assert.Equal(1360, afterWindowClose.Width);
+        Assert.Equal(840, afterWindowClose.Height);
     }
 
     [Fact]
@@ -459,9 +483,9 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
             new LootTabViewModel(bridge),
             new SmokeWeatherGrenadesTabViewModel(bridge),
             new BossTabViewModel(),
-            TimeProvider.System,
             new OperationsTabViewModel(bridge),
             new CampaignAndAlliesTabViewModel(bridge, new NemesisRosterStore(_tempDir), NullTacticalAudioService.Instance, NullShellService.Instance, bridgeClient, dispatcher, NullFileDialogService.Instance, dialogs),
+            TimeProvider.System,
             new FileAppUserSettingsStore(_tempDir),
             NullFileDialogService.Instance,
             NullShellService.Instance);

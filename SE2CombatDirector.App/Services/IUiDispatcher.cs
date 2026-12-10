@@ -75,3 +75,32 @@ public sealed class WpfUiDispatcher : IUiDispatcher
         return dispatcher.InvokeAsync(action).Task;
     }
 }
+
+/// <summary>
+/// Synchronous immediate dispatcher for headless unit tests when no UI thread marshaling is required.
+/// </summary>
+public sealed class NullUiDispatcher : IUiDispatcher
+{
+    public static NullUiDispatcher Instance { get; } = new();
+
+    public bool CheckAccess() => true;
+
+    public void InvokeOrPost(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        action();
+    }
+
+    public void Post(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        action();
+    }
+
+    public Task InvokeAsync(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        action();
+        return Task.CompletedTask;
+    }
+}

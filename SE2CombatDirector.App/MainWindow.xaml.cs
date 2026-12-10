@@ -25,15 +25,7 @@ public partial class MainWindow : Window
         Closing += OnWindowClosing;
         _windowAppearanceService.Attach(
             this,
-            dpiText => _viewModel.CurrentDpiScaleText = dpiText,
-            () => _viewModel.IsLiveDrawerOpen,
-            open => _viewModel.IsLiveDrawerOpen = open,
-            () => (_viewModel.IsApplyCountdownEnabled, _viewModel.ApplyCountdownSeconds),
-            (enabled, seconds) =>
-            {
-                _viewModel.IsApplyCountdownEnabled = enabled;
-                _viewModel.ApplyCountdownSeconds = seconds;
-            });
+            dpiText => _viewModel.CurrentDpiScaleText = dpiText);
     }
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)

@@ -24,6 +24,16 @@ public sealed record AppUserSettings
     public bool ApplyCountdownEnabled { get; init; }
 
     public int ApplyCountdownSeconds { get; init; } = 30;
+
+    public double? Left { get; init; }
+
+    public double? Top { get; init; }
+
+    public double? Width { get; init; }
+
+    public double? Height { get; init; }
+
+    public bool IsMaximized { get; init; }
 }
 
 /// <summary>
@@ -129,7 +139,11 @@ public sealed class FileAppUserSettingsStore : IAppUserSettingsStore
             Port = src.Port is > 0 and <= 65535 ? src.Port : BridgeProtocolConstants.DefaultPort,
             Se2InstallDirOverride = string.IsNullOrWhiteSpace(src.Se2InstallDirOverride) ? null : src.Se2InstallDirOverride.Trim(),
             PluginDllPathOverride = string.IsNullOrWhiteSpace(src.PluginDllPathOverride) ? null : src.PluginDllPathOverride.Trim(),
-            ApplyCountdownSeconds = Math.Clamp(src.ApplyCountdownSeconds, 0, 120)
+            ApplyCountdownSeconds = Math.Clamp(src.ApplyCountdownSeconds, 0, 120),
+            Left = src.Left is { } l && double.IsFinite(l) ? l : null,
+            Top = src.Top is { } t && double.IsFinite(t) ? t : null,
+            Width = src.Width is { } w && double.IsFinite(w) && w > 0 ? w : null,
+            Height = src.Height is { } h && double.IsFinite(h) && h > 0 ? h : null
         };
     }
 }

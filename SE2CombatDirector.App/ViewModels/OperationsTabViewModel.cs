@@ -484,64 +484,56 @@ public sealed class OperationsTabViewModel : SettingsSectionViewModelBase
 
     private void SyncEvacuationToBridge() => Bridge?.UpdateEvacuationSettings(BuildEvacuationSettings());
 
-    public WorldOperationsSettings BuildSettings(BaseSiegeEscalationSettings baseEscalation, NightStealthSettings nightStealth)
+    public WorldOperationsSettings BuildSettings() => new()
     {
-        ArgumentNullException.ThrowIfNull(baseEscalation);
-        ArgumentNullException.ThrowIfNull(nightStealth);
-
-        return new WorldOperationsSettings
+        ExpeditionDrops = new ExpeditionSupplyDropSettings
         {
-            ExpeditionDrops = new ExpeditionSupplyDropSettings
-            {
-                Enabled = ExpeditionEnabled,
-                IntervalMinutes = ExpeditionIntervalMinutes.ToStatSetting(),
-                DistanceKilometers = ExpeditionDistanceKm.ToStatSetting(),
-                SalvageCountdownMinutes = ExpeditionCountdownMinutes.ToStatSetting(),
-                IncludeDerelictSatellites = IncludeDerelictSatellites,
-                SalvageSquadSize = ExpeditionSalvageSquadSize.ToStatSetting()
-            },
-            GridCapture = new GridCaptureSettings
-            {
-                EnableOffensiveGridCapture = EnableOffensiveGridCapture,
-                CaptureHoldSeconds = CaptureHoldSeconds.ToStatSetting(),
-                CaptureRadiusMeters = Math.Clamp(CaptureRadiusMeters, 3.0, 30.0),
-                EnableDefendBaseAntennaFlag = EnableDefendBaseAntennaFlag,
-                EnemyAntennaHackSeconds = EnemyAntennaHackSeconds.ToStatSetting()
-            },
-            Convoys = new ConvoySettings
-            {
-                Enabled = ConvoysEnabled,
-                IntervalMinutes = ConvoyIntervalMinutes.ToStatSetting(),
-                MissionType = ConvoyMission,
-                RouteLengthKilometers = ConvoyRouteKm.ToStatSetting(),
-                ConvoySpeedMetersPerSecond = ConvoySpeedMps.ToStatSetting(),
-                EscortGuardCount = ConvoyGuardCount.ToStatSetting()
-            },
-            EnemyBunkers = new EnemyBunkerSettings
-            {
-                Enabled = BunkersEnabled,
-                MaxActiveBunkers = Math.Clamp(MaxActiveBunkers, 1, 5),
-                SpawnDistanceMeters = BunkerDistanceMeters.ToStatSetting(),
-                ScoutIntervalMinutes = BunkerScoutIntervalMinutes.ToStatSetting(),
-                EnableEmconRadioSilenceBonus = EnableEmconRadioSilenceBonus
-            },
-            Evacuation = BuildEvacuationSettings(),
-            VipRescue = new VipRescueSettings
-            {
-                Enabled = VipRescueEnabled,
-                IntervalMinutes = VipIntervalMinutes.ToStatSetting(),
-                CrashDistanceKilometers = VipCrashDistanceKm.ToStatSetting(),
-                PromoteRescuedVipToWingman = PromoteRescuedVipToWingman
-            },
-            LandingEncounters = new LandingEncounterSettings
-            {
-                Enabled = LandingEnabled,
-                IntervalMinutes = LandingIntervalMinutes.ToStatSetting(),
-                EnableExplosiveDropPodTouchdown = EnableExplosiveDropPodTouchdown,
-                SquadSize = LandingSquadSize.ToStatSetting()
-            },
-            BaseEscalation = baseEscalation,
-            NightStealth = nightStealth
-        };
-    }
+            Enabled = ExpeditionEnabled,
+            IntervalMinutes = ExpeditionIntervalMinutes.ToStatSetting(),
+            DistanceKilometers = ExpeditionDistanceKm.ToStatSetting(),
+            SalvageCountdownMinutes = ExpeditionCountdownMinutes.ToStatSetting(),
+            IncludeDerelictSatellites = IncludeDerelictSatellites,
+            SalvageSquadSize = ExpeditionSalvageSquadSize.ToStatSetting()
+        },
+        GridCapture = new GridCaptureSettings
+        {
+            EnableOffensiveGridCapture = EnableOffensiveGridCapture,
+            CaptureHoldSeconds = CaptureHoldSeconds.ToStatSetting(),
+            CaptureRadiusMeters = Math.Clamp(CaptureRadiusMeters, 3.0, 30.0),
+            EnableDefendBaseAntennaFlag = EnableDefendBaseAntennaFlag,
+            EnemyAntennaHackSeconds = EnemyAntennaHackSeconds.ToStatSetting()
+        },
+        Convoys = new ConvoySettings
+        {
+            Enabled = ConvoysEnabled,
+            IntervalMinutes = ConvoyIntervalMinutes.ToStatSetting(),
+            MissionType = ConvoyMission,
+            RouteLengthKilometers = ConvoyRouteKm.ToStatSetting(),
+            ConvoySpeedMetersPerSecond = ConvoySpeedMps.ToStatSetting(),
+            EscortGuardCount = ConvoyGuardCount.ToStatSetting()
+        },
+        EnemyBunkers = new EnemyBunkerSettings
+        {
+            Enabled = BunkersEnabled,
+            MaxActiveBunkers = Math.Clamp(MaxActiveBunkers, 1, 5),
+            SpawnDistanceMeters = BunkerDistanceMeters.ToStatSetting(),
+            ScoutIntervalMinutes = BunkerScoutIntervalMinutes.ToStatSetting(),
+            EnableEmconRadioSilenceBonus = EnableEmconRadioSilenceBonus
+        },
+        Evacuation = BuildEvacuationSettings(),
+        VipRescue = new VipRescueSettings
+        {
+            Enabled = VipRescueEnabled,
+            IntervalMinutes = VipIntervalMinutes.ToStatSetting(),
+            CrashDistanceKilometers = VipCrashDistanceKm.ToStatSetting(),
+            PromoteRescuedVipToWingman = PromoteRescuedVipToWingman
+        },
+        LandingEncounters = new LandingEncounterSettings
+        {
+            Enabled = LandingEnabled,
+            IntervalMinutes = LandingIntervalMinutes.ToStatSetting(),
+            EnableExplosiveDropPodTouchdown = EnableExplosiveDropPodTouchdown,
+            SquadSize = LandingSquadSize.ToStatSetting()
+        }
+    };
 }
