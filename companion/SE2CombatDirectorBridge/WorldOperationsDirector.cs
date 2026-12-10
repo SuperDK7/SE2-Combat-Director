@@ -406,7 +406,10 @@ internal sealed class WorldOperationsDirector
                     var seats = ProceduralEncounterGridFactory.FindComponentsOnGrid<SeatComponent>(serverSession, grid);
                     foreach (var seat in seats)
                     {
-                        if (!seat.HasPilot && seat.IsFunctional && seat.CanSeat(commander))
+                        if (Se2DefinitionHelper.IsServerSimulationSeat(serverSession, seat) &&
+                            !seat.HasPilot &&
+                            seat.IsFunctional &&
+                            seat.CanSeat(commander))
                         {
                             Se2DefinitionHelper.TryBoardSeatOnServerThread(serverSession, seat, commander);
                             break;
@@ -952,13 +955,18 @@ internal sealed class WorldOperationsDirector
             if (!Se2WorldContextScanner.TryReadWorldTransform(vip.VipEntity, out var vipWt)) continue;
             var playerPos = player.PlayerPosition!.Value;
 
-            if (!vip.VipBoarded && player.PilotedGrid is not null &&
+            if (!vip.VipBoarded &&
+                player.PilotedGrid is not null &&
+                Se2DefinitionHelper.IsEntityInServerScene(serverSession, player.PilotedGrid.Entity) &&
                 Se2DefinitionHelper.DistanceBetween(playerPos, vipWt.Position) <= 14.0)
             {
                 var seats = ProceduralEncounterGridFactory.FindComponentsOnGrid<SeatComponent>(serverSession, player.PilotedGrid.Entity);
                 foreach (var seat in seats)
                 {
-                    if (!seat.HasPilot && seat.IsFunctional && seat.CanSeat(vip.VipEntity))
+                    if (Se2DefinitionHelper.IsServerSimulationSeat(serverSession, seat) &&
+                        !seat.HasPilot &&
+                        seat.IsFunctional &&
+                        seat.CanSeat(vip.VipEntity))
                     {
                         var capturedVip = vip;
                         var capturedSeat = seat;
@@ -996,16 +1004,23 @@ internal sealed class WorldOperationsDirector
             }
 
             // Extraction complete when player brings VIP within 45 m of Base (or 250 m from crash site on foot/rover)
+            var effectiveVipPos = vip.VipBoarded &&
+                                  vip.BoardedSeat?.Parent is { } vipGrid &&
+                                  Se2WorldContextScanner.TryReadWorldTransform(vipGrid, out var vipGridWt)
+                ? vipGridWt.Position
+                : vipWt.Position;
             var distToBase = _npcPatcher.ResolvedBaseCenterPosition.HasValue
-                ? Se2DefinitionHelper.DistanceBetween(vipWt.Position, baseCenter)
+                ? Se2DefinitionHelper.DistanceBetween(effectiveVipPos, baseCenter)
                 : double.MaxValue;
-            var distFromCrash = Se2DefinitionHelper.DistanceBetween(vipWt.Position, vip.CrashPos);
+            var distFromCrash = Se2DefinitionHelper.DistanceBetween(effectiveVipPos, vip.CrashPos);
 
             if (distToBase <= 45.0 || (!_npcPatcher.ResolvedBaseCenterPosition.HasValue && distFromCrash >= 250.0))
             {
                 if (vip.BoardedSeat is not null && vip.BoardedSeat.HasPilot)
                 {
-                    try { _ = vip.BoardedSeat.TryClearPilotAsync(); } catch { }
+                    Se2DefinitionHelper.TryUnboardSeatOnServerThread(serverSession, vip.BoardedSeat, vip.VipEntity);
+                    vip.BoardedSeat = null;
+                    vip.VipBoarded = false;
                 }
 
                 Se2GpsHelper.TryRemoveMarker(vip.Marker);

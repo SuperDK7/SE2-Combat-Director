@@ -14,7 +14,9 @@ using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.Characters.Consumables;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Toolbar;
 using Keen.Game2.Simulation.WorldObjects.Items;
+using Keen.Game2.Simulation.WorldObjects.Shared;
 using Keen.VRage.AI.BehaviorTree.Components;
 using Keen.VRage.AI.BehaviorTree.Definitions;
 using Keen.VRage.AI.Perception;
@@ -261,8 +263,8 @@ internal sealed class WingmanCompanionController
 
         var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
         var hostiles = identities is not null ? Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities) : [];
-        var playerEntity = player.CharacterEntity is not null && Se2DefinitionHelper.IsEntityActive(player.CharacterEntity)
-            ? Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, player.PlayerPosition)
+        var playerEntity = Se2DefinitionHelper.IsEntityInServerScene(serverSession, player.CharacterEntity)
+            ? player.CharacterEntity
             : Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, player.PlayerPosition);
         var playerPos = player.PlayerPosition.Value;
 
@@ -497,12 +499,29 @@ internal sealed class WingmanCompanionController
         foreach (var orphan in orphanEntities)
         {
             _virtualHp.UnregisterNpc(orphan);
+            var orphanName = string.IsNullOrWhiteSpace(orphan.DebugName)
+                ? Se2WorldContextScanner.TryReadEntityPackedId(orphan, orphan)
+                : orphan.DebugName;
+            if (Se2DefinitionHelper.FindComponentOnEntity<SeatableComponent>(orphan) is { CurrentSeat: SeatComponent orphanSeat } &&
+                Se2DefinitionHelper.IsServerSimulationSeat(serverSession, orphanSeat))
+            {
+                var capturedOrphan = orphan;
+                if (Se2DefinitionHelper.TryUnboardSeatOnServerThread(
+                        serverSession,
+                        orphanSeat,
+                        capturedOrphan,
+                        () => Se2DefinitionHelper.SafeCloseServerEntity(serverSession, capturedOrphan)))
+                {
+                    despawned++;
+                    names.Add(orphanName);
+                    continue;
+                }
+            }
+
             if (Se2DefinitionHelper.SafeCloseServerEntity(serverSession, orphan))
             {
                 despawned++;
-                names.Add(string.IsNullOrWhiteSpace(orphan.DebugName)
-                    ? Se2WorldContextScanner.TryReadEntityPackedId(orphan, orphan)
-                    : orphan.DebugName);
+                names.Add(orphanName);
             }
         }
 
@@ -780,11 +799,14 @@ internal sealed class WingmanCompanionController
         var baseCenter = _npcPatcher.ResolvedBaseCenterPosition ?? playerPos;
         var perception = Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession);
         var percElapsed = Se2DefinitionHelper.GetPerceptionElapsedTime(perception);
-        var pilotedGridEntity = _settings.AutoBoardPlayerVehicle ? player.PilotedGrid?.Entity : null;
+        var rawPilotedGridEntity = _settings.AutoBoardPlayerVehicle ? player.PilotedGrid?.Entity : null;
+        var pilotedGridEntity = Se2DefinitionHelper.IsEntityInServerScene(serverSession, rawPilotedGridEntity)
+            ? rawPilotedGridEntity
+            : null;
         List<SeatComponent>? candidateVehicleSeats = null;
         HashSet<SeatComponent>? claimedVehicleSeats = null;
 
-        if (pilotedGridEntity is not null && Se2DefinitionHelper.IsEntityActive(pilotedGridEntity))
+        if (pilotedGridEntity is not null)
         {
             claimedVehicleSeats = new HashSet<SeatComponent>(ReferenceEqualityComparer.Instance);
             for (var sIdx = 0; sIdx < _wingmen.Count; sIdx++)
@@ -836,8 +858,7 @@ internal sealed class WingmanCompanionController
                 SeatComponent? chosenSeat = null;
                 foreach (var seat in candidateVehicleSeats)
                 {
-                    if (seat.Entity is not null &&
-                        Se2DefinitionHelper.IsEntityActive(seat.Entity) &&
+                    if (Se2DefinitionHelper.IsServerSimulationSeat(serverSession, seat) &&
                         !seat.HasPilot &&
                         seat.Pilot is null &&
                         seat.IsFunctional &&
@@ -1237,6 +1258,7 @@ internal sealed class WingmanCompanionController
     {
         SeatComponent? seatToUnboard = null;
         var emitBoardCue = false;
+        var resumeBehaviorTree = false;
 
         lock (w.SeatSync)
         {
@@ -1248,7 +1270,7 @@ internal sealed class WingmanCompanionController
 
             if (w.PendingBoardSeat is { } pending)
             {
-                if (Se2DefinitionHelper.IsEntityActive(pending.Entity) &&
+                if (Se2DefinitionHelper.IsServerSimulationSeat(serverSession, pending) &&
                     pending.HasPilot &&
                     ReferenceEquals(pending.Pilot, w.Entity))
                 {
@@ -1256,23 +1278,25 @@ internal sealed class WingmanCompanionController
                     w.PendingBoardSeat = null;
                     emitBoardCue = true;
                 }
-                else if (!Se2DefinitionHelper.IsEntityActive(pending.Entity) ||
+                else if (!Se2DefinitionHelper.IsServerSimulationSeat(serverSession, pending) ||
                          (pending.HasPilot && !ReferenceEquals(pending.Pilot, w.Entity)) ||
                          (now - w.BoardingRequestedUtc).TotalSeconds > 2.5)
                 {
                     w.PendingBoardSeat = null;
                     w.BoardedGridEntity = null;
+                    resumeBehaviorTree = true;
                 }
             }
 
             if (w.BoardedSeat is { } boarded)
             {
-                if (!Se2DefinitionHelper.IsEntityActive(boarded.Entity) ||
+                if (!Se2DefinitionHelper.IsServerSimulationSeat(serverSession, boarded) ||
                     !boarded.HasPilot ||
                     !ReferenceEquals(boarded.Pilot, w.Entity))
                 {
                     w.BoardedSeat = null;
                     w.BoardedGridEntity = null;
+                    resumeBehaviorTree = true;
                 }
                 else if (pilotedGridEntity is null ||
                          (w.BoardedGridEntity is not null && !ReferenceEquals(w.BoardedGridEntity, pilotedGridEntity)))
@@ -1291,6 +1315,14 @@ internal sealed class WingmanCompanionController
                 w.BoardedGridEntity = null;
                 w.IsUnboardingPending = true;
             }
+        }
+
+        if (resumeBehaviorTree &&
+            seatToUnboard is null &&
+            Se2DefinitionHelper.IsEntityInServerScene(serverSession, w.Entity) &&
+            Se2DefinitionHelper.FindComponentOnEntity<BehaviorTreeComponent>(w.Entity) is { IsPaused: true } btComp)
+        {
+            Se2DefinitionHelper.SetBehaviorTreePaused(btComp, false);
         }
 
         if (emitBoardCue)
@@ -1322,12 +1354,13 @@ internal sealed class WingmanCompanionController
     {
         if (seats.Count <= 1) return seats;
 
-        // Prefer dedicated passenger seats first, then open secondary cockpits (e.g., 2nd rover cockpit).
+        // Prefer dedicated passenger seats (Seat150, which has no BlockToolbarServerComponent) first,
+        // then open secondary pilot cockpits/control seats (e.g., 2nd rover cockpit).
         var ordered = new List<SeatComponent>(seats.Count);
         for (var i = 0; i < seats.Count; i++)
         {
             var s = seats[i];
-            if (s.Entity is not null && Se2DefinitionHelper.FindComponentOnEntity<CockpitComponent>(s.Entity) is null)
+            if (s.Entity is not null && Se2DefinitionHelper.FindComponentOnEntity<BlockToolbarServerComponent>(s.Entity) is null)
             {
                 ordered.Add(s);
             }
@@ -1336,7 +1369,7 @@ internal sealed class WingmanCompanionController
         for (var i = 0; i < seats.Count; i++)
         {
             var s = seats[i];
-            if (s.Entity is not null && Se2DefinitionHelper.FindComponentOnEntity<CockpitComponent>(s.Entity) is not null)
+            if (s.Entity is not null && Se2DefinitionHelper.FindComponentOnEntity<BlockToolbarServerComponent>(s.Entity) is not null)
             {
                 ordered.Add(s);
             }

@@ -16,6 +16,7 @@ using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.Characters.BackpackMalfunction;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
 using Keen.Game2.Simulation.WorldObjects.Items;
+using Keen.Game2.Simulation.WorldObjects.Shared;
 using Keen.VRage.AI.BehaviorTree.Components;
 using Keen.VRage.AI.Perception;
 using Keen.VRage.Core;
@@ -606,12 +607,16 @@ internal static class Se2DefinitionHelper
 
         foreach (var entity in Se2WorldContextScanner.SafeEnumerateEntities(serverSession.Entities))
         {
+            if (!IsEntityInServerScene(serverSession, entity)) continue;
+
             var hasLife = false;
             var hasAi = false;
+            SeatableComponent? seatable = null;
             foreach (var comp in Se2WorldContextScanner.EnumerateEntityComponents(entity))
             {
                 if (comp is CharacterLifeComponent) hasLife = true;
                 else if (comp is Keen.Game2.Simulation.GameSystems.AI.AIControllerComponent) hasAi = true;
+                else if (comp is SeatableComponent sc) seatable = sc;
             }
 
             if (!hasLife || hasAi) continue;
@@ -622,20 +627,33 @@ internal static class Se2DefinitionHelper
                 return entity;
             }
 
-            if (!Se2WorldContextScanner.TryReadWorldTransform(entity, out var wt))
+            Vector3D? effectivePos = null;
+            if (seatable?.CurrentSeat?.Entity is { } seatEntity &&
+                (Se2WorldContextScanner.TryReadWorldTransform(seatEntity, out var seatWt) ||
+                 (Se2WorldContextScanner.TryResolveOwningCubeGrid(seatEntity)?.Entity is { } gridEntity &&
+                  Se2WorldContextScanner.TryReadWorldTransform(gridEntity, out seatWt))))
+            {
+                effectivePos = seatWt.Position;
+            }
+            else if (Se2WorldContextScanner.TryReadWorldTransform(entity, out var wt))
+            {
+                effectivePos = wt.Position;
+            }
+
+            if (!effectivePos.HasValue)
             {
                 nearestAny ??= entity;
                 continue;
             }
 
-            var dSq = (wt.Position - clientPlayerPosition.Value).LengthSquared();
+            var dSq = (effectivePos.Value - clientPlayerPosition.Value).LengthSquared();
             if (dSq < nearestAnyDistSq)
             {
                 nearestAnyDistSq = dSq;
                 nearestAny = entity;
             }
 
-            if (dSq < bestDistSq && dSq < 25.0)
+            if (dSq < bestDistSq && dSq < 64.0)
             {
                 bestDistSq = dSq;
                 best = entity;
@@ -679,12 +697,45 @@ internal static class Se2DefinitionHelper
         return true;
     }
 
+    public static bool IsEntityInServerScene(
+        Keen.VRage.Core.Game.Systems.Session? serverSession,
+        Entity? entity)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !IsEntityActive(entity))
+        {
+            return false;
+        }
+
+        try
+        {
+            return serverSession.IsEntityInScene(entity!);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Verifies that <paramref name="seat"/> is a genuine server-simulation <see cref="SeatComponent"/> (never a
+    /// client-only <c>ModelChangingSeatComponent</c> whose sibling <c>CockpitControllableComponent</c> calls
+    /// <c>Entity.Get("Controllable")</c>) and that both the seat block and its parent grid belong to <paramref name="serverSession"/>.
+    /// </summary>
+    public static bool IsServerSimulationSeat(
+        Keen.VRage.Core.Game.Systems.Session? serverSession,
+        SeatComponent? seat)
+    {
+        return seat is not null &&
+               seat.GetType() == typeof(SeatComponent) &&
+               IsEntityInServerScene(serverSession, seat.Entity) &&
+               IsEntityInServerScene(serverSession, seat.Parent);
+    }
+
     /// <summary>
     /// Boards <paramref name="passenger"/> into <paramref name="seat"/> strictly on the In-Process Server Thread.
-    /// In SE2 <c>4.1.1</c>, <c>SeatComponent.TrySetPilotAsync</c> invokes <c>ReplicationSessionComponent.MoveToServer</c>,
-    /// which executes <c>SetPilotInternal</c> + <c>BroadcastSetPilot</c> synchronously on the caller's thread when
-    /// <c>IsServer</c> is true — calling it directly from <c>VRageCore.UpdateQueue</c> races server DCS jobs and
-    /// <c>ReplicationCommandBuffer</c>.
+    /// Enforces that both <paramref name="seat"/> and <paramref name="passenger"/> belong to <paramref name="serverSession"/>'s
+    /// DCS scene (rejecting client <c>ModelChangingSeatComponent</c> instances that trigger <c>KeyNotFoundException: Controllable</c>),
+    /// guards <see cref="SeatableComponent.CurrentSeat"/> assertions, and pauses <see cref="BehaviorTreeComponent"/> while seated.
     /// </summary>
     public static bool TryBoardSeatOnServerThread(
         Keen.VRage.Core.Game.Systems.Session? serverSession,
@@ -692,29 +743,31 @@ internal static class Se2DefinitionHelper
         Entity? passenger,
         Action<bool>? onCompletedOnServerThread = null)
     {
-        if (serverSession is null ||
-            serverSession.IsUnloading ||
-            seat is null ||
-            !IsEntityActive(seat.Entity) ||
-            !IsEntityActive(passenger) ||
-            IsNpcRagdolledOrMalfunctioning(passenger!))
+        if (!IsServerSimulationSeat(serverSession, seat) ||
+            !IsEntityInServerScene(serverSession, passenger) ||
+            IsNpcRagdolledOrMalfunctioning(passenger!) ||
+            FindComponentOnEntity<SeatableComponent>(passenger!) is not { CurrentSeat: null })
         {
             return false;
         }
 
-        var capturedSeat = seat;
+        var capturedServer = serverSession!;
+        var capturedSeat = seat!;
         var capturedPassenger = passenger!;
         return InvokeOnServerSimulationThread(
-            serverSession,
+            capturedServer,
             () =>
             {
                 var boarded = false;
+                BehaviorTreeComponent? btComp = null;
+                var wasBtPaused = false;
                 try
                 {
-                    if (!serverSession.IsUnloading &&
-                        IsEntityActive(capturedSeat.Entity) &&
-                        IsEntityActive(capturedPassenger) &&
+                    if (!capturedServer.IsUnloading &&
+                        IsServerSimulationSeat(capturedServer, capturedSeat) &&
+                        IsEntityInServerScene(capturedServer, capturedPassenger) &&
                         !IsNpcRagdolledOrMalfunctioning(capturedPassenger) &&
+                        FindComponentOnEntity<SeatableComponent>(capturedPassenger) is { CurrentSeat: null } &&
                         !capturedSeat.HasPilot &&
                         capturedSeat.Pilot is null &&
                         capturedSeat.IsFunctional &&
@@ -727,12 +780,28 @@ internal static class Se2DefinitionHelper
                             aiMove.Stop();
                         }
 
+                        btComp = FindComponentOnEntity<BehaviorTreeComponent>(capturedPassenger);
+                        if (btComp is not null)
+                        {
+                            wasBtPaused = btComp.IsPaused;
+                            SetBehaviorTreePaused(btComp, true);
+                        }
+
                         _ = capturedSeat.TrySetPilotAsync(capturedPassenger);
                         boarded = capturedSeat.HasPilot && ReferenceEquals(capturedSeat.Pilot, capturedPassenger);
+                        if (!boarded && btComp is not null)
+                        {
+                            SetBehaviorTreePaused(btComp, wasBtPaused);
+                        }
                     }
                 }
                 catch (Exception ex)
                 {
+                    if (!boarded && btComp is not null)
+                    {
+                        SetBehaviorTreePaused(btComp, wasBtPaused);
+                    }
+
                     BridgeDiagnosticsLogger.Warn("SeatBoarding", "Server-thread TrySetPilotAsync failed.", ex);
                 }
                 finally
@@ -750,7 +819,8 @@ internal static class Se2DefinitionHelper
 
     /// <summary>
     /// Dismounts <paramref name="expectedPassenger"/> from <paramref name="seat"/> strictly on the In-Process Server Thread,
-    /// guarding Keen's <c>Assert.True(Pilot != null)</c> inside <c>SeatComponent.TryClearPilotAsync</c>.
+    /// guarding Keen's <c>Pilot != null</c>, <c>seat.Parent != null</c>, and <c>CurrentSeat == seat</c> assertions across
+    /// <see cref="SeatComponent"/> and <see cref="SeatableComponent"/>, and resuming <see cref="BehaviorTreeComponent"/>.
     /// </summary>
     public static bool TryUnboardSeatOnServerThread(
         Keen.VRage.Core.Game.Systems.Session? serverSession,
@@ -760,23 +830,34 @@ internal static class Se2DefinitionHelper
     {
         if (serverSession is null || serverSession.IsUnloading || seat is null)
         {
+            if (IsEntityInServerScene(serverSession, expectedPassenger) &&
+                FindComponentOnEntity<BehaviorTreeComponent>(expectedPassenger!) is { IsPaused: true } btFallback)
+            {
+                SetBehaviorTreePaused(btFallback, false);
+            }
+
             try { onCompletedOnServerThread?.Invoke(); } catch { }
             return false;
         }
 
+        var capturedServer = serverSession;
         var capturedSeat = seat;
         return InvokeOnServerSimulationThread(
-            serverSession,
+            capturedServer,
             () =>
             {
+                var pilotToResume = expectedPassenger ?? capturedSeat.Pilot;
                 try
                 {
-                    if (!serverSession.IsUnloading &&
-                        IsEntityActive(capturedSeat.Entity) &&
+                    if (!capturedServer.IsUnloading &&
+                        IsServerSimulationSeat(capturedServer, capturedSeat) &&
                         capturedSeat.HasPilot &&
                         capturedSeat.Pilot is not null &&
-                        (expectedPassenger is null || ReferenceEquals(capturedSeat.Pilot, expectedPassenger)))
+                        (expectedPassenger is null || ReferenceEquals(capturedSeat.Pilot, expectedPassenger)) &&
+                        FindComponentOnEntity<SeatableComponent>(capturedSeat.Pilot) is { } seatable &&
+                        ReferenceEquals(seatable.CurrentSeat, capturedSeat))
                     {
+                        pilotToResume = capturedSeat.Pilot;
                         _ = capturedSeat.TryClearPilotAsync();
                     }
                 }
@@ -786,6 +867,12 @@ internal static class Se2DefinitionHelper
                 }
                 finally
                 {
+                    if (IsEntityInServerScene(capturedServer, pilotToResume) &&
+                        FindComponentOnEntity<BehaviorTreeComponent>(pilotToResume!) is { IsPaused: true } btComp)
+                    {
+                        SetBehaviorTreePaused(btComp, false);
+                    }
+
                     try
                     {
                         onCompletedOnServerThread?.Invoke();
@@ -795,6 +882,22 @@ internal static class Se2DefinitionHelper
                     }
                 }
             });
+    }
+
+    public static void SetBehaviorTreePaused(BehaviorTreeComponent? btComp, bool paused)
+    {
+        if (btComp is null || btComp.IsPaused == paused)
+        {
+            return;
+        }
+
+        try
+        {
+            BridgeReflectionHelpers.SetMemberValue(btComp, nameof(BehaviorTreeComponent.IsPaused), paused);
+        }
+        catch
+        {
+        }
     }
 
     public static bool IsEntityActive(Entity? entity) =>

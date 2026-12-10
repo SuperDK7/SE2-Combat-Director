@@ -920,9 +920,9 @@ internal sealed class GrenadeSupport
             return fallbackChar;
         }
 
-        // If the player is seated inside a vehicle/cockpit whose character transform is parented, use the piloted grid
+        // If the player is seated inside a vehicle/cockpit whose character transform is parented, use the piloted server grid
         // or any active server entity with a valid WorldTransform so manual & surround explosion tests always work.
-        if (Se2DefinitionHelper.IsEntityActive(fallbackGridEntity) &&
+        if (Se2DefinitionHelper.IsEntityInServerScene(serverSession, fallbackGridEntity) &&
             Se2WorldContextScanner.TryReadWorldTransform(fallbackGridEntity!, out _))
         {
             return fallbackGridEntity;

@@ -21,10 +21,12 @@ using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
 using Keen.Game2.Simulation.RuntimeSystems.Saves;
 using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Production.ItemConverters;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.ResourceDistribution.Resources;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Weapons;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
+using Keen.Game2.Simulation.WorldObjects.Shared;
 using Keen.Game2.Simulation.WorldObjects.Tools;
 using Keen.VRage.AI.Perception;
 using Keen.VRage.Core;
@@ -154,10 +156,12 @@ internal static class Se2WorldContextScanner
     public static PlayerContextInfo ResolvePlayerContext(GameCoreScene? coreScene, Session? clientSession, Session? serverSession)
     {
         CubeGridComponent? pilotedGrid = null;
+        CubeGridComponent? clientPilotedGrid = null;
         Vector3D? playerRefPos = null;
         Vector3D? camOrigin = null;
         Vector3D? camForward = null;
         Entity? characterEntity = null;
+        Entity? clientBodyEntity = null;
         string? localOwnerId = null;
 
         try
@@ -193,7 +197,7 @@ internal static class Se2WorldContextScanner
                 var topControllableEntity = controller.GetTopControllable()?.Entity;
                 if (topControllableEntity is not null)
                 {
-                    pilotedGrid = TryResolveOwningCubeGrid(topControllableEntity);
+                    clientPilotedGrid = TryResolveOwningCubeGrid(topControllableEntity);
                 }
 
                 var camSys = controller.CameraSystem;
@@ -209,9 +213,8 @@ internal static class Se2WorldContextScanner
                     }
                 }
 
-                Entity? bodyEntity = controller.GetTopObservableEntity() ?? camSys?.ObservedEntity ?? topControllableEntity;
-                characterEntity = bodyEntity;
-                if (bodyEntity is not null && TryReadWorldTransform(bodyEntity, out var bodyWt))
+                clientBodyEntity = controller.GetTopObservableEntity() ?? camSys?.ObservedEntity ?? topControllableEntity;
+                if (clientBodyEntity is not null && TryReadWorldTransform(clientBodyEntity, out var bodyWt))
                 {
                     playerRefPos = bodyWt.Position;
                 }
@@ -221,7 +224,7 @@ internal static class Se2WorldContextScanner
                 }
             }
 
-            if (serverSession is not null)
+            if (serverSession is { IsUnloading: false })
             {
                 var ownership = TryFindComponent<OwnershipSessionComponent>(serverSession);
                 if (ownership is not null)
@@ -230,6 +233,29 @@ internal static class Se2WorldContextScanner
                     var defOwner = ownership.GetDefaultOwner();
                     localOwnerId = defOwner.ToString();
                 }
+
+                // Always expose server-session CharacterEntity and server-session PilotedGrid when serverSession is active.
+                // Never store clientSession entities/grids here, or server seat/grid/projectile directors will cross DCS scenes!
+                var serverPlayerChar = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, playerRefPos);
+                characterEntity = serverPlayerChar;
+                pilotedGrid = ResolveServerPilotedGrid(serverSession, serverPlayerChar, clientPilotedGrid, playerRefPos);
+
+                if (!playerRefPos.HasValue)
+                {
+                    if (serverPlayerChar is not null && TryReadWorldTransform(serverPlayerChar, out var srvBodyWt))
+                    {
+                        playerRefPos = srvBodyWt.Position;
+                    }
+                    else if (pilotedGrid?.Entity is { } srvGridEntity && TryReadWorldTransform(srvGridEntity, out var srvGridWt))
+                    {
+                        playerRefPos = srvGridWt.Position;
+                    }
+                }
+            }
+            else
+            {
+                characterEntity = clientBodyEntity;
+                pilotedGrid = clientPilotedGrid;
             }
         }
         catch
@@ -237,6 +263,149 @@ internal static class Se2WorldContextScanner
         }
 
         return new PlayerContextInfo(characterEntity, pilotedGrid, playerRefPos, camOrigin, camForward, localOwnerId);
+    }
+
+    /// <summary>
+    /// Resolves the <paramref name="serverSession"/> <see cref="CubeGridComponent"/> currently piloted by the local player.
+    /// Never returns a <c>clientSession</c> <see cref="CubeGridComponent"/>, whose child <see cref="SeatComponent"/>s are
+    /// client-only <c>ModelChangingSeatComponent</c> instances with <c>CockpitControllableComponent</c>.
+    /// </summary>
+    public static CubeGridComponent? ResolveServerPilotedGrid(
+        Session? serverSession,
+        Entity? serverPlayerChar,
+        CubeGridComponent? clientPilotedGrid,
+        Vector3D? playerRefPos)
+    {
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return null;
+        }
+
+        // 1. Exact O(1) DCS lookup via the server player character's SeatableComponent.CurrentSeat.
+        if (Se2DefinitionHelper.IsEntityInServerScene(serverSession, serverPlayerChar) &&
+            Se2DefinitionHelper.FindComponentOnEntity<SeatableComponent>(serverPlayerChar!) is { CurrentSeat: { Entity: { } currentSeatEntity } } &&
+            Se2DefinitionHelper.IsEntityInServerScene(serverSession, currentSeatEntity))
+        {
+            var gridFromSeat = TryResolveOwningCubeGrid(currentSeatEntity);
+            if (gridFromSeat is not null && Se2DefinitionHelper.IsEntityInServerScene(serverSession, gridFromSeat.Entity))
+            {
+                return gridFromSeat;
+            }
+        }
+
+        // 2. Fallback scan of server SeatComponents piloted by serverPlayerChar.
+        if (Se2DefinitionHelper.IsEntityInServerScene(serverSession, serverPlayerChar))
+        {
+            foreach (var seat in FindAllComponents<SeatComponent>(serverSession))
+            {
+                if (seat.Entity is not null &&
+                    seat.HasPilot &&
+                    ReferenceEquals(seat.Pilot, serverPlayerChar) &&
+                    Se2DefinitionHelper.IsEntityInServerScene(serverSession, seat.Entity))
+                {
+                    var grid = TryResolveOwningCubeGrid(seat.Entity);
+                    if (grid is not null && Se2DefinitionHelper.IsEntityInServerScene(serverSession, grid.Entity))
+                    {
+                        return grid;
+                    }
+                }
+            }
+        }
+
+        // 3. If clientSession reports an active piloted grid (e.g., remote control or 1-tick seat replication transition),
+        // map it to its matching serverSession CubeGridComponent counterpart by world transform + block count.
+        if (clientPilotedGrid?.Entity is { } clientGridEntity && Se2DefinitionHelper.IsEntityActive(clientGridEntity))
+        {
+            return TryResolveServerCounterpartGrid(serverSession, clientPilotedGrid, playerRefPos);
+        }
+
+        return null;
+    }
+
+    public static CubeGridComponent? TryResolveServerCounterpartGrid(
+        Session? serverSession,
+        CubeGridComponent? gridFromAnySession,
+        Vector3D? fallbackPosition = null)
+    {
+        if (serverSession is null || serverSession.IsUnloading || gridFromAnySession?.Entity is not { } sourceEntity)
+        {
+            return null;
+        }
+
+        if (Se2DefinitionHelper.IsEntityInServerScene(serverSession, sourceEntity))
+        {
+            return gridFromAnySession;
+        }
+
+        Vector3D? targetPos = TryReadWorldTransform(sourceEntity, out var srcWt)
+            ? srcWt.Position
+            : fallbackPosition;
+        var expectedBlocks = gridFromAnySession.CubeBlockStorage?.CubeBlockCount ?? 0;
+
+        CubeGridComponent? best = null;
+        var bestScore = double.MaxValue;
+
+        foreach (var entity in SafeEnumerateEntities(serverSession.Entities))
+        {
+            if (!Se2DefinitionHelper.IsEntityInServerScene(serverSession, entity))
+            {
+                continue;
+            }
+
+            CubeGridComponent? candidateGrid = null;
+            var isPreview = false;
+            foreach (var comp in EnumerateEntityComponents(entity))
+            {
+                if (comp is CubeGridComponent cg)
+                {
+                    candidateGrid = cg;
+                }
+                else if (comp is PreviewHostComponent ||
+                         comp.GetType().Name.Contains("Preview", StringComparison.OrdinalIgnoreCase))
+                {
+                    isPreview = true;
+                }
+            }
+
+            if (candidateGrid is null || isPreview)
+            {
+                continue;
+            }
+
+            var blockCount = candidateGrid.CubeBlockStorage?.CubeBlockCount ?? 0;
+            if (blockCount <= 0)
+            {
+                continue;
+            }
+
+            if (targetPos.HasValue)
+            {
+                if (!TryReadWorldTransform(entity, out var candWt))
+                {
+                    continue;
+                }
+
+                var dist = Se2DefinitionHelper.DistanceBetween(candWt.Position, targetPos.Value);
+                if (dist > 12.0)
+                {
+                    continue;
+                }
+
+                var blockPenalty = expectedBlocks > 0 ? Math.Abs(blockCount - expectedBlocks) * 0.25 : 0.0;
+                var score = dist + blockPenalty;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    best = candidateGrid;
+                }
+            }
+            else if (expectedBlocks > 0 && blockCount == expectedBlocks && best is null)
+            {
+                best = candidateGrid;
+            }
+        }
+
+        return best;
     }
 
     public static List<WorldGridInfo> CollectWorldGridCandidates(

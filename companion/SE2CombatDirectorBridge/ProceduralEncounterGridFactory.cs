@@ -278,17 +278,36 @@ internal sealed class ProceduralEncounterGridFactory
     public static List<T> FindComponentsOnGrid<T>(Session serverSession, Entity gridEntity) where T : class
     {
         var results = new List<T>();
-        if (!Se2DefinitionHelper.IsEntityActive(gridEntity)) return results;
+        if (serverSession is null || serverSession.IsUnloading || !Se2DefinitionHelper.IsEntityActive(gridEntity))
+        {
+            return results;
+        }
+
+        // Hard session-boundary guard: never traverse a clientSession grid entity when serverSession components were requested!
+        var resolvedServerGridEntity = gridEntity;
+        if (!Se2DefinitionHelper.IsEntityInServerScene(serverSession, resolvedServerGridEntity))
+        {
+            var sourceGrid = Se2DefinitionHelper.FindComponentOnEntity<CubeGridComponent>(resolvedServerGridEntity)
+                             ?? Se2WorldContextScanner.TryResolveOwningCubeGrid(resolvedServerGridEntity);
+            var counterpart = Se2WorldContextScanner.TryResolveServerCounterpartGrid(serverSession, sourceGrid);
+            if (counterpart?.Entity is not { } serverCounterpartEntity ||
+                !Se2DefinitionHelper.IsEntityInServerScene(serverSession, serverCounterpartEntity))
+            {
+                return results;
+            }
+
+            resolvedServerGridEntity = serverCounterpartEntity;
+        }
 
         var seenComponents = new HashSet<T>(ReferenceEqualityComparer.Instance);
         var visitedEntities = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
         var pending = new Queue<Entity>();
-        pending.Enqueue(gridEntity);
+        pending.Enqueue(resolvedServerGridEntity);
 
         while (pending.Count > 0)
         {
             var cur = pending.Dequeue();
-            if (!Se2DefinitionHelper.IsEntityActive(cur) || !visitedEntities.Add(cur))
+            if (!Se2DefinitionHelper.IsEntityInServerScene(serverSession, cur) || !visitedEntities.Add(cur))
             {
                 continue;
             }
@@ -307,7 +326,7 @@ internal sealed class ProceduralEncounterGridFactory
                 {
                     foreach (var block in storage.GetAllCubeBlocks())
                     {
-                        if (block?.Entity is { } blockEntity && Se2DefinitionHelper.IsEntityActive(blockEntity))
+                        if (block?.Entity is { } blockEntity && Se2DefinitionHelper.IsEntityInServerScene(serverSession, blockEntity))
                         {
                             pending.Enqueue(blockEntity);
                         }
@@ -324,7 +343,7 @@ internal sealed class ProceduralEncounterGridFactory
                 {
                     foreach (var child in children)
                     {
-                        if (child is not null && Se2DefinitionHelper.IsEntityActive(child))
+                        if (child is not null && Se2DefinitionHelper.IsEntityInServerScene(serverSession, child))
                         {
                             pending.Enqueue(child);
                         }
@@ -338,9 +357,9 @@ internal sealed class ProceduralEncounterGridFactory
 
         foreach (var entity in Se2WorldContextScanner.SafeEnumerateEntities(serverSession.Entities))
         {
-            if (!Se2DefinitionHelper.IsEntityActive(entity)) continue;
+            if (!Se2DefinitionHelper.IsEntityInServerScene(serverSession, entity)) continue;
             var owning = Se2WorldContextScanner.TryResolveOwningCubeGrid(entity);
-            if (!ReferenceEquals(owning?.Entity, gridEntity) && !ReferenceEquals(entity, gridEntity))
+            if (!ReferenceEquals(owning?.Entity, resolvedServerGridEntity) && !ReferenceEquals(entity, resolvedServerGridEntity))
             {
                 continue;
             }
