@@ -202,6 +202,18 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     private string _coLaunchPluginsSummaryText = "ProtoBridge co-launch: checking registered companion plugins...";
 
     [ObservableProperty]
+    private bool _coLaunchWithOtherAppsEnabled = true;
+
+    [ObservableProperty]
+    private bool _isDirectorActive;
+
+    [ObservableProperty]
+    private bool _isCreativeMode;
+
+    [ObservableProperty]
+    private bool _isBlockedByCreativeMode;
+
+    [ObservableProperty]
     private bool _isSe2RunningWithoutBridge;
 
     [ObservableProperty]
@@ -338,6 +350,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
             ? (opts.BearerToken?.Trim() ?? string.Empty)
             : string.Empty;
 
+        _coLaunchWithOtherAppsEnabled = _launcherService.IsCompanionPluginCoLaunchEnabled();
         RefreshCoLaunchPluginsSummary();
     }
 
@@ -501,6 +514,18 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         }
     }
 
+    partial void OnCoLaunchWithOtherAppsEnabledChanged(bool value)
+    {
+        if (_suppressSettingsChanged)
+        {
+            return;
+        }
+
+        var dllOverride = string.IsNullOrWhiteSpace(PluginDllPathOverride) ? null : PluginDllPathOverride;
+        _launcherService.TrySetCompanionPluginCoLaunchEnabled(value, dllOverride, Port);
+        RefreshCoLaunchPluginsSummary();
+    }
+
     public void EnsureCompanionPluginRegistered()
     {
         var dllOverride = string.IsNullOrWhiteSpace(PluginDllPathOverride) ? null : PluginDllPathOverride;
@@ -510,10 +535,29 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
 
     public void RefreshCoLaunchPluginsSummary()
     {
+        var prevSuppress = _suppressSettingsChanged;
+        _suppressSettingsChanged = true;
+        try
+        {
+            CoLaunchWithOtherAppsEnabled = _launcherService.IsCompanionPluginCoLaunchEnabled();
+        }
+        finally
+        {
+            _suppressSettingsChanged = prevSuppress;
+        }
+
+        if (!CoLaunchWithOtherAppsEnabled)
+        {
+            CoLaunchPluginsSummaryText =
+                "ProtoBridge co-launch disabled: other apps (e.g. Grid Designer) will NOT load Combat Director. Launching from Combat Director still loads it.";
+            return;
+        }
+
         var registered = _launcherService.GetRegisteredCompanionPlugins();
         if (registered.Count == 0)
         {
-            CoLaunchPluginsSummaryText = "ProtoBridge co-launch: auto-registers on launch (%LocalAppData%\\SE2-ProtoBridge\\plugins.json).";
+            CoLaunchPluginsSummaryText =
+                "ProtoBridge co-launch enabled (Standby-safe): auto-registers on launch (%LocalAppData%\\SE2-ProtoBridge\\plugins.json) and stays Vanilla until you click Apply Live.";
             return;
         }
 
@@ -523,8 +567,8 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
             .ToList();
 
         CoLaunchPluginsSummaryText = enabledPeers.Count > 0
-            ? $"ProtoBridge co-launch ready: Combat Director + {enabledPeers.Count} peer app(s) ({string.Join(", ", enabledPeers)})."
-            : "ProtoBridge co-launch ready: Combat Director registered (any new ProtoBridge apps will co-load automatically).";
+            ? $"ProtoBridge co-launch enabled (Standby-safe): Combat Director + {enabledPeers.Count} peer app(s) ({string.Join(", ", enabledPeers)}). Starts in Vanilla Standby until activated."
+            : "ProtoBridge co-launch enabled (Standby-safe): Combat Director registered (starts in Vanilla Standby until activated).";
     }
 
     public async Task ProbeHealthSilentAsync(CancellationToken cancellationToken = default)
@@ -1169,28 +1213,46 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         {
             IsInWorld = false;
             IsWorldLoading = false;
+            IsDirectorActive = false;
+            IsCreativeMode = false;
+            IsBlockedByCreativeMode = false;
             WorldReadinessStatus = string.Empty;
         }
 
+        var isStandbyInWorld = IsInWorld &&
+                               !IsBlockedByCreativeMode &&
+                               telemetry is { Succeeded: true, Snapshot.IsDirectorActive: false };
+
         ConnectionBadgeText = IsInWorld
-            ? "Connected · In World"
+            ? IsBlockedByCreativeMode
+                ? "Connected · Creative (Paused)"
+                : isStandbyInWorld
+                    ? "Connected · Standby"
+                    : "Connected · In World"
             : IsWorldLoading
                 ? "Connected · Loading World…"
                 : IsGameReady
                     ? "Connected · Menu"
                     : "Connected · Booting";
-        ConnectionStateKind = IsInWorld ? "Connected" : "Warning";
+        ConnectionStateKind = IsInWorld && !IsBlockedByCreativeMode ? "Connected" : "Warning";
         BridgeSummaryText = IsInWorld
-            ? $"Connected to SE2CombatDirectorBridge {health.PluginVersion ?? string.Empty} ({health.Phase ?? "Live"}) on 127.0.0.1:{Port}."
+            ? IsBlockedByCreativeMode
+                ? $"Creative world detected on 127.0.0.1:{Port} — Combat Director is paused in Vanilla Standby. Enable 'Allow Combat Director in Creative worlds' under Squads & Modes -> Safety Guardrails to activate here."
+                : isStandbyInWorld
+                    ? $"Connected to SE2CombatDirectorBridge {health.PluginVersion ?? string.Empty} on 127.0.0.1:{Port} in Vanilla Standby. Click 'Apply Live' or run an action to activate."
+                    : $"Connected to SE2CombatDirectorBridge {health.PluginVersion ?? string.Empty} ({health.Phase ?? "Live"}) on 127.0.0.1:{Port}."
             : IsWorldLoading
                 ? $"Connected to SE2CombatDirectorBridge on 127.0.0.1:{Port}. {(string.IsNullOrWhiteSpace(WorldReadinessStatus) ? "Waiting for world and player spawn to finish stabilizing..." : WorldReadinessStatus)}"
-                : $"Connected to SE2CombatDirectorBridge on 127.0.0.1:{Port}. Load into a world to trigger live actions.";
+                : $"Connected to SE2CombatDirectorBridge on 127.0.0.1:{Port}. Load into a Survival world (or enable Creative worlds) and click Apply Live to activate.";
     }
 
     private void ApplyTelemetrySnapshot(CombatTelemetrySnapshot snapshot)
     {
         IsInWorld = snapshot.InWorld;
         IsWorldLoading = !snapshot.InWorld && snapshot.IsWorldLoading;
+        IsDirectorActive = snapshot.IsDirectorActive ?? snapshot.InWorld;
+        IsCreativeMode = snapshot.IsCreativeMode;
+        IsBlockedByCreativeMode = snapshot.IsBlockedByCreativeMode;
         WorldReadinessStatus = snapshot.WorldReadinessStatus ?? string.Empty;
         HostilesAlive = snapshot.HostilesAlive;
         BoatmenAlive = snapshot.BoatmenAlive;
@@ -1294,6 +1356,9 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         IsGameReady = false;
         IsInWorld = false;
         IsWorldLoading = false;
+        IsDirectorActive = false;
+        IsCreativeMode = false;
+        IsBlockedByCreativeMode = false;
         WorldReadinessStatus = string.Empty;
         ConnectionBadgeText = "Offline";
         ConnectionStateKind = "Offline";
@@ -1326,7 +1391,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         SurroundExplosionTestRemainingSeconds = null;
         InCombatMusicState = "Ambient";
         _tacticalAudioService.UpdateFromTelemetry("Ambient", null);
-        LiveDefinitionsSummaryText = "SE2 is offline. Edit settings and click Apply Live to save active-profile.json for standalone startup.";
+        LiveDefinitionsSummaryText = "SE2 is offline. SE2 starts in Vanilla Standby — click Apply Live once in-world to activate.";
         ActiveNpcs.Clear();
         OnPropertyChanged(nameof(HasActiveNpcs));
     }

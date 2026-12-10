@@ -608,6 +608,12 @@ public sealed record SafetyGuardSettings
     public double BaseDetectionRadiusMeters { get; init; } = BridgeProtocolConstants.DefaultBaseDetectionRadiusMeters;
 
     public DeadNpcCleanupMode DeadNpcCleanup { get; init; } = DeadNpcCleanupMode.Off;
+
+    /// <summary>
+    /// When <see langword="false"/> (default), Combat Director stays paused in Vanilla Standby inside Creative worlds
+    /// so ship-building sessions (e.g. launched via Grid Designer) never spawn wingmen, loadouts, or hostiles.
+    /// </summary>
+    public bool AllowInCreativeWorlds { get; init; }
 }
 
 /// <summary>

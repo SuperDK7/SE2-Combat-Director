@@ -521,7 +521,7 @@
                                            Style="{StaticResource SecondaryLabelStyle}"
                                            TextWrapping="Wrap"
                                            Margin="0,0,0,4" />
-                                <TextBlock Text="3. Load any survival or creative world. Once 'Connected · In World' turns green, try clicking WAR DEMO for instant Shock &amp; Awe — or pick any preset and click Apply Live!"
+                                <TextBlock Text="3. Load a Survival world (or enable Creative worlds in Squads &amp; Modes). SE2 always starts in Vanilla Standby — click Apply Live or WAR DEMO when you want Combat Director active!"
                                            Style="{StaticResource SecondaryLabelStyle}"
                                            TextWrapping="Wrap"
                                            Margin="0,0,0,4" />
@@ -729,7 +729,13 @@
 
                                         <CheckBox Content="Auto-poll live telemetry (2.5 s)"
                                                   IsChecked="{Binding Bridge.AutoPollTelemetry, Mode=TwoWay}"
-                                                  Margin="0,0,0,10" />
+                                                  Margin="0,0,0,6" />
+
+                                        <CheckBox x:Name="CoLaunchWithOtherAppsCheckBox"
+                                                  Content="Co-launch with other ProtoBridge apps (e.g. Grid Designer)"
+                                                  IsChecked="{Binding Bridge.CoLaunchWithOtherAppsEnabled, Mode=TwoWay}"
+                                                  Margin="0,0,0,10"
+                                                  ToolTip="When enabled, launching SE2 from another ProtoBridge app (such as Grid Designer) also loads SE2CombatDirectorBridge.dll in safe Vanilla Standby so you can connect without restarting SE2. Uncheck to prevent other apps from loading Combat Director." />
 
                                         <UniformGrid Columns="3" Margin="0,0,0,10">
                                             <Button Content="Probe Health" Command="{Binding Bridge.ProbeHealthCommand}" Margin="0,0,4,0" Padding="6,4" FontSize="11" />

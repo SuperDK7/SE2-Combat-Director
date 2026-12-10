@@ -283,66 +283,107 @@ public sealed class MainWindowViewModelTests : IDisposable
     }
 
     [Fact]
-    public async Task AutoSyncOnConnect_And_ImmediateWingmanToggle_PushWithout30SecondWait()
+    public async Task ConnectDoesNotAutoPushProfile_And_ImmediateWingmanToggle_PushesWithout30SecondWait()
     {
         var store = new ProfileStore(TimeProvider.System, _tempDir);
         var bridge = new StubBridgeClient(isReachable: false)
         {
-            ActiveRemoteProfile = BuiltInCombatPresets.VanillaStandard
+            ActiveRemoteProfile = BuiltInCombatPresets.VanillaStandard,
+            IsDirectorActive = false
         };
         using var vm = CreateViewModel(store, bridge, new StubLauncherService());
         vm.Bridge.AutoPollTelemetry = false;
         await vm.InitializeAsync();
 
-        // 1. User selects a non-vanilla preset while SE2 is offline -> connecting auto-pushes it when SE2 is on Vanilla Standard.
+        // 1. User selects a non-vanilla preset while SE2 is offline -> connecting stays in Vanilla Standby and NEVER auto-pushes.
         vm.SelectedPreset = vm.Presets.First(p => p.PresetId == BuiltInCombatPresets.VerdureSiegeProtocolId);
         Assert.True(vm.HasUnsavedEdits);
 
         bridge.IsReachable = true;
         await vm.Bridge.ProbeHealthCommand.ExecuteAsync(null);
+        await Task.Delay(50);
 
-        // Allow async fire-and-forget TryAutoSyncProfileOnConnectAsync to complete on ImmediateUiDispatcher.
-        for (var i = 0; i < 10 && bridge.AppliedProfiles.Count == 0; i++)
-        {
-            await Task.Delay(10);
-        }
-
-        Assert.Single(bridge.AppliedProfiles);
-        Assert.Equal(BuiltInCombatPresets.VerdureSiegeProtocolId, bridge.AppliedProfiles[0].PresetId);
-        Assert.False(vm.HasUnsavedEdits);
+        Assert.Empty(bridge.AppliedProfiles);
+        Assert.True(vm.HasUnsavedEdits);
+        Assert.Equal("Connected · Standby", vm.Bridge.ConnectionBadgeText);
+        Assert.Equal("Connected", vm.Bridge.ConnectionStateKind);
 
         // 2. Toggling WingmanEnabled while connected immediately deploys/dismisses Wingman without waiting 30s.
         vm.CampaignAndAllies.WingmanOrder = WingmanOrderMode.HoldPosition;
         vm.CampaignAndAllies.WingmanEnabled = true;
 
+        for (var i = 0; i < 10 && bridge.AppliedProfiles.Count < 1; i++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Single(bridge.AppliedProfiles);
+        Assert.True(bridge.AppliedProfiles[0].Campaign.Wingman.Enabled);
+        Assert.Equal(WingmanOrderMode.FollowAndAssist, bridge.AppliedProfiles[0].Campaign.Wingman.Order);
+        Assert.True(bridge.AppliedProfiles[0].Audio.EnableCompanionRadioComms);
+        Assert.True(bridge.AppliedProfiles[0].Audio.EnableWindowsTtsRadioAnnouncer);
+        Assert.True(bridge.AppliedProfiles[0].Audio.EnableSwatWingmanComms);
+        Assert.True(bridge.AppliedProfiles[0].Audio.EnableEnhancedNpcVoiceBarks);
+
+        vm.CampaignAndAllies.WingmanEnabled = false;
         for (var i = 0; i < 10 && bridge.AppliedProfiles.Count < 2; i++)
         {
             await Task.Delay(10);
         }
 
         Assert.Equal(2, bridge.AppliedProfiles.Count);
-        Assert.True(bridge.AppliedProfiles[1].Campaign.Wingman.Enabled);
-        Assert.Equal(WingmanOrderMode.FollowAndAssist, bridge.AppliedProfiles[1].Campaign.Wingman.Order);
-        Assert.True(bridge.AppliedProfiles[1].Audio.EnableCompanionRadioComms);
-        Assert.True(bridge.AppliedProfiles[1].Audio.EnableWindowsTtsRadioAnnouncer);
-        Assert.True(bridge.AppliedProfiles[1].Audio.EnableSwatWingmanComms);
-        Assert.True(bridge.AppliedProfiles[1].Audio.EnableEnhancedNpcVoiceBarks);
+        Assert.False(bridge.AppliedProfiles[1].Campaign.Wingman.Enabled);
 
-        vm.CampaignAndAllies.WingmanEnabled = false;
-        for (var i = 0; i < 10 && bridge.AppliedProfiles.Count < 3; i++)
-        {
-            await Task.Delay(10);
-        }
-
-        Assert.Equal(3, bridge.AppliedProfiles.Count);
-        Assert.False(bridge.AppliedProfiles[2].Campaign.Wingman.Enabled);
-
-        // 3. DeadNpcCleanup and SupplyDropFireBurnDurationSeconds round-trip cleanly.
+        // 3. DeadNpcCleanup, AllowInCreativeWorlds, and SupplyDropFireBurnDurationSeconds round-trip cleanly.
+        Assert.False(vm.SquadsAndModes.AllowInCreativeWorlds);
         vm.SquadsAndModes.DeadNpcCleanup = DeadNpcCleanupMode.Immediate;
+        vm.SquadsAndModes.AllowInCreativeWorlds = true;
         vm.Loot.SupplyDropFireBurnDurationSeconds = 120.0;
         var built = vm.BuildCurrentProfile();
         Assert.Equal(DeadNpcCleanupMode.Immediate, built.Safety.DeadNpcCleanup);
+        Assert.True(built.Safety.AllowInCreativeWorlds);
         Assert.Equal(120.0, built.Modes.SupplyDrops.FireBurnDurationSeconds);
+    }
+
+    [Fact]
+    public async Task CreativeWorldGuard_BlocksWarDemoUntilAllowInCreativeWorldsEnabled_AndShowsPausedBadge()
+    {
+        var store = new ProfileStore(TimeProvider.System, _tempDir);
+        var bridge = new StubBridgeClient(isReachable: true)
+        {
+            InWorld = true,
+            IsDirectorActive = false,
+            IsCreativeMode = true,
+            IsBlockedByCreativeMode = true
+        };
+        var dialogs = new RecordingErrorDialogService { ConfirmResult = true };
+        using var vm = CreateViewModel(store, bridge, new StubLauncherService(), errorDialogService: dialogs);
+        vm.Bridge.AutoPollTelemetry = false;
+        await vm.InitializeAsync();
+
+        // Default safety setting blocks Creative worlds and displays clear warning badge.
+        Assert.False(vm.SquadsAndModes.AllowInCreativeWorlds);
+        Assert.True(vm.Bridge.IsCreativeMode);
+        Assert.True(vm.Bridge.IsBlockedByCreativeMode);
+        Assert.Equal("Connected · Creative (Paused)", vm.Bridge.ConnectionBadgeText);
+        Assert.Equal("Warning", vm.Bridge.ConnectionStateKind);
+
+        // Attempting WAR DEMO while AllowInCreativeWorlds is false warns clearly without starting.
+        await vm.StartWarDemoCommand.ExecuteAsync(null);
+        Assert.Single(dialogs.Warnings);
+        Assert.Contains("Creative", dialogs.Warnings[0].Title, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, dialogs.ConfirmCallCount);
+        Assert.Empty(bridge.InvokedActions);
+
+        // Enabling AllowInCreativeWorlds allows WAR DEMO and forwards AllowInCreativeWorlds = true in the demo profile.
+        vm.SquadsAndModes.AllowInCreativeWorlds = true;
+        await vm.StartWarDemoCommand.ExecuteAsync(null);
+        Assert.Equal(1, dialogs.ConfirmCallCount);
+        var invoked = Assert.Single(bridge.InvokedActions);
+        Assert.Equal(BridgeProtocolConstants.Actions.StartWarDemo, invoked.Action);
+        var demoReq = Assert.IsType<StartWarDemoActionRequest>(invoked.Parameters);
+        Assert.NotNull(demoReq.Profile);
+        Assert.True(demoReq.Profile.Safety.AllowInCreativeWorlds);
     }
 
     [Fact]
@@ -781,6 +822,9 @@ public sealed class MainWindowViewModelTests : IDisposable
         public bool InWorld { get; set; } = true;
         public bool IsWorldLoading { get; set; }
         public string? WorldReadinessStatus { get; set; }
+        public bool? IsDirectorActive { get; set; }
+        public bool IsCreativeMode { get; set; }
+        public bool IsBlockedByCreativeMode { get; set; }
         public CombatDirectorProfile? ActiveRemoteProfile { get; set; }
         public List<CombatDirectorProfile> AppliedProfiles { get; } = [];
         public List<(string Action, object? Parameters)> InvokedActions { get; } = [];
@@ -813,7 +857,10 @@ public sealed class MainWindowViewModelTests : IDisposable
                         Ok = true,
                         InWorld = InWorld,
                         IsWorldLoading = IsWorldLoading,
-                        WorldReadinessStatus = WorldReadinessStatus
+                        WorldReadinessStatus = WorldReadinessStatus,
+                        IsDirectorActive = IsDirectorActive,
+                        IsCreativeMode = IsCreativeMode,
+                        IsBlockedByCreativeMode = IsBlockedByCreativeMode
                     }
                     : null,
                 StatusCode: IsReachable ? 200 : null));

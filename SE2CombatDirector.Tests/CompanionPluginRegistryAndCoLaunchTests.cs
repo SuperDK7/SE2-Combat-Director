@@ -268,6 +268,59 @@ public sealed class CompanionPluginRegistryAndCoLaunchTests : IDisposable
         Assert.Contains("registered in the shared ProtoBridge plugin list", dialogs.LastWarningMessage, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task BridgeConnectionViewModel_CoLaunchToggle_UpdatesSharedRegistryWithoutBlockingDirectLaunch()
+    {
+        var fakeExe = Path.Combine(_tempDir, "Game2", "SpaceEngineers2.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(fakeExe)!);
+        File.WriteAllText(fakeExe, "stub");
+        var combatDll = CreateDummyDll("CombatDirector", "SE2CombatDirectorBridge.dll");
+        var gdsDll = CreateDummyDll("GridDesignStudio", "SE2GridStudioBridge.dll");
+
+        var registry = new FileCompanionPluginRegistry(_registryDir);
+        registry.RegisterOrUpdatePlugin("SE2GridStudioBridge", "SE2 Grid Design Studio", gdsDll, defaultPort: 58421);
+
+        var processStarter = new RecordingProcessStarter();
+        var detector = new MutableSe2ProcessDetector { IsRunning = false };
+        var launcher = new Se2LauncherService(
+            processStarter,
+            appBaseDirectoryOverride: Path.GetDirectoryName(combatDll),
+            companionPluginRegistry: registry,
+            processDetector: detector);
+
+        using var bridgeVm = new BridgeConnectionViewModel(
+            new OfflineBridgeClient(),
+            launcher,
+            ImmediateDispatcher.Instance,
+            new RecordingErrorDialogService(),
+            NullShellService.Instance);
+
+        bridgeVm.Se2InstallDirOverride = _tempDir;
+        bridgeVm.PluginDllPathOverride = combatDll;
+
+        // Enabled by default -> peer app (Grid Designer) resolves both plugins.
+        Assert.True(bridgeVm.CoLaunchWithOtherAppsEnabled);
+        Assert.Equal([gdsDll, combatDll], registry.ResolveLaunchPluginDllPaths(gdsDll, primaryPort: 58421));
+
+        // Disabling co-launch updates plugins.json so Grid Designer no longer loads Combat Director.
+        bridgeVm.CoLaunchWithOtherAppsEnabled = false;
+        Assert.Equal([gdsDll], registry.ResolveLaunchPluginDllPaths(gdsDll, primaryPort: 58421));
+        Assert.Contains("disabled", bridgeVm.CoLaunchPluginsSummaryText, StringComparison.OrdinalIgnoreCase);
+
+        // Launching directly from Combat Director still loads Combat Director itself.
+        var launch = await launcher.LaunchAsync(new Se2LaunchRequest(
+            Port: 58422,
+            Se2InstallDirOverride: _tempDir,
+            PluginDllPathOverride: combatDll));
+        Assert.True(launch.Launched);
+        Assert.Contains(combatDll, launch.LoadedPluginDllPaths!);
+
+        // Re-enabling restores peer co-launch.
+        bridgeVm.CoLaunchWithOtherAppsEnabled = true;
+        Assert.Equal([gdsDll, combatDll], registry.ResolveLaunchPluginDllPaths(gdsDll, primaryPort: 58421));
+        Assert.Contains("Standby-safe", bridgeVm.CoLaunchPluginsSummaryText, StringComparison.OrdinalIgnoreCase);
+    }
+
     private string CreateDummyDll(string folderName, string fileName)
     {
         var dir = Path.Combine(_tempDir, folderName);

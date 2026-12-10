@@ -35,6 +35,7 @@ public sealed class SquadsAndModesTabViewModel : SettingsSectionViewModelBase
     private bool _despawnPluginNpcsOnSaveOrUnload = true;
     private double _baseDetectionRadiusMeters = BridgeProtocolConstants.DefaultBaseDetectionRadiusMeters;
     private DeadNpcCleanupMode _deadNpcCleanup = DeadNpcCleanupMode.Every30Seconds;
+    private bool _allowInCreativeWorlds;
 
     public SquadsAndModesTabViewModel()
     {
@@ -375,6 +376,12 @@ public sealed class SquadsAndModesTabViewModel : SettingsSectionViewModelBase
         set => SetSectionProperty(ref _deadNpcCleanup, value);
     }
 
+    public bool AllowInCreativeWorlds
+    {
+        get => _allowInCreativeWorlds;
+        set => SetSectionProperty(ref _allowInCreativeWorlds, value);
+    }
+
     public void LoadFrom(CombatModesSettings modes, SafetyGuardSettings safety)
     {
         ArgumentNullException.ThrowIfNull(modes);
@@ -417,6 +424,7 @@ public sealed class SquadsAndModesTabViewModel : SettingsSectionViewModelBase
             DespawnPluginNpcsOnSaveOrUnload = safety.DespawnPluginNpcsOnSaveOrUnload;
             BaseDetectionRadiusMeters = safety.BaseDetectionRadiusMeters;
             DeadNpcCleanup = safety.DeadNpcCleanup;
+            AllowInCreativeWorlds = safety.AllowInCreativeWorlds;
         });
     }
 
@@ -464,6 +472,7 @@ public sealed class SquadsAndModesTabViewModel : SettingsSectionViewModelBase
         MaxSpawnsPerFrame = MaxSpawnsPerFrame,
         DespawnPluginNpcsOnSaveOrUnload = DespawnPluginNpcsOnSaveOrUnload,
         BaseDetectionRadiusMeters = BaseDetectionRadiusMeters,
-        DeadNpcCleanup = DeadNpcCleanup
+        DeadNpcCleanup = DeadNpcCleanup,
+        AllowInCreativeWorlds = AllowInCreativeWorlds
     };
 }

@@ -312,6 +312,67 @@ public sealed class Se2LauncherService : ISe2LauncherService
         }
     }
 
+    public bool IsCompanionPluginCoLaunchEnabled()
+    {
+        if (_companionPluginRegistry is null)
+        {
+            return true;
+        }
+
+        try
+        {
+            var existing = _companionPluginRegistry.GetRegisteredPlugins()
+                .FirstOrDefault(p => string.Equals(p.PluginId, PluginRegistryId, StringComparison.OrdinalIgnoreCase));
+            return existing?.Enabled ?? true;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    public bool TrySetCompanionPluginCoLaunchEnabled(
+        bool enabled,
+        string? pluginDllPathOverride = null,
+        int? defaultPort = null,
+        string buildConfiguration = "Release")
+    {
+        if (_companionPluginRegistry is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (_companionPluginRegistry.SetPluginEnabled(PluginRegistryId, enabled))
+            {
+                return true;
+            }
+
+            var pluginDllPath = TryResolvePluginDllPath(pluginDllPathOverride, buildConfiguration);
+            if (string.IsNullOrWhiteSpace(pluginDllPath))
+            {
+                return false;
+            }
+
+            var effectivePort = defaultPort is > 0 and <= 65535
+                ? defaultPort.Value
+                : BridgeProtocolConstants.DefaultPort;
+
+            _companionPluginRegistry.RegisterOrUpdatePlugin(
+                pluginId: PluginRegistryId,
+                appName: CompanionAppName,
+                dllPath: pluginDllPath,
+                defaultPort: effectivePort,
+                enabled: enabled);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public Task<Se2LaunchResult> LaunchAsync(Se2LaunchRequest? request = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();

@@ -73,8 +73,14 @@ internal sealed class CombatDirectorCoordinator
     private readonly Random _rng = new();
 
     private const double WorldReadySettleDurationSeconds = 2.5;
+    private const string CreativeModeBlockedMessage =
+        "Combat Director is blocked in Creative worlds. Enable 'Allow Combat Director in Creative worlds' under Squads & Modes -> Safety Guardrails (or load a Survival world) to activate.";
 
     private volatile CombatDirectorProfile _activeProfile = BuiltInCombatPresets.VanillaStandard;
+    private bool _isSessionActivated;
+    private bool _isCreativeModeActive;
+    private bool _isBlockedByCreativeMode;
+    private bool _loggedCreativeBlockForSession;
     private bool _hasPendingApply;
     private bool _runtimeTickScheduled;
     private Session? _lastServerSession;
@@ -200,17 +206,20 @@ internal sealed class CombatDirectorCoordinator
     }
 
     /// <summary>
-    /// Loads the active standalone profile from disk (defaulting to Vanilla Standard when absent/corrupt)
-    /// and starts the periodic 500 ms game-thread director loop.
+    /// Starts the coordinator in dormant Vanilla Standby mode so co-launched or fresh SE2 sessions
+    /// never spawn wingmen, loadouts, or NPCs until the user explicitly clicks Apply Live or invokes a live action.
     /// </summary>
     public void Initialize()
     {
-        _activeProfile = LoadStartupProfile();
-        _hasPendingApply = true;
-        var threat = ThreatRatingCalculator.Evaluate(_activeProfile);
+        _activeProfile = BuiltInCombatPresets.VanillaStandard;
+        _isSessionActivated = false;
+        _isCreativeModeActive = false;
+        _isBlockedByCreativeMode = false;
+        _loggedCreativeBlockForSession = false;
+        _hasPendingApply = false;
         BridgeDiagnosticsLogger.Info(
             "Coordinator",
-            $"Loaded standalone profile '{_activeProfile.ProfileName}' (preset='{_activeProfile.PresetId}', Threat {threat.Score}/100 {threat.Codename}).");
+            "Initialized in Vanilla Standby mode — waiting for explicit Apply Live or live action from Combat Director.");
         EnsureRuntimeLoopScheduled();
     }
 
@@ -277,6 +286,28 @@ internal sealed class CombatDirectorCoordinator
         var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
         var dm = Singleton<DefinitionManager>.Instance;
         var worldReady = UpdateAndEvaluateWorldReadiness(coreScene, clientSession, serverSession, player, dm);
+        var isCreativeMode = worldReady && Se2WorldContextScanner.IsCreativeModeActive(serverSession, player);
+        _isCreativeModeActive = isCreativeMode;
+
+        if (worldReady && isCreativeMode && !sanitized.Safety.AllowInCreativeWorlds)
+        {
+            PauseForCreativeModeOnGameThread(serverSession, clientSession);
+            _isSessionActivated = false;
+            _hasPendingApply = false;
+            _isBlockedByCreativeMode = true;
+            return new BridgeOperationResponse
+            {
+                Ok = false,
+                Message = CreativeModeBlockedMessage,
+                Error = CreativeModeBlockedMessage,
+                MutatedFieldsSnapshotted = _snapshots.Count,
+                Warnings = warnings
+            };
+        }
+
+        _isSessionActivated = true;
+        _isBlockedByCreativeMode = false;
+        _loggedCreativeBlockForSession = false;
 
         if (!worldReady || dm is null)
         {
@@ -284,7 +315,7 @@ internal sealed class CombatDirectorCoordinator
             EnsureRuntimeLoopScheduled();
             var waitMsg = _isWorldLoading
                 ? $"Stored profile '{sanitized.ProfileName}'; world is still loading ({_worldReadinessStatus}) — will apply automatically once ready."
-                : $"Stored profile '{sanitized.ProfileName}'; will apply automatically once a world finishes loading.";
+                : $"Stored profile '{sanitized.ProfileName}'; will apply automatically once a Survival world (or Creative world if enabled) finishes loading.";
             return new BridgeOperationResponse
             {
                 Ok = true,
@@ -348,12 +379,15 @@ internal sealed class CombatDirectorCoordinator
         var despawnedNpcs = _npcPatcher.DespawnPluginNpcs(serverSession);
         var removedSmoke = _smokeAndWeatherDirector.Reset(serverSession);
         var restore = RestorePreviousMutationsInternal(serverSession, clientSession, fullResetDirectors: true);
+        _isSessionActivated = false;
+        _isBlockedByCreativeMode = false;
+        _loggedCreativeBlockForSession = false;
+        _hasPendingApply = false;
 
         if (clearActiveProfileToVanilla)
         {
             _activeProfile = BuiltInCombatPresets.VanillaStandard;
             _npcPatcher.ResetProfileToVanilla();
-            _hasPendingApply = false;
             try
             {
                 SaveActiveProfileToDisk(_activeProfile);
@@ -386,6 +420,8 @@ internal sealed class CombatDirectorCoordinator
         var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, client, server);
         var dm = Singleton<DefinitionManager>.Instance;
         var worldReady = UpdateAndEvaluateWorldReadiness(coreScene, client, server, player, dm);
+        var isCreativeMode = worldReady && Se2WorldContextScanner.IsCreativeModeActive(server, player);
+        _isCreativeModeActive = isCreativeMode;
 
         if (string.Equals(actionName, BridgeProtocolConstants.Actions.StopWarDemo, StringComparison.OrdinalIgnoreCase) &&
             !_warDemoDirector.IsActive)
@@ -412,6 +448,7 @@ internal sealed class CombatDirectorCoordinator
             };
         }
 
+        // Cleanup / stop actions are always permitted without activating a dormant session or triggering Creative blocks.
         if (string.Equals(actionName, BridgeProtocolConstants.Actions.ClearPluginNpcs, StringComparison.OrdinalIgnoreCase))
         {
             var count = _npcPatcher.DespawnPluginNpcs(server);
@@ -420,42 +457,6 @@ internal sealed class CombatDirectorCoordinator
                 Ok = true,
                 Action = actionName,
                 Message = $"Cleared {count} plugin-spawned NPC(s)."
-            };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnWave, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message, _) = _waveDirector.TriggerWaveNow(server, client, player, _activeProfile, parameters, _rng);
-            return new BridgeActionResponse
-            {
-                Ok = ok,
-                Action = actionName,
-                Message = message,
-                Error = ok ? null : message
-            };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnParatroopers, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message, _) = _paratrooperController.SpawnParatroopersNow(server, client, player, _activeProfile, parameters, _rng);
-            return new BridgeActionResponse
-            {
-                Ok = ok,
-                Action = actionName,
-                Message = message,
-                Error = ok ? null : message
-            };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.UnleashRambo, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message, _) = _bossController.UnleashRamboNow(server, player, _activeProfile, parameters, _rng);
-            return new BridgeActionResponse
-            {
-                Ok = ok,
-                Action = actionName,
-                Message = message,
-                Error = ok ? null : message
             };
         }
 
@@ -475,142 +476,9 @@ internal sealed class CombatDirectorCoordinator
             };
         }
 
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ChaosRoll, StringComparison.OrdinalIgnoreCase))
-        {
-            var persist = Se2DefinitionHelper.TryReadBool(parameters, "persist") == true;
-            var rolled = BuiltInCombatPresets.RollChaosEncounter(_rng);
-            var applied = ApplyProfileOnGameThread(rolled, persistToDisk: persist);
-
-            var bonusNote = string.Empty;
-            if (server is { IsUnloading: false } && player.PlayerPosition.HasValue)
-            {
-                if (rolled.ProfileName.Contains("Drop Ambush", StringComparison.OrdinalIgnoreCase))
-                {
-                    var (_, msg, _) = _paratrooperController.SpawnParatroopersNow(server, client, player, _activeProfile, null, _rng);
-                    bonusNote = $" {msg}";
-                }
-                else if (rolled.ProfileName.Contains("Surprise Rambo", StringComparison.OrdinalIgnoreCase))
-                {
-                    var (_, msg, _) = _bossController.UnleashRamboNow(server, player, _activeProfile, null, _rng);
-                    bonusNote = $" {msg}";
-                }
-                else if (rolled.Modes.Waves.Enabled)
-                {
-                    var (_, msg, _) = _waveDirector.TriggerWaveNow(server, client, player, _activeProfile, null, _rng);
-                    bonusNote = $" {msg}";
-                }
-            }
-
-            return new BridgeActionResponse
-            {
-                Ok = applied.Ok,
-                Action = actionName,
-                Message = $"Chaos Roll -> '{rolled.ProfileName}'. {applied.Message}{bonusNote}",
-                Error = applied.Error
-            };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnSupplyDrop, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message) = _supplyDropController.SpawnSupplyDropNow(server, client, player, _activeProfile, parameters, _rng);
-            return new BridgeActionResponse
-            {
-                Ok = ok,
-                Action = actionName,
-                Message = message,
-                Error = ok ? null : message
-            };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.TriggerGrenadeExplosion, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message) = _grenadeSupport.TriggerGrenadeExplosionAction(server, client, player, _activeProfile, _rng);
-            return new BridgeActionResponse
-            {
-                Ok = ok,
-                Action = actionName,
-                Message = message,
-                Error = ok ? null : message
-            };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SurroundExplosionTest, StringComparison.OrdinalIgnoreCase))
-        {
-            var minInterval = Se2DefinitionHelper.TryReadDouble(parameters, "minIntervalSeconds");
-            var maxInterval = Se2DefinitionHelper.TryReadDouble(parameters, "maxIntervalSeconds");
-            var (ok, message) = _grenadeSupport.TriggerSurroundExplosionTestAction(server, client, player, _rng, minInterval, maxInterval);
-            return new BridgeActionResponse
-            {
-                Ok = ok,
-                Action = actionName,
-                Message = message,
-                Error = ok ? null : message
-            };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.Flashbang, StringComparison.OrdinalIgnoreCase))
-        {
-            var blinded = _grenadeSupport.TriggerFlashbangAction(server, client, player, _rng);
-            return new BridgeActionResponse
-            {
-                Ok = true,
-                Action = actionName,
-                Message = $"Detonated flashbang substitute; disoriented {blinded} hostile NPC(s)."
-            };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnExpeditionDrop, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message) = _worldOperationsDirector.SpawnExpeditionDropNow(server, client, player, _activeProfile, _rng);
-            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnConvoy, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message) = _worldOperationsDirector.SpawnConvoyNow(server, player, _activeProfile, parameters, _rng);
-            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnEnemyBunker, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message) = _worldOperationsDirector.SpawnEnemyBunkerNow(server, player, _rng);
-            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.StartEvacuation, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message) = _worldOperationsDirector.StartEvacuationNow(server, client, player, _rng, parameters);
-            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
-        }
-
         if (string.Equals(actionName, BridgeProtocolConstants.Actions.CancelEvacuation, StringComparison.OrdinalIgnoreCase))
         {
             var (ok, message) = _worldOperationsDirector.CancelEvacuationNow();
-            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnVipRescue, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message) = _worldOperationsDirector.SpawnVipRescueNow(server, client, player, _rng);
-            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnLandingPod, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message) = _worldOperationsDirector.SpawnLandingPodNow(server, client, player, _rng);
-            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.GrantPlayerLoadout, StringComparison.OrdinalIgnoreCase))
-        {
-            var effectiveLoadout = PlayerLoadoutProvisioner.ResolveFromActionParameters(parameters, _activeProfile.Player.Loadout);
-            var (ok, message) = _loadoutProvisioner.ProvisionLoadout(server, player, effectiveLoadout, "ManualAction");
-            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnWingman, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message) = _wingmanController.SpawnWingmanNow(server, client, player, _activeProfile.Campaign.Wingman, _rng);
             return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
         }
 
@@ -620,28 +488,29 @@ internal sealed class CombatDirectorCoordinator
             return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
         }
 
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.IssueWingmanOrder, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message) = _wingmanController.IssueOrder(parameters);
-            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnNemesis, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message) = _nemesisController.SpawnNemesisNow(server, client, player, parameters, _rng, preferSurvivingBoss: false);
-            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ReloadSurvivingBoss, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message) = _nemesisController.SpawnNemesisNow(server, client, player, parameters, _rng, preferSurvivingBoss: true);
-            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
-        }
-
         if (string.Equals(actionName, BridgeProtocolConstants.Actions.ResetNemesisRoster, StringComparison.OrdinalIgnoreCase))
         {
             var (ok, message) = _nemesisController.ResetRosterNow(server);
             return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.StopWarDemo, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _warDemoDirector.Stop(server);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ClearEncounters, StringComparison.OrdinalIgnoreCase))
+        {
+            _gridCaptureController.Reset(server);
+            _worldOperationsDirector.Reset(server);
+            _baseEscalationDirector.Reset(server);
+            return new BridgeActionResponse
+            {
+                Ok = true,
+                Action = actionName,
+                Message = "Cleared all unclaimed plugin encounter grids and active world objectives."
+            };
         }
 
         if (string.Equals(actionName, BridgeProtocolConstants.Actions.StartWarDemo, StringComparison.OrdinalIgnoreCase))
@@ -674,15 +543,33 @@ internal sealed class CombatDirectorCoordinator
                 }
             }
 
+            var allowCreativeForDemo = requestedDemoProfile?.Safety.AllowInCreativeWorlds
+                                       ?? _activeProfile.Safety.AllowInCreativeWorlds;
+            if (isCreativeMode && !allowCreativeForDemo)
+            {
+                _isBlockedByCreativeMode = true;
+                return new BridgeActionResponse
+                {
+                    Ok = false,
+                    Action = actionName,
+                    Message = CreativeModeBlockedMessage,
+                    Error = CreativeModeBlockedMessage
+                };
+            }
+
             var baseDemoProfile = requestedDemoProfile ?? BuiltInCombatPresets.CreateWarDemoProfile();
             if (requestedDemoProfile is null)
             {
-                // Preserve the user's configured 360-degree explosion interval when launching War Demo.
+                // Preserve the user's configured 360-degree explosion interval and Creative preference when launching War Demo.
                 baseDemoProfile = baseDemoProfile with
                 {
                     Grenades = baseDemoProfile.Grenades with
                     {
                         SurroundExplosionTestIntervalSeconds = _activeProfile.Grenades.SurroundExplosionTestIntervalSeconds
+                    },
+                    Safety = baseDemoProfile.Safety with
+                    {
+                        AllowInCreativeWorlds = allowCreativeForDemo
                     }
                 };
             }
@@ -707,21 +594,22 @@ internal sealed class CombatDirectorCoordinator
             return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
         }
 
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.StopWarDemo, StringComparison.OrdinalIgnoreCase))
+        if (isCreativeMode && !_activeProfile.Safety.AllowInCreativeWorlds)
         {
-            var (ok, message) = _warDemoDirector.Stop(server);
-            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+            _isBlockedByCreativeMode = true;
+            return new BridgeActionResponse
+            {
+                Ok = false,
+                Action = actionName,
+                Message = CreativeModeBlockedMessage,
+                Error = CreativeModeBlockedMessage
+            };
         }
 
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.CallRequisitionSupport, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnWave, StringComparison.OrdinalIgnoreCase))
         {
-            var (ok, message) = _nemesisController.CallRequisitionSupport(server, client, player, _activeProfile, _wingmanController, parameters, _rng);
-            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
-        }
-
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ToggleNightVision, StringComparison.OrdinalIgnoreCase))
-        {
-            var (ok, message, _) = _nightStealthController.ToggleNightVision(client);
+            ActivateForLiveAction();
+            var (ok, message, _) = _waveDirector.TriggerWaveNow(server, client, player, _activeProfile, parameters, _rng);
             return new BridgeActionResponse
             {
                 Ok = ok,
@@ -731,16 +619,219 @@ internal sealed class CombatDirectorCoordinator
             };
         }
 
-        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ClearEncounters, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnParatroopers, StringComparison.OrdinalIgnoreCase))
         {
-            _gridCaptureController.Reset(server);
-            _worldOperationsDirector.Reset(server);
-            _baseEscalationDirector.Reset(server);
+            ActivateForLiveAction();
+            var (ok, message, _) = _paratrooperController.SpawnParatroopersNow(server, client, player, _activeProfile, parameters, _rng);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.UnleashRambo, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message, _) = _bossController.UnleashRamboNow(server, player, _activeProfile, parameters, _rng);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ChaosRoll, StringComparison.OrdinalIgnoreCase))
+        {
+            var persist = Se2DefinitionHelper.TryReadBool(parameters, "persist") == true;
+            var allowCreative = _activeProfile.Safety.AllowInCreativeWorlds;
+            var rolled = BuiltInCombatPresets.RollChaosEncounter(_rng);
+            rolled = rolled with
+            {
+                Safety = rolled.Safety with { AllowInCreativeWorlds = allowCreative }
+            };
+            var applied = ApplyProfileOnGameThread(rolled, persistToDisk: persist);
+
+            var bonusNote = string.Empty;
+            if (applied.Ok && server is { IsUnloading: false } && player.PlayerPosition.HasValue)
+            {
+                if (rolled.ProfileName.Contains("Drop Ambush", StringComparison.OrdinalIgnoreCase))
+                {
+                    var (_, msg, _) = _paratrooperController.SpawnParatroopersNow(server, client, player, _activeProfile, null, _rng);
+                    bonusNote = $" {msg}";
+                }
+                else if (rolled.ProfileName.Contains("Surprise Rambo", StringComparison.OrdinalIgnoreCase))
+                {
+                    var (_, msg, _) = _bossController.UnleashRamboNow(server, player, _activeProfile, null, _rng);
+                    bonusNote = $" {msg}";
+                }
+                else if (rolled.Modes.Waves.Enabled)
+                {
+                    var (_, msg, _) = _waveDirector.TriggerWaveNow(server, client, player, _activeProfile, null, _rng);
+                    bonusNote = $" {msg}";
+                }
+            }
+
+            return new BridgeActionResponse
+            {
+                Ok = applied.Ok,
+                Action = actionName,
+                Message = $"Chaos Roll -> '{rolled.ProfileName}'. {applied.Message}{bonusNote}",
+                Error = applied.Error
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnSupplyDrop, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message) = _supplyDropController.SpawnSupplyDropNow(server, client, player, _activeProfile, parameters, _rng);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.TriggerGrenadeExplosion, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message) = _grenadeSupport.TriggerGrenadeExplosionAction(server, client, player, _activeProfile, _rng);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SurroundExplosionTest, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var minInterval = Se2DefinitionHelper.TryReadDouble(parameters, "minIntervalSeconds");
+            var maxInterval = Se2DefinitionHelper.TryReadDouble(parameters, "maxIntervalSeconds");
+            var (ok, message) = _grenadeSupport.TriggerSurroundExplosionTestAction(server, client, player, _rng, minInterval, maxInterval);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.Flashbang, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var blinded = _grenadeSupport.TriggerFlashbangAction(server, client, player, _rng);
             return new BridgeActionResponse
             {
                 Ok = true,
                 Action = actionName,
-                Message = "Cleared all unclaimed plugin encounter grids and active world objectives."
+                Message = $"Detonated flashbang substitute; disoriented {blinded} hostile NPC(s)."
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnExpeditionDrop, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message) = _worldOperationsDirector.SpawnExpeditionDropNow(server, client, player, _activeProfile, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnConvoy, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message) = _worldOperationsDirector.SpawnConvoyNow(server, player, _activeProfile, parameters, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnEnemyBunker, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message) = _worldOperationsDirector.SpawnEnemyBunkerNow(server, player, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.StartEvacuation, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message) = _worldOperationsDirector.StartEvacuationNow(server, client, player, _rng, parameters);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnVipRescue, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message) = _worldOperationsDirector.SpawnVipRescueNow(server, client, player, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnLandingPod, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message) = _worldOperationsDirector.SpawnLandingPodNow(server, client, player, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.GrantPlayerLoadout, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var effectiveLoadout = PlayerLoadoutProvisioner.ResolveFromActionParameters(parameters, _activeProfile.Player.Loadout);
+            var (ok, message) = _loadoutProvisioner.ProvisionLoadout(server, player, effectiveLoadout, "ManualAction");
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnWingman, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message) = _wingmanController.SpawnWingmanNow(server, client, player, _activeProfile.Campaign.Wingman, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.IssueWingmanOrder, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _wingmanController.IssueOrder(parameters);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnNemesis, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message) = _nemesisController.SpawnNemesisNow(server, client, player, parameters, _rng, preferSurvivingBoss: false);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ReloadSurvivingBoss, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message) = _nemesisController.SpawnNemesisNow(server, client, player, parameters, _rng, preferSurvivingBoss: true);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.CallRequisitionSupport, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message) = _nemesisController.CallRequisitionSupport(server, client, player, _activeProfile, _wingmanController, parameters, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ToggleNightVision, StringComparison.OrdinalIgnoreCase))
+        {
+            ActivateForLiveAction();
+            var (ok, message, _) = _nightStealthController.ToggleNightVision(client);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
             };
         }
 
@@ -761,14 +852,20 @@ internal sealed class CombatDirectorCoordinator
                      ?? _lastServerSession;
         _npcPatcher.DespawnPluginNpcs(server);
         RestorePreviousMutationsInternal(server, null, fullResetDirectors: true);
-        _hasPendingApply = true;
+        _hasPendingApply = _isSessionActivated;
     }
 
     public bool OnDefinitionSetPushedOnGameThread()
     {
+        EnsureRuntimeLoopScheduled();
+        if (!_isSessionActivated)
+        {
+            _hasPendingApply = false;
+            return false;
+        }
+
         var firstInBatch = !_hasPendingApply;
         _hasPendingApply = true;
-        EnsureRuntimeLoopScheduled();
         return firstInBatch;
     }
 
@@ -780,6 +877,9 @@ internal sealed class CombatDirectorCoordinator
         var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
         var dm = Singleton<DefinitionManager>.Instance;
         var worldReady = UpdateAndEvaluateWorldReadiness(coreScene, clientSession, serverSession, player, dm);
+        var isCreativeMode = worldReady && Se2WorldContextScanner.IsCreativeModeActive(serverSession, player);
+        _isCreativeModeActive = isCreativeMode;
+        _isBlockedByCreativeMode = isCreativeMode && !_activeProfile.Safety.AllowInCreativeWorlds;
 
         var spawner = worldReady ? Se2WorldContextScanner.TryFindComponent<NPCSpawnerSessionComponent>(serverSession) : null;
         var perception = worldReady ? Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession) : null;
@@ -841,6 +941,9 @@ internal sealed class CombatDirectorCoordinator
             InWorld = worldReady,
             IsWorldLoading = _isWorldLoading,
             WorldReadinessStatus = _worldReadinessStatus,
+            IsDirectorActive = _isSessionActivated && !_isBlockedByCreativeMode,
+            IsCreativeMode = _isCreativeModeActive,
+            IsBlockedByCreativeMode = _isBlockedByCreativeMode,
             HasClientSession = clientSession is not null,
             HasServerSession = serverSession is not null,
             HasDefinitionManager = dm is not null,
@@ -1022,8 +1125,11 @@ internal sealed class CombatDirectorCoordinator
                 _worldReadyCandidateSinceUtc = null;
                 _isWorldFullyReady = false;
                 _isWorldLoading = false;
+                _isCreativeModeActive = false;
+                _isBlockedByCreativeMode = false;
+                _loggedCreativeBlockForSession = false;
                 _worldReadinessStatus = "Main Menu";
-                _hasPendingApply = true;
+                _hasPendingApply = _isSessionActivated;
             }
 
             var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
@@ -1032,6 +1138,32 @@ internal sealed class CombatDirectorCoordinator
 
             if (worldReady && serverSession is { IsUnloading: false })
             {
+                var isCreativeMode = Se2WorldContextScanner.IsCreativeModeActive(serverSession, player);
+                _isCreativeModeActive = isCreativeMode;
+                _isBlockedByCreativeMode = isCreativeMode && !_activeProfile.Safety.AllowInCreativeWorlds;
+
+                if (_isBlockedByCreativeMode)
+                {
+                    PauseForCreativeModeOnGameThread(serverSession, clientSession);
+                    _hasPendingApply = false;
+                    if (!_loggedCreativeBlockForSession)
+                    {
+                        _loggedCreativeBlockForSession = true;
+                        BridgeDiagnosticsLogger.Info(
+                            "Coordinator",
+                            "Creative Mode detected and AllowInCreativeWorlds is disabled — Combat Director paused in Vanilla Standby.");
+                    }
+
+                    return;
+                }
+
+                _loggedCreativeBlockForSession = false;
+
+                if (!_isSessionActivated)
+                {
+                    return;
+                }
+
                 if (!ReferenceEquals(_lastServerSession, serverSession))
                 {
                     _lastServerSession = serverSession;
@@ -1110,9 +1242,32 @@ internal sealed class CombatDirectorCoordinator
         }
     }
 
+    private void ActivateForLiveAction()
+    {
+        _isSessionActivated = true;
+        _isBlockedByCreativeMode = false;
+        _loggedCreativeBlockForSession = false;
+    }
+
+    private void PauseForCreativeModeOnGameThread(Session? serverSession, Session? clientSession)
+    {
+        var hasActiveRuntimeState = _snapshots.Count > 0 ||
+                                    _npcPatcher.TrackedPluginNpcCount > 0 ||
+                                    _wingmanController.ActiveWingmenCount > 0 ||
+                                    _warDemoDirector.IsActive ||
+                                    _smokeAndWeatherDirector.ActiveSmokeCount > 0;
+        if (!hasActiveRuntimeState)
+        {
+            return;
+        }
+
+        _npcPatcher.DespawnPluginNpcs(serverSession);
+        RestorePreviousMutationsInternal(serverSession, clientSession, fullResetDirectors: true);
+    }
+
     private void TryApplyPendingOnGameThread()
     {
-        if (Singleton<DefinitionManager>.Instance is null || !_isWorldFullyReady) return;
+        if (!_isSessionActivated || _isBlockedByCreativeMode || Singleton<DefinitionManager>.Instance is null || !_isWorldFullyReady) return;
         ApplyProfileOnGameThread(_activeProfile, persistToDisk: false);
     }
 
@@ -1147,40 +1302,16 @@ internal sealed class CombatDirectorCoordinator
         if (!_isWorldFullyReady)
         {
             _isWorldFullyReady = true;
-            BridgeDiagnosticsLogger.Info("Coordinator", "World loading & stabilization complete — Combat Director ready for live operations.");
+            BridgeDiagnosticsLogger.Info(
+                "Coordinator",
+                _isSessionActivated
+                    ? "World loading & stabilization complete — Combat Director ready for live operations."
+                    : "World loading & stabilization complete — Combat Director standing by in Vanilla mode.");
         }
 
         _isWorldLoading = false;
         _worldReadinessStatus = "World Ready";
         return true;
-    }
-
-    private static CombatDirectorProfile LoadStartupProfile()
-    {
-        var path = GetActiveProfilePath();
-        try
-        {
-            if (!File.Exists(path))
-            {
-                return BuiltInCombatPresets.VanillaStandard;
-            }
-
-            var json = File.ReadAllText(path, Utf8NoBom);
-            if (string.IsNullOrWhiteSpace(json))
-            {
-                return BuiltInCombatPresets.VanillaStandard;
-            }
-
-            var loaded = JsonSerializer.Deserialize<CombatDirectorProfile>(json, CombatJsonOptions.Default);
-            return loaded is null
-                ? BuiltInCombatPresets.VanillaStandard
-                : CombatProfileSanitizer.Sanitize(loaded);
-        }
-        catch (Exception ex)
-        {
-            BridgeDiagnosticsLogger.Warn("Coordinator", $"Failed loading active profile from '{path}', falling back to Vanilla Standard.", ex);
-            return BuiltInCombatPresets.VanillaStandard;
-        }
     }
 
     private static void SaveActiveProfileToDisk(CombatDirectorProfile profile)

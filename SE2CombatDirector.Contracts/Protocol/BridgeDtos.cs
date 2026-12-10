@@ -164,6 +164,23 @@ public sealed record CombatTelemetrySnapshot
 
     public string? WorldReadinessStatus { get; init; }
 
+    /// <summary>
+    /// Indicates whether the user has explicitly activated Combat Director for this SE2 session
+    /// (<see langword="false"/> while in startup Vanilla Standby or after Reset).
+    /// </summary>
+    public bool? IsDirectorActive { get; init; }
+
+    /// <summary>
+    /// Indicates whether the currently loaded Space Engineers 2 world/player is in Creative Mode.
+    /// </summary>
+    public bool IsCreativeMode { get; init; }
+
+    /// <summary>
+    /// Indicates whether Combat Director is currently paused because the world is in Creative Mode
+    /// and <c>Safety.AllowInCreativeWorlds</c> is disabled.
+    /// </summary>
+    public bool IsBlockedByCreativeMode { get; init; }
+
     public bool HasClientSession { get; init; }
 
     public bool HasServerSession { get; init; }

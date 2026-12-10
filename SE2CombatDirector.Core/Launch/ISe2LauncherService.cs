@@ -70,4 +70,12 @@ public interface ISe2LauncherService
     bool IsSe2ProcessRunning() => false;
 
     IReadOnlyList<CompanionRegisteredPlugin> GetRegisteredCompanionPlugins() => [];
+
+    bool IsCompanionPluginCoLaunchEnabled() => true;
+
+    bool TrySetCompanionPluginCoLaunchEnabled(
+        bool enabled,
+        string? pluginDllPathOverride = null,
+        int? defaultPort = null,
+        string buildConfiguration = "Release") => false;
 }

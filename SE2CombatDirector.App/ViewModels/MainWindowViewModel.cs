@@ -43,7 +43,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private bool _isSyncingSelection;
     private bool _initialized;
     private bool _wasBridgeConnected;
-    private bool _pendingAutoSyncOnConnect;
     private int _disposed;
     private string _activePresetId = BuiltInCombatPresets.VanillaStandardId;
     private string _activeProfileName = BuiltInCombatPresets.VanillaStandard.ProfileName;
@@ -534,7 +533,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 {
                     HasUnsavedEdits = false;
                     var warn = reportWarnings.Count > 0 ? $" ({reportWarnings[0]})" : string.Empty;
-                    StatusMessage = $"Saved '{savedOffline.ProfileName}' to active-profile.json (SE2 offline — plugin loads it automatically on launch).{warn}";
+                    StatusMessage = $"Saved '{savedOffline.ProfileName}' to active-profile.json (SE2 offline — SE2 starts in Vanilla Standby; click Apply Live once in-world to activate).{warn}";
                 });
                 return;
             }
@@ -717,7 +716,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
+        var allowCreative = SquadsAndModes.AllowInCreativeWorlds;
         var rolled = BuiltInCombatPresets.RollChaosEncounter();
+        rolled = rolled with
+        {
+            Safety = rolled.Safety with { AllowInCreativeWorlds = allowCreative }
+        };
         await _uiDispatcher.InvokeAsync(() =>
         {
             LoadProfileIntoViewModels(rolled, syncPresetSelection: true, markUnsaved: false);
@@ -807,9 +811,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             const string menuGuidance =
                 "Space Engineers 2 is running, but you must enter a game to use Combat Director.\n\n" +
-                "Load or start any survival or creative world — once 'Connected · In World' turns green, click 'WAR DEMO'!";
+                "Load or start a Survival world (or enable Creative worlds in Squads & Modes) — once connected in-world, click 'WAR DEMO'!";
             _errorDialogService.ShowWarning("WAR DEMO — Enter a Game First", menuGuidance);
             StatusMessage = "Space Engineers 2 is running, but you must enter a game to start WAR DEMO.";
+            return;
+        }
+
+        if (Bridge.IsCreativeMode && !SquadsAndModes.AllowInCreativeWorlds)
+        {
+            const string creativeGuidance =
+                "Combat Director is blocked in Creative worlds by default so Creative ship-building worlds stay clean.\n\n" +
+                "Load a Survival world, or enable 'Allow Combat Director in Creative worlds' under Squads & Modes -> Safety Guardrails to run WAR DEMO here.";
+            _errorDialogService.ShowWarning("WAR DEMO — Blocked in Creative World", creativeGuidance);
+            StatusMessage = "WAR DEMO blocked in Creative world — enable 'Allow Combat Director in Creative worlds' under Squads & Modes -> Safety Guardrails first.";
             return;
         }
 
@@ -835,12 +849,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         var userSurroundInterval = SmokeWeatherGrenades.SurroundExplosionTestIntervalSeconds.ToStatSetting();
+        var allowCreative = SquadsAndModes.AllowInCreativeWorlds;
         var demoProfile = BuiltInCombatPresets.CreateWarDemoProfile();
         demoProfile = demoProfile with
         {
             Grenades = demoProfile.Grenades with
             {
                 SurroundExplosionTestIntervalSeconds = userSurroundInterval
+            },
+            Safety = demoProfile.Safety with
+            {
+                AllowInCreativeWorlds = allowCreative
             }
         };
         await _uiDispatcher.InvokeAsync(() =>
@@ -1511,69 +1530,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         });
     }
 
-    private async Task TryAutoSyncProfileOnConnectAsync()
-    {
-        if (Volatile.Read(ref _disposed) != 0 || Bridge.IsBusy || IsApplyCountdownRunning)
-        {
-            return;
-        }
-
-        try
-        {
-            CombatDirectorProfile current = null!;
-            var hadUnsaved = false;
-            await _uiDispatcher.InvokeAsync(() =>
-            {
-                current = CombatProfileSanitizer.Sanitize(BuildCurrentProfile());
-                hadUnsaved = HasUnsavedEdits;
-            });
-
-            var isCurrentVanilla = !hadUnsaved &&
-                                   string.Equals(current.PresetId, BuiltInCombatPresets.VanillaStandardId, StringComparison.OrdinalIgnoreCase);
-            if (isCurrentVanilla)
-            {
-                return;
-            }
-
-            var remoteState = await _bridgeClient.GetActiveBridgeProfileAsync();
-            var remoteIsVanilla = remoteState is { Ok: true, Profile: { } remote } &&
-                                  string.Equals(remote.PresetId, BuiltInCombatPresets.VanillaStandardId, StringComparison.OrdinalIgnoreCase);
-
-            if (!hadUnsaved && !remoteIsVanilla)
-            {
-                return;
-            }
-
-            if (Bridge.IsBusy || IsApplyCountdownRunning || !Bridge.IsConnected)
-            {
-                return;
-            }
-
-            await _uiDispatcher.InvokeAsync(() => Bridge.IsBusy = true);
-            try
-            {
-                var saved = await _profileStore.SaveActiveProfileAsync(current);
-                var applyResult = await _bridgeClient.ApplyProfileAsync(saved, persistToDisk: true);
-                await Bridge.RefreshTelemetryAfterBridgeMutationAsync();
-                if (applyResult.Ok)
-                {
-                    await _uiDispatcher.InvokeAsync(() =>
-                    {
-                        HasUnsavedEdits = false;
-                        StatusMessage = $"Connected & synced '{saved.ProfileName}' live to Space Engineers 2.";
-                    });
-                }
-            }
-            finally
-            {
-                _uiDispatcher.InvokeOrPost(() => Bridge.IsBusy = false);
-            }
-        }
-        catch
-        {
-        }
-    }
-
     private void OnBridgePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(BridgeConnectionViewModel.IsBusy))
@@ -1585,15 +1541,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             StartWarDemoCommand.NotifyCanExecuteChanged();
             ResetBackToStandardCommand.NotifyCanExecuteChanged();
             DeleteSelectedCustomPresetCommand.NotifyCanExecuteChanged();
-
-            if (!Bridge.IsBusy && _pendingAutoSyncOnConnect)
-            {
-                _pendingAutoSyncOnConnect = false;
-                if (Bridge.IsConnected)
-                {
-                    _ = TryAutoSyncProfileOnConnectAsync();
-                }
-            }
         }
         else if (e.PropertyName == nameof(BridgeConnectionViewModel.IsConnected))
         {
@@ -1601,18 +1548,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (!_wasBridgeConnected && isNowConnected)
             {
                 IsLiveDrawerOpen = true;
-                if (Bridge.IsBusy)
-                {
-                    _pendingAutoSyncOnConnect = true;
-                }
-                else
-                {
-                    _ = TryAutoSyncProfileOnConnectAsync();
-                }
-            }
-            else if (!isNowConnected)
-            {
-                _pendingAutoSyncOnConnect = false;
             }
 
             _wasBridgeConnected = isNowConnected;

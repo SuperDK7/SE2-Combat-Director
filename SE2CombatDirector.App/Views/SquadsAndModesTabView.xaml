@@ -181,6 +181,11 @@
                               IsChecked="{Binding DespawnPluginNpcsOnSaveOrUnload, Mode=TwoWay}"
                               Margin="0,3"
                               ToolTip="Ensures clean vanilla saves with zero lingering plugin entities." />
+                    <CheckBox x:Name="AllowInCreativeWorldsCheckBox"
+                              Content="Allow Combat Director in Creative worlds"
+                              IsChecked="{Binding AllowInCreativeWorlds, Mode=TwoWay}"
+                              Margin="0,3"
+                              ToolTip="Off by default so Creative ship-building worlds stay clean (no wingmen, loadouts, or NPCs). Enable only if you want to run Combat Director or WAR DEMO in Creative mode." />
                 </StackPanel>
 
                 <controls:StatRowControl DataContext="{Binding MaxActivePluginNpcsStat}" />

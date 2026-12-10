@@ -103,7 +103,7 @@ public sealed class Se2CombatDirectorPlugin : IPlugin, IDisposable
     private void OnGameReady()
     {
         _coordinator?.OnDefinitionSetPushedOnGameThread();
-        BridgeDiagnosticsLogger.Info("CombatDirectorPlugin", "SE2 application ready; Combat Director runtime loop active.");
+        BridgeDiagnosticsLogger.Info("CombatDirectorPlugin", "SE2 application ready; Combat Director bridge listening in Vanilla Standby mode.");
     }
 
     private void OnDefinitionSetPushed()

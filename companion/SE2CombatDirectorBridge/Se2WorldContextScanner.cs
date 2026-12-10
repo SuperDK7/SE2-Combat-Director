@@ -17,6 +17,7 @@ using Keen.Game2.Simulation.GameSystems.AI.NPC;
 using Keen.Game2.Simulation.GameSystems.Antennas;
 using Keen.Game2.Simulation.GameSystems.Identities;
 using Keen.Game2.Simulation.GameSystems.Ownership;
+using Keen.Game2.Simulation.GameSystems.Player;
 using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
 using Keen.Game2.Simulation.RuntimeSystems.Saves;
 using Keen.Game2.Simulation.WorldObjects.Characters;
@@ -867,5 +868,76 @@ internal static class Se2WorldContextScanner
         }
 
         return new WorldReadinessEvaluation(false, true, "World Ready");
+    }
+
+    /// <summary>
+    /// Checks SE2's <see cref="GameModeSessionComponent"/> to determine whether the loaded world
+    /// (global Creative mode or local player Creative mode) is currently in Creative Mode.
+    /// </summary>
+    public static bool IsCreativeModeActive(Session? serverSession, PlayerContextInfo player)
+    {
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return false;
+        }
+
+        var gameMode = TryFindComponent<GameModeSessionComponent>(serverSession);
+        if (gameMode is null)
+        {
+            return false;
+        }
+
+        if (gameMode.CreativeGlobal)
+        {
+            return true;
+        }
+
+        if (player.CharacterEntity is { } characterEntity &&
+            Se2DefinitionHelper.IsEntityInServerScene(serverSession, characterEntity))
+        {
+            try
+            {
+                if (gameMode.IsCreative(characterEntity))
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        if (player.PilotedGrid?.Entity is { } gridEntity &&
+            Se2DefinitionHelper.IsEntityInServerScene(serverSession, gridEntity))
+        {
+            try
+            {
+                if (gameMode.IsCreative(gridEntity))
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        var ownership = TryFindComponent<OwnershipSessionComponent>(serverSession);
+        if (ownership is not null)
+        {
+            try
+            {
+                var defaultOwner = ownership.GetDefaultOwner();
+                if (gameMode.IsCreative(defaultOwner) || gameMode.IsPersonalCreative(defaultOwner))
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return false;
     }
 }
