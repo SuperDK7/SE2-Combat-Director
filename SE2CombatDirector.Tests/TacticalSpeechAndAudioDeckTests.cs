@@ -242,6 +242,32 @@ public sealed class TacticalSpeechAndAudioDeckTests
         }
     }
 
+    [Fact]
+    public async Task WindowsOneCoreSpeechSynthesizer_RapidConstructSynthesizeAndDispose_NeverThrowsOnBackgroundThread()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var tasks = new List<Task<SynthesizedSpeechResult?>>();
+        for (var i = 0; i < 8; i++)
+        {
+            using var synth = new WindowsOneCoreSpeechSynthesizer();
+            if (i % 2 == 0)
+            {
+                tasks.Add(synth.SynthesizeWavAsync("Rapid dispose safety check.", TacticalVoicePersona.WarAnnouncerMale));
+            }
+        }
+
+        foreach (var task in tasks)
+        {
+            _ = await task;
+        }
+
+        await Task.Delay(550);
+    }
+
     private sealed class RecordingSpeechSynthesizer : ITacticalSpeechSynthesizer
     {
         public IReadOnlyList<InstalledVoiceSummary> DiscoveredVoices { get; } =

@@ -311,12 +311,14 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
         _cts.Cancel();
         TrySignalWorker();
 
+        var workerStopped = false;
         try
         {
-            _speechWorkerTask.Wait(millisecondsTimeout: 300);
+            workerStopped = _speechWorkerTask.Wait(millisecondsTimeout: 500);
         }
         catch
         {
+            workerStopped = _speechWorkerTask.IsCompleted;
         }
 
         RunOnPlayerDispatcher(() =>
@@ -331,8 +333,11 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
             _speechSynthesizer.Dispose();
         }
 
-        _cts.Dispose();
-        _workerSignal.Dispose();
+        if (workerStopped)
+        {
+            try { _cts.Dispose(); } catch { }
+            try { _workerSignal.Dispose(); } catch { }
+        }
     }
 
     private void UpdateMusicAndWindState(string normalizedState)
@@ -456,7 +461,7 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
             {
                 await _workerSignal.WaitAsync(ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
             {
                 break;
             }
@@ -533,7 +538,7 @@ public sealed class WpfTacticalAudioService : ITacticalAudioService
                     PlayProcessedWavOnComms(finalWav, label);
                     await Task.Delay(120, ct).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
+                catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
                 {
                     break;
                 }

@@ -85,8 +85,10 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
     private readonly IReadOnlyList<InstalledVoiceSummary> _maleVoices;
     private readonly Dictionary<TacticalVoicePersona, PersonaVoiceBinding> _personaBindings;
     private readonly BlockingCollection<SpeechWorkItem> _workQueue = new(boundedCapacity: 16);
-    private readonly Thread? _staThread;
+    private readonly object _workerStartGate = new();
+    private Thread? _staThread;
     private int _disposed;
+    private int _workQueueDisposed;
 
     public WindowsOneCoreSpeechSynthesizer()
     {
@@ -94,17 +96,6 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
         _femaleVoices = OrderFemaleVoices(_allVoices);
         _maleVoices = OrderMaleVoices(_allVoices);
         _personaBindings = BuildPersonaBindings(_femaleVoices, _maleVoices, _allVoices);
-
-        if (_allVoices.Count > 0)
-        {
-            _staThread = new Thread(RunStaComLoop)
-            {
-                Name = "SE2CD-OneCoreSpeech-STA",
-                IsBackground = true
-            };
-            _staThread.SetApartmentState(ApartmentState.STA);
-            _staThread.Start();
-        }
     }
 
     public IReadOnlyList<InstalledVoiceSummary> DiscoveredVoices => _allVoices;
@@ -149,6 +140,11 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
         var tcs = new TaskCompletionSource<SynthesizedSpeechResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var item = new SpeechWorkItem(clean, persona, useBriskDemoCadence, cancellationToken, tcs);
 
+        if (!EnsureStaWorkerStarted())
+        {
+            return Task.FromResult<SynthesizedSpeechResult?>(null);
+        }
+
         try
         {
             if (!_workQueue.TryAdd(item))
@@ -156,9 +152,14 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
                 return Task.FromResult<SynthesizedSpeechResult?>(null);
             }
         }
-        catch (InvalidOperationException)
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
         {
             return Task.FromResult<SynthesizedSpeechResult?>(null);
+        }
+
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            DrainQueueOnUnavailable();
         }
 
         return tcs.Task;
@@ -179,15 +180,76 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
         {
         }
 
+        DrainQueueOnUnavailable();
+
+        Thread? thread;
+        lock (_workerStartGate)
+        {
+            thread = _staThread;
+        }
+
+        var joined = thread is null;
+        if (thread is not null)
+        {
+            try
+            {
+                joined = thread.Join(millisecondsTimeout: 1000);
+            }
+            catch
+            {
+            }
+        }
+
+        if (joined)
+        {
+            DisposeWorkQueueOnce();
+        }
+    }
+
+    private bool EnsureStaWorkerStarted()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || _allVoices.Count == 0)
+        {
+            return false;
+        }
+
+        lock (_workerStartGate)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return false;
+            }
+
+            if (_staThread is null)
+            {
+                var thread = new Thread(RunStaComLoop)
+                {
+                    Name = "SE2CD-OneCoreSpeech-STA",
+                    IsBackground = true
+                };
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.Start();
+                _staThread = thread;
+            }
+
+            return true;
+        }
+    }
+
+    private void DisposeWorkQueueOnce()
+    {
+        if (Interlocked.Exchange(ref _workQueueDisposed, 1) != 0)
+        {
+            return;
+        }
+
         try
         {
-            _staThread?.Join(millisecondsTimeout: 400);
+            _workQueue.Dispose();
         }
         catch
         {
         }
-
-        _workQueue.Dispose();
     }
 
     public static IReadOnlyList<InstalledVoiceSummary> DiscoverInstalledVoices()
@@ -346,6 +408,12 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
 
         try
         {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                DrainQueueOnUnavailable();
+                return;
+            }
+
             var voiceType = Type.GetTypeFromProgID("SAPI.SpVoice");
             var tokenType = Type.GetTypeFromProgID("SAPI.SpObjectToken");
             var streamType = Type.GetTypeFromProgID("SAPI.SpMemoryStream");
@@ -460,14 +528,26 @@ public sealed class WindowsOneCoreSpeechSynthesizer : ITacticalSpeechSynthesizer
             }
 
             SafeReleaseComObject(spVoice);
+
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                DrainQueueOnUnavailable();
+                DisposeWorkQueueOnce();
+            }
         }
     }
 
     private void DrainQueueOnUnavailable()
     {
-        while (_workQueue.TryTake(out var pending))
+        try
         {
-            pending.Completion.TrySetResult(null);
+            while (_workQueue.TryTake(out var pending))
+            {
+                pending.Completion.TrySetResult(null);
+            }
+        }
+        catch
+        {
         }
     }
 
