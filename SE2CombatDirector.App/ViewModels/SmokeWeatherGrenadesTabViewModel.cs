@@ -139,6 +139,16 @@ public sealed class SmokeWeatherGrenadesTabViewModel : SettingsSectionViewModelB
             gr.SimulatedExplosionScatterMeters,
             2.0, 20.0, tickStep: 0.5, hardMin: 1.5, hardMax: 40.0, decimalPlaces: 1);
 
+        SurroundExplosionTestIntervalSeconds = RegisterStat(
+            "360° Test Blast Interval",
+            "s",
+            "Randomized delay range between blasts during the 60-second 360° surround explosion test (default 0.5–3.0 s; raise up to 15 s for slower pacing).",
+            gr.SurroundExplosionTestIntervalSeconds,
+            0.5, 15.0, tickStep: 0.5, hardMin: 0.5, hardMax: 15.0, decimalPlaces: 1);
+        SurroundExplosionTestIntervalSeconds.Changed += () =>
+            Bridge?.UpdateSurroundExplosionTestInterval(SurroundExplosionTestIntervalSeconds.ToStatSetting());
+        Bridge?.UpdateSurroundExplosionTestInterval(gr.SurroundExplosionTestIntervalSeconds);
+
         _enableNpcNativeFlashbangs = gr.EnableNpcNativeFlashbangs;
         _npcNativeFlashbangSharePercent = gr.NpcNativeFlashbangSharePercent;
         _stripVanillaNpcGrenadesWhenDisabled = gr.StripVanillaNpcGrenadesWhenDisabled;
@@ -170,7 +180,7 @@ public sealed class SmokeWeatherGrenadesTabViewModel : SettingsSectionViewModelB
         Bridge?.SurroundExplosionTestButtonText ?? "Test 360° Surround Explosions (60s)";
 
     public string TriggerSurroundExplosionTestToolTip =>
-        Bridge?.TriggerSurroundExplosionTestToolTip ?? "Start a 60-second 360° surround explosion audio test (10–40 m away every 3–10 s; zero craters & grid-safe) when connected to SE2.";
+        Bridge?.TriggerSurroundExplosionTestToolTip ?? "Start a 60-second 360° surround explosion audio test (10–40 m away every 0.5–3.0 s; zero craters & grid-safe) when connected to SE2.";
 
     public override string SectionKey => "smoke-weather";
 
@@ -219,6 +229,7 @@ public sealed class SmokeWeatherGrenadesTabViewModel : SettingsSectionViewModelB
     public StatSettingViewModel FlashbangDurationSeconds { get; }
     public StatSettingViewModel FlashbangRadiusMeters { get; }
     public StatSettingViewModel SimulatedExplosionScatterMeters { get; }
+    public StatSettingViewModel SurroundExplosionTestIntervalSeconds { get; }
     public StatSettingViewModel NpcNativeFlashbangSharePercentStat { get; }
 
     public bool EnableNpcSmoke
@@ -450,6 +461,8 @@ public sealed class SmokeWeatherGrenadesTabViewModel : SettingsSectionViewModelB
             ExplosionRadiusScale = grenades.ExplosionRadiusScale;
             DisableVoxelCraterDamage = grenades.DisableVoxelCraterDamage;
             MaxRocketVoxelHardness = grenades.MaxRocketVoxelHardness;
+            SurroundExplosionTestIntervalSeconds.Load(grenades.SurroundExplosionTestIntervalSeconds);
+            Bridge?.UpdateSurroundExplosionTestInterval(SurroundExplosionTestIntervalSeconds.ToStatSetting());
             OnPropertyChanged(nameof(EnableNpcFragSubstitute));
             OnPropertyChanged(nameof(CanEditGrenadeVoxelHardness));
             OnPropertyChanged(nameof(CanEditRocketVoxelHardness));
@@ -495,6 +508,7 @@ public sealed class SmokeWeatherGrenadesTabViewModel : SettingsSectionViewModelB
         DisableJetpackExplosionVoxelDamage = DisableJetpackExplosionVoxelDamage,
         ExplosionRadiusScale = ExplosionRadiusScale,
         DisableVoxelCraterDamage = DisableVoxelCraterDamage,
-        MaxRocketVoxelHardness = MaxRocketVoxelHardness
+        MaxRocketVoxelHardness = MaxRocketVoxelHardness,
+        SurroundExplosionTestIntervalSeconds = SurroundExplosionTestIntervalSeconds.ToStatSetting()
     };
 }

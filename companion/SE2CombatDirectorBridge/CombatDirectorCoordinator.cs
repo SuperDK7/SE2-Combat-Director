@@ -519,7 +519,9 @@ internal sealed class CombatDirectorCoordinator
 
         if (string.Equals(actionName, BridgeProtocolConstants.Actions.SurroundExplosionTest, StringComparison.OrdinalIgnoreCase))
         {
-            var (ok, message) = _grenadeSupport.TriggerSurroundExplosionTestAction(server, client, player, _rng);
+            var minInterval = Se2DefinitionHelper.TryReadDouble(parameters, "minIntervalSeconds");
+            var maxInterval = Se2DefinitionHelper.TryReadDouble(parameters, "maxIntervalSeconds");
+            var (ok, message) = _grenadeSupport.TriggerSurroundExplosionTestAction(server, client, player, _rng, minInterval, maxInterval);
             return new BridgeActionResponse
             {
                 Ok = ok,

@@ -292,6 +292,8 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [NotifyPropertyChangedFor(nameof(SurroundExplosionTestShortButtonText))]
     private int? _surroundExplosionTestRemainingSeconds;
 
+    private StatSetting _surroundExplosionTestInterval = StatSetting.Random(0.5, 3.0);
+
     public BridgeConnectionViewModel(
         ICombatBridgeClient bridgeClient,
         ISe2LauncherService launcherService,
@@ -375,11 +377,39 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     public string TriggerSurroundExplosionTestToolTip => BuildDirectorActionToolTip(
         IsSurroundExplosionTestActive
             ? "Click to stop the active 60-second 360° surround explosion audio test early."
-            : "Start a 60-second 360° surround explosion audio test (10–40 m away at random angles every 3–10 s; zero craters & grid-safe).");
+            : $"Start a 60-second 360° surround explosion audio test (10–40 m away at random angles {FormatSurroundIntervalLabel()}; zero craters & grid-safe).");
 
     public string ToggleNightVisionToolTip => BuildDirectorActionToolTip("Toggle SE2 4.1.1 Tactical Suit Night Vision via NightVisionSessionComponent.");
 
     public string NightVisionStatusText => IsNightVisionActive ? "NV ON" : "NV OFF";
+
+    public void UpdateSurroundExplosionTestInterval(StatSetting? interval)
+    {
+        _surroundExplosionTestInterval = interval ?? StatSetting.Random(0.5, 3.0);
+        OnPropertyChanged(nameof(TriggerSurroundExplosionTestToolTip));
+    }
+
+    private (double MinSeconds, double MaxSeconds) ResolveSurroundIntervalBounds()
+    {
+        var setting = _surroundExplosionTestInterval;
+        if (setting.Mode == StatSettingMode.Random)
+        {
+            var min = Math.Clamp(setting.Min, 0.5, 15.0);
+            var max = Math.Clamp(setting.Max, 0.5, 15.0);
+            return min <= max ? (min, max) : (max, min);
+        }
+
+        var fixedVal = Math.Clamp(setting.Value, 0.5, 15.0);
+        return (fixedVal, fixedVal);
+    }
+
+    private string FormatSurroundIntervalLabel()
+    {
+        var (min, max) = ResolveSurroundIntervalBounds();
+        return Math.Abs(max - min) <= 0.01
+            ? $"every {min:0.0} s"
+            : $"every {min:0.0}–{max:0.0} s";
+    }
 
     public void UpdateMaxNpcCapDisplay(int maxCap) =>
         MaxActivePluginNpcs = Math.Clamp(maxCap, BridgeProtocolConstants.MinActiveNpcCap, BridgeProtocolConstants.MaxActiveNpcCap);
@@ -729,13 +759,28 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         RunBridgeActionAsync(BridgeProtocolConstants.Actions.TriggerGrenadeExplosion, "Triggering simulated ground grenade explosion...", cancellationToken);
 
     [RelayCommand(CanExecute = nameof(CanRunWorldDirectorActions))]
-    private Task TriggerSurroundExplosionTestAsync(CancellationToken cancellationToken) =>
-        RunBridgeActionAsync(
+    private Task TriggerSurroundExplosionTestAsync(CancellationToken cancellationToken)
+    {
+        if (IsSurroundExplosionTestActive)
+        {
+            return RunBridgeActionAsync(
+                BridgeProtocolConstants.Actions.SurroundExplosionTest,
+                "Stopping 360° surround explosion test...",
+                cancellationToken);
+        }
+
+        var (minSec, maxSec) = ResolveSurroundIntervalBounds();
+        var parameters = JsonSerializer.SerializeToElement(new
+        {
+            minIntervalSeconds = Math.Round(minSec, 2),
+            maxIntervalSeconds = Math.Round(maxSec, 2)
+        });
+        return RunBridgeActionAsync(
             BridgeProtocolConstants.Actions.SurroundExplosionTest,
-            IsSurroundExplosionTestActive
-                ? "Stopping 360° surround explosion test..."
-                : "Starting 60s 360° surround explosion test (10–40 m, every 3–10 s)...",
-            cancellationToken);
+            $"Starting 60s 360° surround explosion test (10–40 m, {FormatSurroundIntervalLabel()})...",
+            cancellationToken,
+            parameters);
+    }
 
     [RelayCommand(CanExecute = nameof(CanRunWorldDirectorActions))]
     private Task SpawnExpeditionDropAsync(CancellationToken cancellationToken) =>

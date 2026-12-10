@@ -571,6 +571,34 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.Contains("enter a game", vm.StatusMessage, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task SurroundExplosionTestInterval_DefaultsToUltraFastRandomAndForwardsLiveBoundsInActionPayload()
+    {
+        var store = new ProfileStore(TimeProvider.System, _tempDir);
+        var bridge = new StubBridgeClient(isReachable: true) { InWorld = true };
+        using var vm = CreateViewModel(store, bridge, new StubLauncherService());
+        vm.Bridge.AutoPollTelemetry = false;
+        await vm.InitializeAsync();
+
+        var intervalVm = vm.SmokeWeatherGrenades.SurroundExplosionTestIntervalSeconds;
+        Assert.True(intervalVm.IsRandomized);
+        Assert.Equal(0.5, intervalVm.Min);
+        Assert.Equal(3.0, intervalVm.Max);
+        Assert.Contains("0.5–3.0 s", vm.Bridge.TriggerSurroundExplosionTestToolTip, StringComparison.Ordinal);
+
+        // User slows pacing down to random 2.0–12.0 s -> tooltip & action payload immediately reflect it.
+        intervalVm.Max = 12.0;
+        intervalVm.Min = 2.0;
+        Assert.Contains("2.0–12.0 s", vm.Bridge.TriggerSurroundExplosionTestToolTip, StringComparison.Ordinal);
+
+        await vm.Bridge.TriggerSurroundExplosionTestCommand.ExecuteAsync(null);
+        Assert.Single(bridge.InvokedActions);
+        Assert.Equal(BridgeProtocolConstants.Actions.SurroundExplosionTest, bridge.InvokedActions[0].Action);
+        var payload = Assert.IsType<System.Text.Json.JsonElement>(bridge.InvokedActions[0].Parameters);
+        Assert.Equal(2.0, payload.GetProperty("minIntervalSeconds").GetDouble());
+        Assert.Equal(12.0, payload.GetProperty("maxIntervalSeconds").GetDouble());
+    }
+
     private static MainWindowViewModel CreateViewModel(
         IProfileStore store,
         ICombatBridgeClient bridge,
@@ -662,6 +690,7 @@ public sealed class MainWindowViewModelTests : IDisposable
         public string? WorldReadinessStatus { get; set; }
         public CombatDirectorProfile? ActiveRemoteProfile { get; set; }
         public List<CombatDirectorProfile> AppliedProfiles { get; } = [];
+        public List<(string Action, object? Parameters)> InvokedActions { get; } = [];
         public CombatBridgeClientOptions CurrentOptions { get; private set; } = new();
         public bool HasExplicitBearerTokenOverride => !string.IsNullOrWhiteSpace(CurrentOptions.BearerToken);
         public string? LaunchSessionToken { get; private set; }
@@ -714,8 +743,11 @@ public sealed class MainWindowViewModelTests : IDisposable
         public Task<BridgeActionResponse> InvokeActionAsync(
             string actionName,
             object? parameters = null,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(new BridgeActionResponse { Ok = IsReachable, Action = actionName });
+            CancellationToken cancellationToken = default)
+        {
+            InvokedActions.Add((actionName, parameters));
+            return Task.FromResult(new BridgeActionResponse { Ok = IsReachable, Action = actionName });
+        }
 
         public Task<BridgeActionResponse> RunSpikeProbeAsync(
             string testId,

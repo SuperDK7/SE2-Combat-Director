@@ -43,8 +43,10 @@ internal sealed class GrenadeSupport
     private const double SurroundTestDurationSeconds = 60.0;
     private const double SurroundTestMinDistanceMeters = 10.0;
     private const double SurroundTestMaxDistanceMeters = 40.0;
-    private const double SurroundTestMinIntervalSeconds = 3.0;
-    private const double SurroundTestMaxIntervalSeconds = 10.0;
+    private const double SurroundTestHardMinIntervalSeconds = 0.5;
+    private const double SurroundTestHardMaxIntervalSeconds = 15.0;
+    private const double SurroundTestDefaultMinIntervalSeconds = 0.5;
+    private const double SurroundTestDefaultMaxIntervalSeconds = 3.0;
     private static readonly Guid GrenadeWardenThrowGateWaitNodeId = new("e338603a-b8c6-457e-87a8-49512a3aeef1");
 
     private readonly VanillaDefinitionSnapshotStore _snapshots;
@@ -68,6 +70,9 @@ internal sealed class GrenadeSupport
     private DateTime? _surroundTestEndsAtUtc;
     private DateTime _nextSurroundTestShotAtUtc = DateTime.MinValue;
     private int _surroundTestShotsFired;
+    private int _surroundTestGeneration;
+    private bool _surroundTestDelayedShotScheduled;
+    private (double MinSeconds, double MaxSeconds)? _surroundTestIntervalOverride;
 
     public GrenadeSupport(
         VanillaDefinitionSnapshotStore snapshots,
@@ -398,7 +403,9 @@ internal sealed class GrenadeSupport
         Session? serverSession,
         Session? clientSession,
         Se2WorldContextScanner.PlayerContextInfo player,
-        Random rng)
+        Random rng,
+        double? minIntervalSeconds = null,
+        double? maxIntervalSeconds = null)
     {
         if (IsSurroundExplosionTestActive)
         {
@@ -413,30 +420,58 @@ internal sealed class GrenadeSupport
             return (false, "Cannot start 360° surround explosion test — load into a Space Engineers 2 world first.");
         }
 
+        if (minIntervalSeconds.HasValue || maxIntervalSeconds.HasValue)
+        {
+            var rawMin = minIntervalSeconds ?? maxIntervalSeconds ?? SurroundTestDefaultMinIntervalSeconds;
+            var rawMax = maxIntervalSeconds ?? minIntervalSeconds ?? SurroundTestDefaultMaxIntervalSeconds;
+            var clampedMin = Math.Clamp(rawMin, SurroundTestHardMinIntervalSeconds, SurroundTestHardMaxIntervalSeconds);
+            var clampedMax = Math.Clamp(rawMax, SurroundTestHardMinIntervalSeconds, SurroundTestHardMaxIntervalSeconds);
+            if (clampedMin > clampedMax)
+            {
+                (clampedMin, clampedMax) = (clampedMax, clampedMin);
+            }
+
+            _surroundTestIntervalOverride = (clampedMin, clampedMax);
+        }
+        else
+        {
+            _surroundTestIntervalOverride = null;
+        }
+
+        var (activeMin, activeMax) = ResolveActiveSurroundIntervalBounds();
+        var paceLabel = Math.Abs(activeMax - activeMin) <= 0.01
+            ? $"every {activeMin:0.0} s"
+            : $"every {activeMin:0.0}–{activeMax:0.0} s randomly";
+
         var now = DateTime.UtcNow;
+        _surroundTestGeneration++;
         _surroundTestEndsAtUtc = now.AddSeconds(SurroundTestDurationSeconds);
         _surroundTestShotsFired = 0;
 
         var firstFired = TryFireSurroundTestExplosion(serverSession, clientSession, player, rng, out var firstDistMeters);
         var nextDelay = RollSurroundTestIntervalSeconds(rng);
         _nextSurroundTestShotAtUtc = now.AddSeconds(nextDelay);
+        ScheduleNextSurroundTestShot(_surroundTestGeneration, TimeSpan.FromSeconds(nextDelay));
 
         BridgeDiagnosticsLogger.Info(
             "Explosions",
-            $"Started 60s 360° surround explosion test (10-40m, 3-10s random, zero craters + protect grids; firstFired={firstFired}, firstDist={firstDistMeters:0.0}m, nextIn={nextDelay:0.0}s).");
+            $"Started 60s 360° surround explosion test (10-40m, {paceLabel}, zero craters + protect grids; firstFired={firstFired}, firstDist={firstDistMeters:0.0}m, nextIn={nextDelay:0.0}s).");
 
         var firstSummary = firstFired
             ? $"first blast at {firstDistMeters:0} m"
             : "waiting for next clear spot";
         return (
             true,
-            $"Started 60s 360° surround explosion test (10–40 m away, every 3–10 s randomly, zero craters & grid protection; {firstSummary}, next in {nextDelay:0.0}s). Click again to stop early.");
+            $"Started 60s 360° surround explosion test (10–40 m away, {paceLabel}, zero craters & grid protection; {firstSummary}, next in {nextDelay:0.0}s). Click again to stop early.");
     }
 
     public void StopSurroundExplosionTest()
     {
+        _surroundTestGeneration++;
         _surroundTestEndsAtUtc = null;
         _nextSurroundTestShotAtUtc = DateTime.MinValue;
+        _surroundTestDelayedShotScheduled = false;
+        _surroundTestIntervalOverride = null;
     }
 
     public void ClearTrackedState(Session? serverSession)
@@ -466,8 +501,76 @@ internal sealed class GrenadeSupport
         StopSurroundExplosionTest();
     }
 
-    private static double RollSurroundTestIntervalSeconds(Random rng) =>
-        SurroundTestMinIntervalSeconds + (rng.NextDouble() * (SurroundTestMaxIntervalSeconds - SurroundTestMinIntervalSeconds));
+    private (double MinSeconds, double MaxSeconds) ResolveActiveSurroundIntervalBounds()
+    {
+        if (_surroundTestIntervalOverride is { } ov)
+        {
+            return ov;
+        }
+
+        var setting = _settings.SurroundExplosionTestIntervalSeconds;
+        if (setting is null)
+        {
+            return (SurroundTestDefaultMinIntervalSeconds, SurroundTestDefaultMaxIntervalSeconds);
+        }
+
+        if (setting.Mode == StatSettingMode.Random)
+        {
+            var min = Math.Clamp(setting.Min, SurroundTestHardMinIntervalSeconds, SurroundTestHardMaxIntervalSeconds);
+            var max = Math.Clamp(setting.Max, SurroundTestHardMinIntervalSeconds, SurroundTestHardMaxIntervalSeconds);
+            return min <= max ? (min, max) : (max, min);
+        }
+
+        var fixedVal = Math.Clamp(setting.Value, SurroundTestHardMinIntervalSeconds, SurroundTestHardMaxIntervalSeconds);
+        return (fixedVal, fixedVal);
+    }
+
+    private double RollSurroundTestIntervalSeconds(Random rng)
+    {
+        var (min, max) = ResolveActiveSurroundIntervalBounds();
+        return min >= max ? min : min + (rng.NextDouble() * (max - min));
+    }
+
+    private void ScheduleNextSurroundTestShot(int capturedTestGen, TimeSpan delay)
+    {
+        var clampedDelay = delay < TimeSpan.FromMilliseconds(100) ? TimeSpan.FromMilliseconds(100) : delay;
+        _surroundTestDelayedShotScheduled = _tryEnqueueDelayed(() =>
+        {
+            if (capturedTestGen != _surroundTestGeneration || !_surroundTestEndsAtUtc.HasValue)
+            {
+                return;
+            }
+
+            _surroundTestDelayedShotScheduled = false;
+            var now = DateTime.UtcNow;
+            if (now >= _surroundTestEndsAtUtc.Value)
+            {
+                var totalFired = _surroundTestShotsFired;
+                StopSurroundExplosionTest();
+                BridgeDiagnosticsLogger.Info("Explosions", $"Completed 60s 360° surround explosion test ({totalFired} blast(s) fired).");
+                return;
+            }
+
+            var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+            var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
+            var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
+            if (serverSession is null || serverSession.IsUnloading)
+            {
+                StopSurroundExplosionTest();
+                return;
+            }
+
+            var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
+            if (player.PlayerPosition.HasValue)
+            {
+                _ = TryFireSurroundTestExplosion(serverSession, clientSession, player, Random.Shared, out _);
+            }
+
+            var nextDelay = RollSurroundTestIntervalSeconds(Random.Shared);
+            _nextSurroundTestShotAtUtc = now.AddSeconds(nextDelay);
+            ScheduleNextSurroundTestShot(capturedTestGen, TimeSpan.FromSeconds(nextDelay));
+        }, clampedDelay);
+    }
 
     private void ProcessSurroundExplosionTestTick(
         Session serverSession,
@@ -489,7 +592,8 @@ internal sealed class GrenadeSupport
             return;
         }
 
-        if (now < _nextSurroundTestShotAtUtc)
+        // Precision sub-second scheduling runs via ScheduleNextSurroundTestShot; fall back here only if not scheduled.
+        if (_surroundTestDelayedShotScheduled || now < _nextSurroundTestShotAtUtc)
         {
             return;
         }
@@ -497,6 +601,7 @@ internal sealed class GrenadeSupport
         _ = TryFireSurroundTestExplosion(serverSession, clientSession, player, rng, out _);
         var nextDelay = RollSurroundTestIntervalSeconds(rng);
         _nextSurroundTestShotAtUtc = now.AddSeconds(nextDelay);
+        ScheduleNextSurroundTestShot(_surroundTestGeneration, TimeSpan.FromSeconds(nextDelay));
     }
 
     private bool TryFireSurroundTestExplosion(

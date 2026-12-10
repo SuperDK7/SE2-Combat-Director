@@ -381,6 +381,12 @@ public sealed record GrenadeSettings
     /// (0 = None, 4 = Soft ground only [Snow/Sand/Soil], 8 = Stone, 10 = Vanilla Max).
     /// </summary>
     public int MaxRocketVoxelHardness { get; init; } = 10;
+
+    /// <summary>
+    /// Randomized delay range (in seconds) between blasts during the 60-second 360° surround explosion test
+    /// (0.5–15.0 s; default random 0.5–3.0 s).
+    /// </summary>
+    public StatSetting SurroundExplosionTestIntervalSeconds { get; init; } = StatSetting.Random(0.5, 3.0);
 }
 
 /// <summary>

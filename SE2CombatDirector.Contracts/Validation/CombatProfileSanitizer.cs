@@ -151,7 +151,14 @@ public static class CombatProfileSanitizer
             GrenadeMaxVoxelHardness = SanitizeInt(grenadeSrc.GrenadeMaxVoxelHardness, 0, 10, "Grenades.GrenadeMaxVoxelHardness", warnings),
             NpcNativeFlashbangSharePercent = SanitizeDouble(grenadeSrc.NpcNativeFlashbangSharePercent, 25.0, 0.0, 100.0, "Grenades.NpcNativeFlashbangSharePercent", warnings),
             ExplosionRadiusScale = SanitizeDouble(grenadeSrc.ExplosionRadiusScale, 1.0, 0.10, 1.50, "Grenades.ExplosionRadiusScale", warnings),
-            MaxRocketVoxelHardness = SanitizeInt(grenadeSrc.MaxRocketVoxelHardness, 0, 10, "Grenades.MaxRocketVoxelHardness", warnings)
+            MaxRocketVoxelHardness = SanitizeInt(grenadeSrc.MaxRocketVoxelHardness, 0, 10, "Grenades.MaxRocketVoxelHardness", warnings),
+            SurroundExplosionTestIntervalSeconds = SanitizeStat(
+                grenadeSrc.SurroundExplosionTestIntervalSeconds ?? StatSetting.Random(0.5, 3.0),
+                1.75,
+                0.5,
+                15.0,
+                "Grenades.SurroundExplosionTestIntervalSeconds",
+                warnings)
         };
 
         var (waveRadiusMin, waveRadiusMax) = SanitizeDoublePair(

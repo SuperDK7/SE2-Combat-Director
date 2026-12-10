@@ -280,4 +280,35 @@ public sealed class CombatProfileSanitizerTests
         Assert.Equal(DeadNpcCleanupMode.Every30Seconds, result.Profile.Safety.DeadNpcCleanup);
         Assert.Equal(2, result.Warnings.Count);
     }
+
+    [Fact]
+    public void Sanitize_ClampsAndSwapsSurroundExplosionTestIntervalSeconds()
+    {
+        var defaults = new GrenadeSettings();
+        Assert.Equal(StatSettingMode.Random, defaults.SurroundExplosionTestIntervalSeconds.Mode);
+        Assert.Equal(0.5, defaults.SurroundExplosionTestIntervalSeconds.Min);
+        Assert.Equal(3.0, defaults.SurroundExplosionTestIntervalSeconds.Max);
+
+        var dirty = new CombatDirectorProfile
+        {
+            Grenades = new GrenadeSettings
+            {
+                SurroundExplosionTestIntervalSeconds = new StatSetting
+                {
+                    Mode = StatSettingMode.Random,
+                    Value = 20.0,
+                    Min = 25.0,
+                    Max = 0.1
+                }
+            }
+        };
+
+        var result = CombatProfileSanitizer.SanitizeWithReport(dirty);
+        var sanitized = result.Profile.Grenades.SurroundExplosionTestIntervalSeconds;
+        Assert.Equal(StatSettingMode.Random, sanitized.Mode);
+        Assert.Equal(0.5, sanitized.Min);
+        Assert.Equal(15.0, sanitized.Max);
+        Assert.InRange(sanitized.Value, 0.5, 15.0);
+        Assert.NotEmpty(result.Warnings);
+    }
 }
