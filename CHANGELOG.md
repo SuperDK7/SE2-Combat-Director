@@ -2,6 +2,19 @@
 
 All notable changes to **SE2 Combat Director** are documented here.
 
+## [1.2.0] — 2026-12-10 (Zero-G Jetpack Combat, Direct FMOD 3D Audio & Multi-Plugin Co-Launch)
+
+### Highlights for Players
+- **1-Click "Unzip & Play" Release Package (`SE2-Combat-Director-v1.2.0-win-x64.zip`):** Self-contained Windows x64 build — **zero `.NET` install required**, zero `.ps1`/`.bat` scripts, zero `.pdb` symbols, only 5 clean files in the extracted folder, plus `SHA256SUMS.txt`.
+- **Zero-Gravity Jetpack Combat Mobility:** Space paratroopers, squads, and bosses now deploy in a 3D spherical combat shell (`18–56 m` standoff, `-10..+22 m` elevation, `1.25 s` retro-brake) and actively strafe and orbit targets in vacuum via `AIMovementComponent.HoldInAir` instead of stalling motionless.
+- **Meltdown Blast Wave, Fireball & Fixed 3D Explosion Audio:** Replaced vanilla `VRage.Audio` one-shot pool calls (which silently stopped playing after pool exhaustion/reuse) with direct FMOD Studio 3D spatial playback + `ExplosionGeneric_Particle` / `ExplosionVoxel_V3` / `FragExplosion_Particle` visual effects, plus updated reactor meltdown fireball and blast wave effects.
+- **Player Loadout Provisioning & Multi-Plugin Co-Launch:** Added dedicated player loadout provisioning UI/logic, ProtoBridge multi-plugin co-launch registry support, and a clear notice when Space Engineers 2 is already running.
+
+### Bug Fixes & Hardening
+- **FMOD Volume Clamp & Pool-Poisoning Fix:** Resolved sound cut-outs caused by exceeding FMOD max volume and bypassed `ExplosionEffectsSessionComponent` pool-poisoning / `ExpMetalMetal` active-count leaks.
+- **`BackpackMalfunctionComponent` ECS Data Guard:** Guarded `Damage` / `Phase` reads against uninitialized or detached ECS component data.
+- **Wingman & Solar Sensor Fixes:** Cleaned up wingman rover/spare-cockpit edge cases and solar night/day detection.
+
 ## [1.1.0] — 2026-12-08 (First Public Windows x64 Release — Space Engineers 2 `4.1.1` Ready)
 
 ### Highlights for Players

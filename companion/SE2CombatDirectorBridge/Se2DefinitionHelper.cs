@@ -131,6 +131,8 @@ internal static class Se2DefinitionHelper
         public static readonly Guid FireMediumV3Particle = new("75eef969-0ec5-4551-99ca-544fbff5de89");
         public static readonly Guid FireLargeV3Particle = new("21202bf6-7c7e-4e2f-b6f0-a687a6234a26");
         public static readonly Guid ConstructionSparkParticle = new("01e8797b-c0a8-4659-9d92-4b9efbf4cf25");
+        public static readonly Guid ExplosionGenericParticle = new("b41e3b65-0919-4ff9-95b0-72c0ddad7409");
+        public static readonly Guid FragExplosionParticle = new("221a01c7-2f43-4226-a753-a29514fa10be");
         public static readonly Guid MassiveExplosionParticle = new("4391c4ae-8536-4f15-99c3-d017433a7fe6");
         public static readonly Guid ExplosionVoxelV3Particle = new("86376315-5016-4202-9f7b-fddce5b5660a");
         public static readonly Guid VoxelExplosionParticle = new("7c892ac6-0d6b-4ae4-ba63-9b75716357d0");
@@ -590,12 +592,49 @@ internal static class Se2DefinitionHelper
         return false;
     }
 
+    public static bool TryReadBackpackMalfunctionState(
+        Entity? npcEntity,
+        out BackpackMalfunctionComponent? component,
+        out float damage,
+        out BackpackMalfunctionPhase phase)
+    {
+        component = null;
+        damage = 0f;
+        phase = BackpackMalfunctionPhase.None;
+        if (!IsEntityActive(npcEntity))
+        {
+            return false;
+        }
+
+        component = FindComponentOnEntity<BackpackMalfunctionComponent>(npcEntity!);
+        if (component is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            phase = component.Phase;
+            damage = component.Damage;
+            return true;
+        }
+        catch
+        {
+            // BackpackMalfunctionComponent.Damage / Phase access Entity.Data.Get<...>(), which throws
+            // "Data not found" if the ECS data struct is not yet initialized or was already detached.
+            component = null;
+            damage = 0f;
+            phase = BackpackMalfunctionPhase.None;
+            return false;
+        }
+    }
+
     public static bool IsNpcRagdolledOrMalfunctioning(Entity npcEntity)
     {
         if (!IsEntityActive(npcEntity)) return false;
 
-        var malfunction = FindComponentOnEntity<BackpackMalfunctionComponent>(npcEntity);
-        if (malfunction is not null && malfunction.Phase != BackpackMalfunctionPhase.None)
+        if (TryReadBackpackMalfunctionState(npcEntity, out _, out _, out var malfPhase) &&
+            malfPhase != BackpackMalfunctionPhase.None)
         {
             return true;
         }
@@ -1051,6 +1090,54 @@ internal static class Se2DefinitionHelper
         }
 
         return (tangent, right);
+    }
+
+    public static bool TryGetGravityAtPoint(
+        Session? serverSession,
+        Vector3D worldPosition,
+        Entity? probeEntity,
+        out Vector3 gravityMps2)
+    {
+        gravityMps2 = Vector3.Zero;
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return false;
+        }
+
+        try
+        {
+            var gravitySession = Se2WorldContextScanner.TryFindComponent<GravitySessionComponent>(serverSession);
+            if (gravitySession is not null)
+            {
+                var probe = IsEntityInServerScene(serverSession, probeEntity)
+                    ? probeEntity!.DEntity
+                    : (FindServerPlayerCharacter(serverSession, worldPosition)?.DEntity ?? default);
+                gravityMps2 = gravitySession.GetGravityAtPoint(probe, worldPosition).GravitySum;
+                return true;
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="worldPosition"/> is in zero or micro-gravity
+    /// (<c>|g| &lt; 0.5 m/s^2</c>, accounting for both planetary gravity wells and ship/station artificial gravity generators).
+    /// </summary>
+    public static bool IsZeroOrMicroGravity(
+        Session? serverSession,
+        Vector3D worldPosition,
+        Entity? probeEntity = null)
+    {
+        if (TryGetGravityAtPoint(serverSession, worldPosition, probeEntity, out var gravityMps2))
+        {
+            return gravityMps2.LengthSquared() < 0.25f;
+        }
+
+        return !TryFindNearestPlanet(serverSession, worldPosition, out _, out _);
     }
 
     public static Vector3D ResolveLocalUpAtPosition(

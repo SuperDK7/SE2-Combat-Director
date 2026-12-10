@@ -373,6 +373,89 @@ internal sealed class SmokeAndWeatherDirector
     }
 
     /// <summary>
+    /// Spawns a zero-damage tactical explosion visual burst (fireball + surface/space shrapnel flash + directional camera shake)
+    /// directly via <see cref="ParticleEffectsSessionComponent"/> without invoking <c>ExplosionEffectsSessionComponent.PlayExplosionSound</c>
+    /// (avoiding Keen's <c>MarkDisposeOnStop</c> pool-poisoning and <c>ExpMetalMetal</c> active-count leak).
+    /// </summary>
+    public bool SpawnTacticalExplosionBurst(
+        Session? clientSession,
+        Vector3D worldPos,
+        Quaternion orientation,
+        bool snappedToSurface,
+        Vector3D? listenerPos = null)
+    {
+        if (clientSession is null || clientSession.IsUnloading)
+        {
+            return false;
+        }
+
+        var spawnedAny = false;
+        var fireballHandle = SpawnParticleInternal(
+            clientSession,
+            Se2DefinitionHelper.VanillaGuids.ExplosionGenericParticle,
+            worldPos,
+            orientation,
+            scale: 1.45f,
+            debugTag: "CD_TacticalExplosionFireball",
+            useExtendedLightRadius: true)
+            ?? SpawnParticleInternal(
+                clientSession,
+                Se2DefinitionHelper.VanillaGuids.MassiveExplosionParticle,
+                worldPos,
+                orientation,
+                scale: 0.95f,
+                debugTag: "CD_TacticalExplosionFireballFallback",
+                useExtendedLightRadius: true);
+        if (fireballHandle is not null)
+        {
+            _activeAuxiliaryEffects.Add(new TrackedEffect(fireballHandle, DateTime.UtcNow.AddSeconds(3.5)));
+            spawnedAny = true;
+        }
+
+        var secondaryGuid = snappedToSurface
+            ? Se2DefinitionHelper.VanillaGuids.ExplosionVoxelV3Particle
+            : Se2DefinitionHelper.VanillaGuids.FragExplosionParticle;
+        var secondaryHandle = SpawnParticleInternal(
+            clientSession,
+            secondaryGuid,
+            worldPos,
+            orientation,
+            scale: snappedToSurface ? 1.15f : 1.45f,
+            debugTag: snappedToSurface ? "CD_TacticalExplosionDust" : "CD_TacticalExplosionSpaceFlak",
+            useExtendedLightRadius: !snappedToSurface);
+        if (secondaryHandle is not null)
+        {
+            _activeAuxiliaryEffects.Add(new TrackedEffect(secondaryHandle, DateTime.UtcNow.AddSeconds(3.0)));
+            spawnedAny = true;
+        }
+
+        var sparkHandle = SpawnParticleInternal(
+            clientSession,
+            Se2DefinitionHelper.VanillaGuids.ConstructionSparkParticle,
+            worldPos,
+            orientation,
+            scale: 2.8f,
+            debugTag: "CD_TacticalExplosionSparks");
+        if (sparkHandle is not null)
+        {
+            _activeAuxiliaryEffects.Add(new TrackedEffect(sparkHandle, DateTime.UtcNow.AddSeconds(1.5)));
+            spawnedAny = true;
+        }
+
+        if (listenerPos.HasValue)
+        {
+            var dist = Se2DefinitionHelper.DistanceBetween(listenerPos.Value, worldPos);
+            if (dist <= 34.0)
+            {
+                var shakePower = Math.Clamp((float)(0.85 * (1.0 - (dist / 36.0))), 0.14f, 0.85f);
+                TriggerDirectionalExplosionCameraShake(clientSession, worldPos, shakePower);
+            }
+        }
+
+        return spawnedAny;
+    }
+
+    /// <summary>
     /// Spawns a scaled, non-distance-culled SE2 explosion fireball / terrain blast-wave particle burst
     /// (<c>MassiveExplosion_ParticleEffect</c> or <c>ExplosionVoxel_V3_ParticleEffect</c>) with optional extended lighting.
     /// </summary>
@@ -781,6 +864,11 @@ internal sealed class SmokeAndWeatherDirector
 
     private static void TriggerShockfrontCameraShake(Session? clientSession, float power)
     {
+        TriggerDirectionalExplosionCameraShake(clientSession, origin: null, power);
+    }
+
+    private static void TriggerDirectionalExplosionCameraShake(Session? clientSession, Vector3D? origin, float power)
+    {
         if (clientSession is null || clientSession.IsUnloading) return;
         var dm = Singleton<DefinitionManager>.Instance;
         var shakeDef = Se2DefinitionHelper.TryGetDef<CameraShakeSettingsDefinition>(dm, Se2DefinitionHelper.VanillaGuids.WeatherCameraShakeSettingsDef);
@@ -794,7 +882,7 @@ internal sealed class SmokeAndWeatherDirector
                 {
                     Settings = shakeDef,
                     Power = power,
-                    Origin = null
+                    Origin = origin
                 });
             }
             catch

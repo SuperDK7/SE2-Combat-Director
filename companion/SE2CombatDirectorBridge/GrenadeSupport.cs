@@ -104,6 +104,8 @@ internal sealed class GrenadeSupport
 
     public event Action<WorldTransform, bool>? SpatialGrenadeBarkRequested;
 
+    public event Action<WorldTransform, bool>? SpatialExplosionAudioRequested;
+
     public bool RefreshDetection(DefinitionManager? dm)
     {
         _detectedDefinitions.Clear();
@@ -373,9 +375,30 @@ internal sealed class GrenadeSupport
         var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
         var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
         var impactPos = ResolveSafeExplosionImpactPoint(serverSession, profile, player, playerPos, localUp, fwd, right, minDist: 10.0, maxDist: 18.0, rng);
+        var onPlanetSurface = !Se2DefinitionHelper.IsZeroOrMicroGravity(serverSession, impactPos) &&
+                              Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, impactPos, playerPos, localUp, 25.0, out _);
 
-        var simOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
-        _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), simOrient);
+        var simTransform = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp);
+        if (!onPlanetSurface)
+        {
+            _ = TryTriggerDirectExplosionEffect(
+                serverSession,
+                clientSession,
+                impactPos,
+                localUp,
+                fwd,
+                snappedToSurface: false,
+                listenerPos: playerPos,
+                reason: "manual-test-space-explosion");
+            if (announceInbound)
+            {
+                GrenadeCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.GrenadeInbound);
+            }
+
+            return (true, "Triggered tactical explosion near player (zero-G space burst).");
+        }
+
+        _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), simTransform.Orientation);
 
         var fired = DetonateSimulatedGrenadeOnGameThread(
             preferredSource: null,
@@ -386,6 +409,7 @@ internal sealed class GrenadeSupport
             clearPendingFlag: false,
             playerPos: playerPos,
             fallbackGridEntity: player.PilotedGrid?.Entity);
+        SpatialExplosionAudioRequested?.Invoke(simTransform, true);
         if (fired)
         {
             if (announceInbound)
@@ -620,6 +644,7 @@ internal sealed class GrenadeSupport
         var playerPos = player.PlayerPosition.Value;
         var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
         var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
+        var isZeroGravity = Se2DefinitionHelper.IsZeroOrMicroGravity(serverSession, playerPos);
 
         var hasGridSafeSpot = TryResolveSurroundTestImpactPoint(
             serverSession,
@@ -628,64 +653,48 @@ internal sealed class GrenadeSupport
             localUp,
             fwd,
             right,
+            isZeroGravity,
             rng,
             out var impactPos,
             out var snappedToPlanet);
 
-        if (hasGridSafeSpot && snappedToPlanet)
-        {
-            actualDistanceMeters = Se2DefinitionHelper.DistanceBetween(playerPos, impactPos);
-            var simOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
-            _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), simOrient);
-
-            var fired = DetonateSimulatedGrenadeOnGameThread(
-                preferredSource: null,
-                impactPos: impactPos,
-                localUp: localUp,
-                tangentFwd: fwd,
-                clientSession: clientSession,
-                clearPendingFlag: false,
-                playerPos: playerPos,
-                fallbackGridEntity: player.PilotedGrid?.Entity,
-                forceZeroVoxelCraters: true,
-                forceZeroDamage: true);
-            if (!fired)
-            {
-                fired = TryTriggerDirectExplosionEffect(serverSession, impactPos, localUp, "surround-test-fallback");
-            }
-
-            if (fired)
-            {
-                _surroundTestShotsFired++;
-            }
-
-            return fired;
-        }
-
-        // Player is in space (no planet voxels below) or inside a large base/station grid bounding box where no
-        // grid-clear rocket impact point exists within 10–40 m: trigger a pure audio+visual SE2 explosion effect
-        // (zero physics, zero damage, zero voxel edits) so 360° surround testing still works reliably everywhere.
         if (!hasGridSafeSpot)
         {
             var angle = rng.NextDouble() * 2.0 * Math.PI;
             var dist = SurroundTestMinDistanceMeters +
                        (rng.NextDouble() * (SurroundTestMaxDistanceMeters - SurroundTestMinDistanceMeters));
-            var candidate = playerPos + (fwd * (Math.Cos(angle) * dist)) + (right * (Math.Sin(angle) * dist));
-            impactPos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, playerPos, localUp, 22.0, out var snapped) &&
-                        Se2DefinitionHelper.DistanceBetween(playerPos, snapped) <= SurroundTestMaxDistanceMeters + 5.0
-                ? snapped
-                : candidate;
+            var verticalOffset = isZeroGravity ? ((rng.NextDouble() - 0.45) * 16.0) : 0.0;
+            var candidate = playerPos +
+                            (fwd * (Math.Cos(angle) * dist)) +
+                            (right * (Math.Sin(angle) * dist)) +
+                            (localUp * verticalOffset);
+            if (!isZeroGravity &&
+                Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, playerPos, localUp, 22.0, out var snapped) &&
+                Se2DefinitionHelper.DistanceBetween(playerPos, snapped) <= SurroundTestMaxDistanceMeters + 5.0)
+            {
+                impactPos = snapped;
+                snappedToPlanet = true;
+            }
+            else
+            {
+                impactPos = candidate;
+                snappedToPlanet = false;
+            }
         }
 
         actualDistanceMeters = Se2DefinitionHelper.DistanceBetween(playerPos, impactPos);
-        var fallbackOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
-        _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), fallbackOrient);
-
+        var reason = snappedToPlanet
+            ? (hasGridSafeSpot ? "surround-test-surface-vfx" : "surround-test-grid-safe-vfx")
+            : "surround-test-space-vfx";
         var effectTriggered = TryTriggerDirectExplosionEffect(
             serverSession,
+            clientSession,
             impactPos,
             localUp,
-            snappedToPlanet ? "surround-test-grid-safe-vfx" : "surround-test-space-vfx");
+            fwd,
+            snappedToSurface: snappedToPlanet,
+            listenerPos: playerPos,
+            reason: reason);
         if (effectTriggered)
         {
             _surroundTestShotsFired++;
@@ -701,6 +710,7 @@ internal sealed class GrenadeSupport
         Vector3D localUp,
         Vector3D fwd,
         Vector3D right,
+        bool isZeroGravity,
         Random rng,
         out Vector3D resolvedImpactPos,
         out bool snappedToPlanet)
@@ -716,9 +726,19 @@ internal sealed class GrenadeSupport
                 : baseAngle + (attempt * (2.0 * Math.PI / 16.0)) + ((rng.NextDouble() - 0.5) * 0.18);
             var dist = SurroundTestMinDistanceMeters +
                        (rng.NextDouble() * (SurroundTestMaxDistanceMeters - SurroundTestMinDistanceMeters));
-            var candidate = playerPos + (fwd * (Math.Cos(angle) * dist)) + (right * (Math.Sin(angle) * dist));
-            var snappedOk = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, playerPos, localUp, 22.0, out var snapped);
-            var snappedPos = snappedOk ? snapped : candidate;
+            var verticalOffset = isZeroGravity ? ((rng.NextDouble() - 0.45) * 16.0) : 0.0;
+            var candidate = playerPos +
+                            (fwd * (Math.Cos(angle) * dist)) +
+                            (right * (Math.Sin(angle) * dist)) +
+                            (localUp * verticalOffset);
+            var snappedPos = candidate;
+            var snappedOk = false;
+            if (!isZeroGravity &&
+                Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, playerPos, localUp, 22.0, out var snappedCandidate))
+            {
+                snappedPos = snappedCandidate;
+                snappedOk = true;
+            }
 
             // Keep final 3D distance within the requested 10–40 m surround ring (with slight terrain-slope tolerance).
             var dist3D = Se2DefinitionHelper.DistanceBetween(playerPos, snappedPos);
@@ -944,9 +964,15 @@ internal sealed class GrenadeSupport
             var sourceEntity = ResolveProjectileSourceEntity(serverSession, preferredSource, impactPos, playerPos, fallbackGridEntity);
             if (sourceEntity is null || !Se2WorldContextScanner.TryReadWorldTransform(sourceEntity, out _))
             {
-                var fallbackOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + tangentFwd, localUp).Orientation;
-                _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), fallbackOrient);
-                return TryTriggerDirectExplosionEffect(serverSession, impactPos, localUp, "no-projectile-source");
+                return TryTriggerDirectExplosionEffect(
+                    serverSession,
+                    clientSession,
+                    impactPos,
+                    localUp,
+                    tangentFwd,
+                    snappedToSurface: !Se2DefinitionHelper.IsZeroOrMicroGravity(serverSession, impactPos),
+                    listenerPos: playerPos,
+                    reason: "no-projectile-source");
             }
 
             // Aim straight downward (-localUp) from 5.0 m above the surface impact point using tangentFwd as orthogonal up.
@@ -1055,23 +1081,19 @@ internal sealed class GrenadeSupport
         }
     }
 
-    private static bool TryTriggerDirectExplosionEffect(
+    private bool TryTriggerDirectExplosionEffect(
         Session serverSession,
+        Session? clientSession,
         Vector3D explosionPos,
         Vector3D localUp,
+        Vector3D tangentFwd,
+        bool snappedToSurface,
+        Vector3D? listenerPos,
         string reason)
     {
         try
         {
-            var dm = Singleton<DefinitionManager>.Instance;
-            if (serverSession.IsUnloading || dm is null)
-            {
-                return false;
-            }
-
-            var rocketExp = Se2DefinitionHelper.TryGetDef<ExplosionDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RocketExplosion);
-            var effectsComp = Se2WorldContextScanner.TryFindComponent<ExplosionEffectsServerSessionComponent>(serverSession);
-            if (rocketExp is null || rocketExp.CollisionMaterial is null || effectsComp is null)
+            if (serverSession.IsUnloading)
             {
                 return false;
             }
@@ -1082,50 +1104,23 @@ internal sealed class GrenadeSupport
                 upNorm = new Vector3D(0, 1, 0);
             }
 
-            var normal = new Vector3((float)upNorm.X, (float)upNorm.Y, (float)upNorm.Z);
-            var material = rocketExp.CollisionMaterial;
+            var burstPos = snappedToSurface ? explosionPos + (upNorm * 0.45) : explosionPos;
+            var burstTransform = Se2DefinitionHelper.CreateOrientedTransform(burstPos, burstPos + tangentFwd, upNorm);
+
+            // Spawn explosion fireball + shrapnel/dust particles directly via ParticleEffectsSessionComponent and play
+            // 3D spatial explosion audio directly via native FMOD Studio (EventDescription.createInstance + set3DAttributes + release)
+            // so we never trigger Keen's ExplosionEffectsSessionComponent.PlayExplosionSound pool-poisoning / active-count leak.
+            _ = _smokeAndWeather.SpawnTacticalExplosionBurst(
+                clientSession,
+                burstPos,
+                burstTransform.Orientation,
+                snappedToSurface,
+                listenerPos);
+            SpatialExplosionAudioRequested?.Invoke(burstTransform, snappedToSurface);
 
             BridgeDiagnosticsLogger.Info(
                 "Explosions",
-                $"DirectExplosionEffect ({reason}) at ({explosionPos.X:0.0},{explosionPos.Y:0.0},{explosionPos.Z:0.0}).");
-
-            var serverTimer = Se2WorldContextScanner.TryFindComponent<TimerSessionComponent>(serverSession);
-            if (serverTimer is not null)
-            {
-                serverTimer.InvokeOnce(
-                    TimeSpan.Zero,
-                    () =>
-                    {
-                        try
-                        {
-                            if (!serverSession.IsUnloading)
-                            {
-                                effectsComp.CreateExplosionEffect(
-                                    explosionPos,
-                                    normal,
-                                    material,
-                                    material,
-                                    rocketExp,
-                                    useExtendedLightRadius: false);
-                            }
-                        }
-                        catch
-                        {
-                        }
-                    },
-                    Keen.VRage.Core.Game.GameSystems.GameTimes.TimeSource.GameTime);
-            }
-            else
-            {
-                effectsComp.CreateExplosionEffect(
-                    explosionPos,
-                    normal,
-                    material,
-                    material,
-                    rocketExp,
-                    useExtendedLightRadius: false);
-            }
-
+                $"DirectExplosionEffect ({reason}) at ({explosionPos.X:0.0},{explosionPos.Y:0.0},{explosionPos.Z:0.0}) [surface={snappedToSurface}].");
             return true;
         }
         catch (Exception ex)

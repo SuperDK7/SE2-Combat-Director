@@ -35,6 +35,8 @@ internal sealed class ParatrooperController
     private const double InitialAutoDropDelaySeconds = 15.0;
     private const double AutoDropCooldownSeconds = 150.0;
     private const double MaxDescentDurationSeconds = 55.0;
+    private const double ZeroGravityInsertionBrakeSeconds = 1.25;
+    private const float ZeroGravityInsertionGlideSpeedMps = 4.2f;
 
     private readonly NpcDefinitionPatcher _npcPatcher;
     private readonly SmokeAndWeatherDirector _smokeAndWeather;
@@ -212,9 +214,13 @@ internal sealed class ParatrooperController
         var dropHeight = Math.Clamp(overrideDropHeight ?? _settings.DropHeightMeters.Resolve(rng), 15.0, 200.0);
 
         var (anchorPos, targetLabel) = ResolveDropAnchor(serverSession, player, profile, targetMode, rng);
+        var isZeroGravity = Se2DefinitionHelper.IsZeroOrMicroGravity(serverSession, anchorPos);
         var offsets = overrideMinRadius.HasValue || overrideMaxRadius.HasValue
             ? ComputeVisibleSkyRingOffsets(plannedCount, overrideMinRadius ?? 26.0, overrideMaxRadius ?? 52.0, rng)
             : ResolvePatternOffsetsWithHilltopSampling(serverSession, player, anchorPos, resolvedPattern, plannedCount, rng);
+
+        var anchorUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, anchorPos, player);
+        var (anchorFwd, anchorRight) = Se2DefinitionHelper.BuildTangentFrame(anchorUp, player.CameraForward);
 
         var dm = Singleton<DefinitionManager>.Instance;
         var jetpackShare = Math.Clamp(_settings.JetpackTrooperSharePercent, 0.0, 100.0);
@@ -227,26 +233,51 @@ internal sealed class ParatrooperController
         for (var i = 0; i < offsets.Count; i++)
         {
             var off = offsets[i];
-            var groundTransform = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(
-                serverSession,
-                player,
-                anchorPos,
-                anchorPos,
-                off.X,
-                off.Z,
-                heightAboveSurface: 0.25);
+            Vector3D groundPos;
+            Vector3D localUp;
+            Vector3D airSpawnPos;
+            WorldTransform airTransform;
 
-            var groundPos = groundTransform.Position;
-            var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, groundPos, player);
-            // Stagger drop altitude slightly across the squad (e.g. 98-114 m) so paratroopers form a visible airborne column.
-            var staggeredHeight = dropHeight + ((i % 4) * 4.0) - 4.0;
-            var airSpawnPos = groundPos + localUp * Math.Max(15.0, staggeredHeight);
-            var airTransform = Se2DefinitionHelper.CreateOrientedTransform(airSpawnPos, anchorPos, localUp);
+            if (isZeroGravity)
+            {
+                // In zero-G space there is no planetary ground below; spawn paratroopers in a 3D spherical tactical shell
+                // (18-56 m standoff, -10..+22 m elevation) with a brief 1.25 s inward retro-brake rather than a +95 m / 55 s chute drop.
+                var spaceOff = CombatDirectorMath.ComputeZeroGravityInsertionOffset(off, i, offsets.Count, rng);
+                localUp = anchorUp;
+                airSpawnPos = anchorPos +
+                              (anchorFwd * spaceOff.ForwardMeters) +
+                              (anchorRight * spaceOff.RightMeters) +
+                              (localUp * spaceOff.UpMeters);
+                groundPos = anchorPos +
+                            (anchorFwd * (spaceOff.ForwardMeters * 0.84)) +
+                            (anchorRight * (spaceOff.RightMeters * 0.84)) +
+                            (localUp * (spaceOff.UpMeters * 0.84));
+                airTransform = Se2DefinitionHelper.CreateOrientedTransform(airSpawnPos, anchorPos, localUp);
+            }
+            else
+            {
+                var groundTransform = Se2DefinitionHelper.ComputeSurfaceAlignedTransform(
+                    serverSession,
+                    player,
+                    anchorPos,
+                    anchorPos,
+                    off.X,
+                    off.Z,
+                    heightAboveSurface: 0.25);
 
-            var useNativeJetpack = _settings.UseJetpackAirborneTroopers &&
-                                   dm is not null &&
+                groundPos = groundTransform.Position;
+                localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, groundPos, player);
+                // Stagger drop altitude slightly across the squad (e.g. 98-114 m) so paratroopers form a visible airborne column.
+                var staggeredHeight = dropHeight + ((i % 4) * 4.0) - 4.0;
+                airSpawnPos = groundPos + localUp * Math.Max(15.0, staggeredHeight);
+                airTransform = Se2DefinitionHelper.CreateOrientedTransform(airSpawnPos, anchorPos, localUp);
+            }
+
+            // Always enforce 100% native Jetpack NPC prefabs + JetpackPatrolAndRestBt in zero-G space so paratroopers
+            // have full 3D flight capability and never float helplessly as walk-only ground infantry.
+            var useNativeJetpack = dm is not null &&
                                    jetpackBt is not null &&
-                                   (rng.NextDouble() * 100.0) < jetpackShare;
+                                   (isZeroGravity || (_settings.UseJetpackAirborneTroopers && (rng.NextDouble() * 100.0) < jetpackShare));
             PrefabDefinition? jetpackPrefab = null;
             if (useNativeJetpack && dm is not null)
             {
@@ -259,6 +290,7 @@ internal sealed class ParatrooperController
             var capturedAnchor = anchorPos;
             var capturedClient = clientSession;
             var capturedServer = serverSession;
+            var capturedZeroG = isZeroGravity;
 
             requests.Add(new DirectedSpawnRequest(
                 Transform: airTransform,
@@ -266,9 +298,9 @@ internal sealed class ParatrooperController
                 DebugName: jetpackPrefab is not null ? $"CD_JetPara_{i + 1}" : $"CD_Para_{i + 1}",
                 NpcPrefab: jetpackPrefab,
                 BehaviorTree: jetpackPrefab is not null ? jetpackBt : null,
-                InitialThreatPosition: null, // Hold fire until touchdown — paratroopers do not shoot while descending on jetpacks!
+                InitialThreatPosition: null, // Hold fire until touchdown / retro-brake complete.
                 OverrideGhostSniperRole: false,
-                OnSpawned: entity => RegisterDroppedParatrooper(entity, capturedGround, capturedAnchor, capturedUp, airSpawnPos, capturedServer, capturedClient)));
+                OnSpawned: entity => RegisterDroppedParatrooper(entity, capturedGround, capturedAnchor, capturedUp, airSpawnPos, capturedZeroG, capturedServer, capturedClient)));
         }
 
         var enqueued = _npcPatcher.EnqueueDirectedSpawns(requests, serverSession, evictAmbientIfFull: true);
@@ -373,6 +405,7 @@ internal sealed class ParatrooperController
         Vector3D combatAnchorPos,
         Vector3D localUp,
         Vector3D airSpawnPos,
+        bool isZeroGravityDrop,
         Session? serverSession,
         Session? clientSession)
     {
@@ -398,7 +431,8 @@ internal sealed class ParatrooperController
             localUp,
             wt.Orientation,
             clientSession,
-            DateTime.UtcNow);
+            DateTime.UtcNow,
+            isZeroGravityDrop);
 
         _activeDrops.Add(drop);
         ScheduleDescentTickIfNeeded();
@@ -448,6 +482,42 @@ internal sealed class ParatrooperController
                 continue;
             }
 
+            var charPhys = Se2DefinitionHelper.FindComponentOnEntity<CharacterPhysicsComponent>(drop.Entity);
+            RigidBodyComponent? rigidBody = charPhys ?? Se2DefinitionHelper.FindComponentOnEntity<RigidBodyComponent>(drop.Entity);
+
+            if (drop.IsZeroGravityDrop)
+            {
+                var elapsedSec = (now - drop.SpawnedUtc).TotalSeconds;
+                var brakeVec = drop.GroundTarget - wt.Position;
+                var brakeDist = brakeVec.Length();
+                var spaceInserted = elapsedSec >= ZeroGravityInsertionBrakeSeconds || brakeDist <= 2.2;
+
+                if (!drop.ArrivalSmokeTriggered && _settings.SpawnArrivalSmokeAndFlare && (spaceInserted || elapsedSec >= 0.7))
+                {
+                    drop.ArrivalSmokeTriggered = true;
+                    _smokeAndWeather.SpawnFlashBurst(drop.ClientSession, wt.Position, wt.Orientation);
+                }
+
+                if (spaceInserted)
+                {
+                    _npcPatcher.SetWeaponFireSuppressed(drop.Entity, ParatrooperDescentHoldFireReason, suppressed: false, serverSession);
+                    Se2DefinitionHelper.TryWriteInitialThreat(drop.Entity, serverSession, drop.CombatAnchorTarget, 90.0);
+                    _activeDrops.RemoveAt(i);
+                    continue;
+                }
+
+                _npcPatcher.SetWeaponFireSuppressed(drop.Entity, ParatrooperDescentHoldFireReason, suppressed: true, serverSession);
+                if (rigidBody is not null && brakeDist > 0.25 && rigidBody.Data.TryGet<RigidBodyData>(out var spaceRb))
+                {
+                    var dirF = new Vector3((float)(brakeVec.X / brakeDist), (float)(brakeVec.Y / brakeDist), (float)(brakeVec.Z / brakeDist));
+                    var glideSpeed = (float)Math.Clamp(ZeroGravityInsertionGlideSpeedMps * (1.0 - (elapsedSec / (ZeroGravityInsertionBrakeSeconds + 0.35))), 1.2, ZeroGravityInsertionGlideSpeedMps);
+                    spaceRb.LinearVelocity = dirF * glideSpeed;
+                    rigidBody.Data.Set(spaceRb);
+                }
+
+                continue;
+            }
+
             var agl = Vector3D.Dot(wt.Position - drop.GroundTarget, drop.LocalUp);
             if (serverSession is not null &&
                 Se2DefinitionHelper.TrySnapToPlanetSurface(
@@ -461,9 +531,6 @@ internal sealed class ParatrooperController
                 agl = Math.Min(agl, Vector3D.Dot(wt.Position - liveGround, drop.LocalUp));
                 drop.GroundTarget = liveGround;
             }
-
-            var charPhys = Se2DefinitionHelper.FindComponentOnEntity<CharacterPhysicsComponent>(drop.Entity);
-            RigidBodyComponent? rigidBody = charPhys ?? Se2DefinitionHelper.FindComponentOnEntity<RigidBodyComponent>(drop.Entity);
 
             var landed = agl <= 1.8 || (now - drop.SpawnedUtc).TotalSeconds >= MaxDescentDurationSeconds;
             if (!landed && charPhys is not null && charPhys.Data.TryGet<CharacterPhysicsState>(out var physState))
@@ -556,7 +623,8 @@ internal sealed class ParatrooperController
             Vector3D localUp,
             Quaternion initialOrientation,
             Session? clientSession,
-            DateTime spawnedUtc)
+            DateTime spawnedUtc,
+            bool isZeroGravityDrop)
         {
             Entity = entity;
             GroundTarget = groundTarget;
@@ -565,6 +633,7 @@ internal sealed class ParatrooperController
             InitialOrientation = initialOrientation;
             ClientSession = clientSession;
             SpawnedUtc = spawnedUtc;
+            IsZeroGravityDrop = isZeroGravityDrop;
         }
 
         public Entity Entity { get; }
@@ -574,6 +643,7 @@ internal sealed class ParatrooperController
         public Quaternion InitialOrientation { get; }
         public Session? ClientSession { get; }
         public DateTime SpawnedUtc { get; }
+        public bool IsZeroGravityDrop { get; }
         public bool ArrivalSmokeTriggered { get; set; }
     }
 }

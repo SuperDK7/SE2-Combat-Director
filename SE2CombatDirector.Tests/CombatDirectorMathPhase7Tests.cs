@@ -287,4 +287,83 @@ public sealed class CombatDirectorMathPhase7Tests
         Assert.True(apex.AltitudeMeters > mainCap.AltitudeMeters);
         Assert.True(apex.AltitudeMeters >= 180.0);
     }
+
+    [Fact]
+    public void ComputeZeroGravityInsertionOffset_MapsPlanetaryPatternsIntoBounded3DCombatShell()
+    {
+        var rng = new Random(123);
+        var squadSize = 5;
+        var baseOffsets = new[]
+        {
+            new HorizontalOffsetMeters(0.0, 0.0),       // Bullseye center fallback
+            new HorizontalOffsetMeters(12.0, -8.0),     // Close drop
+            new HorizontalOffsetMeters(95.0, 40.0),     // Far perimeter
+            new HorizontalOffsetMeters(-130.0, 20.0),   // Far hilltop
+            new HorizontalOffsetMeters(35.0, -35.0)     // Mid scatter
+        };
+
+        var elevations = new List<double>(squadSize);
+        for (var i = 0; i < squadSize; i++)
+        {
+            var off3D = CombatDirectorMath.ComputeZeroGravityInsertionOffset(baseOffsets[i], i, squadSize, rng);
+            var planarRadius = Math.Sqrt((off3D.ForwardMeters * off3D.ForwardMeters) + (off3D.RightMeters * off3D.RightMeters));
+
+            Assert.InRange(planarRadius, 18.0, 56.0);
+            Assert.InRange(off3D.UpMeters, -10.0, 22.0);
+            elevations.Add(off3D.UpMeters);
+        }
+
+        // Squad spreads vertically across below-level and above-level 3D space rather than collapsing onto a flat plane.
+        Assert.True(elevations.Max() - elevations.Min() >= 10.0);
+    }
+
+    [Fact]
+    public void ComputeZeroGravityOrbitOffset_AdvancesAzimuthInRequestedDirectionAndClampsStandoffAndElevation()
+    {
+        // Starting directly ahead (+20 m forward, 0 m right => azimuth 0 rad)
+        var cwStep = CombatDirectorMath.ComputeZeroGravityOrbitOffset(
+            currentForwardMeters: 20.0,
+            currentRightMeters: 0.0,
+            orbitDirection: 1.0,
+            angularStepRadians: Math.PI / 3.0,
+            preferredStandoffMeters: 24.0,
+            minStandoffMeters: 15.0,
+            maxStandoffMeters: 32.0,
+            elevationOffsetMeters: 6.5);
+
+        var cwRadius = Math.Sqrt((cwStep.ForwardMeters * cwStep.ForwardMeters) + (cwStep.RightMeters * cwStep.RightMeters));
+        Assert.Equal(24.0, cwRadius, precision: 4);
+        Assert.True(cwStep.RightMeters > 15.0);
+        Assert.Equal(6.5, cwStep.UpMeters, precision: 4);
+
+        // Opposite orbit direction advances to the opposite (-Right) flank.
+        var ccwStep = CombatDirectorMath.ComputeZeroGravityOrbitOffset(
+            currentForwardMeters: 20.0,
+            currentRightMeters: 0.0,
+            orbitDirection: -1.0,
+            angularStepRadians: Math.PI / 3.0,
+            preferredStandoffMeters: 24.0,
+            minStandoffMeters: 15.0,
+            maxStandoffMeters: 32.0,
+            elevationOffsetMeters: -5.0);
+
+        Assert.Equal(cwStep.ForwardMeters, ccwStep.ForwardMeters, precision: 4);
+        Assert.Equal(-cwStep.RightMeters, ccwStep.RightMeters, precision: 4);
+        Assert.Equal(-5.0, ccwStep.UpMeters, precision: 4);
+
+        // Out-of-bounds standoff & elevation inputs clamp safely into sniper / trooper envelopes.
+        var clampedSniper = CombatDirectorMath.ComputeZeroGravityOrbitOffset(
+            currentForwardMeters: double.NaN,
+            currentRightMeters: 0.0,
+            orbitDirection: 1.0,
+            angularStepRadians: 9.0,
+            preferredStandoffMeters: 250.0,
+            minStandoffMeters: 72.0,
+            maxStandoffMeters: 98.0,
+            elevationOffsetMeters: 99.0);
+
+        var sniperRadius = Math.Sqrt((clampedSniper.ForwardMeters * clampedSniper.ForwardMeters) + (clampedSniper.RightMeters * clampedSniper.RightMeters));
+        Assert.Equal(98.0, sniperRadius, precision: 4);
+        Assert.Equal(22.0, clampedSniper.UpMeters, precision: 4);
+    }
 }

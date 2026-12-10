@@ -8,6 +8,11 @@ namespace SE2CombatDirector.Contracts.Calculations;
 public readonly record struct HorizontalOffsetMeters(double X, double Z);
 
 /// <summary>
+/// 3D tactical maneuver or orbital insertion offset in meters relative to a target's tangent frame (<c>Forward</c>, <c>Right</c>, <c>Up</c>).
+/// </summary>
+public readonly record struct ZeroGravityManeuverOffset3D(double ForwardMeters, double RightMeters, double UpMeters);
+
+/// <summary>
 /// Pure deterministic/seeded encounter math shared between the desktop UI preview and the in-game directors:
 /// grid-size scaling (§3.1), wave squad escalation, wave formation geometry, and D6 paratrooper drop zones.
 /// </summary>
@@ -633,5 +638,93 @@ public static class CombatDirectorMath
             Stage: MeltdownMushroomStage.CapApexCrown));
 
         return nodes;
+    }
+
+    /// <summary>
+    /// Converts a 2D planetary paratrooper drop pattern offset into a bounded 3D zero-gravity tactical insertion offset
+    /// (<c>18–56 m</c> radial standoff and staggered <c>-8..+20 m</c> 3D elevation) so space paratroopers arrive in a
+    /// spherical combat shell around the target instead of spawning <c>+95 m</c> above an imaginary planet plane.
+    /// </summary>
+    public static ZeroGravityManeuverOffset3D ComputeZeroGravityInsertionOffset(
+        HorizontalOffsetMeters baseOffset,
+        int trooperIndex,
+        int squadCount,
+        Random? random = null)
+    {
+        var rng = random ?? Random.Shared;
+        var rawForward = double.IsFinite(baseOffset.X) ? baseOffset.X : 0.0;
+        var rawRight = double.IsFinite(baseOffset.Z) ? baseOffset.Z : 0.0;
+        var rawRadius = Math.Sqrt((rawForward * rawForward) + (rawRight * rawRight));
+
+        double dirForward;
+        double dirRight;
+        if (rawRadius > 1e-3)
+        {
+            dirForward = rawForward / rawRadius;
+            dirRight = rawRight / rawRadius;
+        }
+        else
+        {
+            var fallbackAngle = ((2.0 * Math.PI * Math.Max(0, trooperIndex)) / Math.Max(1, squadCount)) + (rng.NextDouble() * 0.25);
+            dirForward = Math.Cos(fallbackAngle);
+            dirRight = Math.Sin(fallbackAngle);
+        }
+
+        // Map wide planetary drop rings (0-140 m) into a tight, visible zero-G jetpack engagement shell (18-56 m).
+        var clampedRadius = rawRadius <= 1e-3
+            ? 22.0 + (rng.NextDouble() * 12.0)
+            : Math.Clamp(18.0 + (rawRadius * 0.32), 18.0, 56.0);
+
+        // Stagger 3D vertical layers across the squad (-8 m to +20 m) so troopers surround the player in 3D space.
+        var normalizedSlot = squadCount <= 1
+            ? 0.5
+            : (Math.Clamp(trooperIndex, 0, squadCount - 1) / (double)(squadCount - 1));
+        var baseElevation = -6.0 + (normalizedSlot * 22.0);
+        var jitterElevation = (rng.NextDouble() - 0.5) * 4.0;
+        var upMeters = Math.Clamp(baseElevation + jitterElevation, -10.0, 22.0);
+
+        return new ZeroGravityManeuverOffset3D(
+            dirForward * clampedRadius,
+            dirRight * clampedRadius,
+            upMeters);
+    }
+
+    /// <summary>
+    /// Computes the next 3D zero-gravity jetpack combat orbit/flanking waypoint offset around a target,
+    /// advancing azimuth by <paramref name="orbitDirection"/> * <paramref name="angularStepRadians"/> at a clamped
+    /// standoff radius and 3D elevation offset so jetpack troopers actively strafe and flank while firing in vacuum.
+    /// </summary>
+    public static ZeroGravityManeuverOffset3D ComputeZeroGravityOrbitOffset(
+        double currentForwardMeters,
+        double currentRightMeters,
+        double orbitDirection,
+        double angularStepRadians,
+        double preferredStandoffMeters,
+        double minStandoffMeters,
+        double maxStandoffMeters,
+        double elevationOffsetMeters)
+    {
+        var minR = Math.Max(6.0, Math.Min(minStandoffMeters, maxStandoffMeters));
+        var maxR = Math.Max(minR, maxStandoffMeters);
+        var radius = Math.Clamp(
+            double.IsFinite(preferredStandoffMeters) ? preferredStandoffMeters : ((minR + maxR) * 0.5),
+            minR,
+            maxR);
+
+        var curF = double.IsFinite(currentForwardMeters) ? currentForwardMeters : radius;
+        var curR = double.IsFinite(currentRightMeters) ? currentRightMeters : 0.0;
+        var currentAzimuth = (Math.Abs(curF) > 1e-4 || Math.Abs(curR) > 1e-4)
+            ? Math.Atan2(curR, curF)
+            : 0.0;
+
+        var sign = orbitDirection < 0.0 ? -1.0 : 1.0;
+        var step = Math.Clamp(double.IsFinite(angularStepRadians) ? Math.Abs(angularStepRadians) : 0.75, 0.25, 2.20);
+        var nextAzimuth = currentAzimuth + (sign * step);
+        var clampedElevation = Math.Clamp(double.IsFinite(elevationOffsetMeters) ? elevationOffsetMeters : 0.0, -18.0, 22.0);
+
+        return new ZeroGravityManeuverOffset3D(
+            Math.Cos(nextAzimuth) * radius,
+            Math.Sin(nextAzimuth) * radius,
+            clampedElevation);
     }
 }

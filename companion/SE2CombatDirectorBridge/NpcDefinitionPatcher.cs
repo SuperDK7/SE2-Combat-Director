@@ -17,9 +17,12 @@ using Keen.Game2.Simulation.GameSystems.ProjectileSystems;
 using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.Characters.BackpackMalfunction;
 using Keen.Game2.Simulation.WorldObjects.Characters.Stats;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
 using Keen.Game2.Simulation.WorldObjects.Items;
+using Keen.Game2.Simulation.WorldObjects.Shared;
 using Keen.Game2.Simulation.WorldObjects.Tools;
 using Keen.Game2.Simulation.WorldObjects.Weapons;
+using Keen.VRage.AI;
 using Keen.VRage.AI.BehaviorTree.Components;
 using Keen.VRage.AI.BehaviorTree.Definitions;
 using Keen.VRage.AI.BehaviorTree.Definitions.NodeObjectBuilders;
@@ -36,6 +39,7 @@ using Keen.VRage.Library.Mathematics;
 using Keen.VRage.Library.Utils;
 using Keen.VRage.Physics.Character;
 using Keen.VRage.Physics.Components;
+using Keen.VRage.Physics.Data;
 using SE2CombatDirector.Contracts;
 using SE2CombatDirector.Contracts.Calculations;
 using SE2CombatDirector.Contracts.Presets;
@@ -79,6 +83,7 @@ internal sealed class NpcDefinitionPatcher
     private readonly Dictionary<Entity, float> _npcAccuracyMultipliers = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Entity> _malfunctionShieldedNpcs = new();
     private readonly HashSet<Entity> _announcedMalfunctionNpcs = new();
+    private readonly Dictionary<Entity, ZeroGravityManeuverState> _zeroGravityManeuvers = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<NPCComponent, NPCDefinition> _originalNpcDefinitions = new();
     private readonly Dictionary<Entity, PerceptionProfileDefinition> _originalEntityPerception = new();
     private readonly Dictionary<Entity, (PerceptionProfileDefinition Profile, float BaseVisionMeters)> _baselineEntityPerception = new();
@@ -335,6 +340,7 @@ internal sealed class NpcDefinitionPatcher
         RefreshPendingInitialThreats(serverSession);
         ProcessTacticalTargetPriorities(serverSession, player);
         MaintainGhostSnipersWeaponAndStandoff(serverSession, player);
+        MaintainZeroGravityJetpackCombatMobility(serverSession, player, rng);
         MaintainBackpackMalfunctionShields();
     }
 
@@ -350,33 +356,55 @@ internal sealed class NpcDefinitionPatcher
         var renJetStat = Se2DefinitionHelper.TryGetDef<StatDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RenegadeJetpackHealthStat);
         var boatJetStat = Se2DefinitionHelper.TryGetDef<StatDefinition>(dm, Se2DefinitionHelper.VanillaGuids.BoatmanJetpackHealthStat);
 
+        List<Entity>? invalidShieldTargets = null;
         foreach (var entity in _malfunctionShieldedNpcs)
         {
-            var malf = Se2DefinitionHelper.FindComponentOnEntity<BackpackMalfunctionComponent>(entity);
-            if (malf is null) continue;
-
-            if (malf.Damage > 0.01f)
+            if (!Se2DefinitionHelper.TryReadBackpackMalfunctionState(entity, out var malf, out var damage, out var phase) ||
+                malf is null)
             {
-                BridgeReflectionHelpers.SetMemberValue(malf, nameof(BackpackMalfunctionComponent.Damage), 0f);
-                BridgeReflectionHelpers.SetMemberValue(malf, "_damage", 0f);
+                invalidShieldTargets ??= new List<Entity>();
+                invalidShieldTargets.Add(entity);
+                continue;
             }
 
-            if (malf.Phase != BackpackMalfunctionPhase.None)
+            try
             {
-                BridgeReflectionHelpers.SetMemberValue(malf, nameof(BackpackMalfunctionComponent.Phase), BackpackMalfunctionPhase.None);
+                if (damage > 0.01f)
+                {
+                    BridgeReflectionHelpers.SetMemberValue(malf, nameof(BackpackMalfunctionComponent.Damage), 0f);
+                    BridgeReflectionHelpers.SetMemberValue(malf, "_damage", 0f);
+                }
+
+                if (phase != BackpackMalfunctionPhase.None)
+                {
+                    BridgeReflectionHelpers.SetMemberValue(malf, nameof(BackpackMalfunctionComponent.Phase), BackpackMalfunctionPhase.None);
+                }
+
+                if (dm is not null && Se2DefinitionHelper.FindComponentOnEntity<StatCollectionComponent>(entity) is { } stats)
+                {
+                    if (renJetStat is not null && stats.TryGetStat(renJetStat) is { } rs && rs.Value < renJetStat.MaxValue)
+                    {
+                        stats.TrySetValue(renJetStat, renJetStat.MaxValue, ignoreCreative: true);
+                    }
+
+                    if (boatJetStat is not null && stats.TryGetStat(boatJetStat) is { } bs && bs.Value < boatJetStat.MaxValue)
+                    {
+                        stats.TrySetValue(boatJetStat, boatJetStat.MaxValue, ignoreCreative: true);
+                    }
+                }
             }
-
-            if (dm is not null && Se2DefinitionHelper.FindComponentOnEntity<StatCollectionComponent>(entity) is { } stats)
+            catch
             {
-                if (renJetStat is not null && stats.TryGetStat(renJetStat) is { } rs && rs.Value < renJetStat.MaxValue)
-                {
-                    stats.TrySetValue(renJetStat, renJetStat.MaxValue, ignoreCreative: true);
-                }
+                invalidShieldTargets ??= new List<Entity>();
+                invalidShieldTargets.Add(entity);
+            }
+        }
 
-                if (boatJetStat is not null && stats.TryGetStat(boatJetStat) is { } bs && bs.Value < boatJetStat.MaxValue)
-                {
-                    stats.TrySetValue(boatJetStat, boatJetStat.MaxValue, ignoreCreative: true);
-                }
+        if (invalidShieldTargets is not null)
+        {
+            foreach (var invalid in invalidShieldTargets)
+            {
+                _malfunctionShieldedNpcs.Remove(invalid);
             }
         }
     }
@@ -743,6 +771,7 @@ internal sealed class NpcDefinitionPatcher
         DetectedPlayerAntennasCount = 0;
         _activeSaboteurNpc = null;
         _malfunctionShieldedNpcs.Clear();
+        ReleaseAllZeroGravityAirHolds();
     }
 
     public int DespawnPluginNpcs(Session? serverSession)
@@ -795,6 +824,7 @@ internal sealed class NpcDefinitionPatcher
         _weaponSuppressionReasons.Clear();
         _savedWeaponSuppressionCooldown.Clear();
         _malfunctionShieldedNpcs.Clear();
+        ReleaseAllZeroGravityAirHolds();
         _activeSaboteurNpc = null;
         _pendingInitialThreats.Clear();
         _temporaryPerceptionOverrides.Clear();
@@ -975,6 +1005,7 @@ internal sealed class NpcDefinitionPatcher
         _customBossNpcs.Clear();
         _activeGhostSnipers.Clear();
         _announcedMalfunctionNpcs.Clear();
+        ReleaseAllZeroGravityAirHolds();
         _activeSaboteurNpc = null;
         _baselineEntityPerception.Clear();
         _temporaryPerceptionOverrides.Clear();
@@ -1654,7 +1685,8 @@ internal sealed class NpcDefinitionPatcher
             {
                 jetpacks++;
                 if (!_malfunctionShieldedNpcs.Contains(entity) &&
-                    Se2DefinitionHelper.FindComponentOnEntity<BackpackMalfunctionComponent>(entity) is { Phase: not BackpackMalfunctionPhase.None } &&
+                    Se2DefinitionHelper.TryReadBackpackMalfunctionState(entity, out _, out _, out var malfPhase) &&
+                    malfPhase != BackpackMalfunctionPhase.None &&
                     _announcedMalfunctionNpcs.Add(entity))
                 {
                     TacticalCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.BackpackMalfunction);
@@ -2039,9 +2071,13 @@ internal sealed class NpcDefinitionPatcher
             // Double-verify still dead (and not mid-jetpack-malfunction detonation) right before closing.
             var life = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(entity);
             if (life is null || life.IsAlive) continue;
-            var malf = Se2DefinitionHelper.FindComponentOnEntity<BackpackMalfunctionComponent>(entity);
-            if (malf is not null && malf.Phase != BackpackMalfunctionPhase.None) continue;
+            if (Se2DefinitionHelper.TryReadBackpackMalfunctionState(entity, out _, out _, out var corpseMalfPhase) &&
+                corpseMalfPhase != BackpackMalfunctionPhase.None)
+            {
+                continue;
+            }
 
+            ReleaseZeroGravityAirHold(entity);
             _virtualHp.UnregisterNpc(entity);
             _configuredNpcs.Remove(entity);
             _customBossNpcs.Remove(entity);
@@ -2389,11 +2425,15 @@ internal sealed class NpcDefinitionPatcher
             var item = _spawnQueue[0];
             _spawnQueue.RemoveAt(0);
 
+            var transform = item.ExplicitTransform
+                ?? Se2DefinitionHelper.ComputeRelativeTransform(player, item.ForwardOffset, item.RightOffset, item.HeightOffset);
+            var spawnInZeroG = Se2DefinitionHelper.IsZeroOrMicroGravity(serverSession, transform.Position);
+
             PrefabDefinition? resolvedPrefab = item.NpcPrefab;
             if (resolvedPrefab is null)
             {
                 var jetpackShare = Math.Clamp(_profile.Npc.JetpackRatioPercent.Resolve(rng), 0.0, 100.0);
-                if (jetpackShare > 0.0 && (rng.NextDouble() * 100.0) < jetpackShare)
+                if (spawnInZeroG || (jetpackShare > 0.0 && (rng.NextDouble() * 100.0) < jetpackShare))
                 {
                     var boatmanShare = Math.Clamp(_profile.Npc.BoatmanRatioPercent.Resolve(rng), 0.0, 100.0);
                     var preferBoatman = boatmanShare > 0.0 && (rng.NextDouble() * 100.0) < boatmanShare;
@@ -2408,8 +2448,6 @@ internal sealed class NpcDefinitionPatcher
                     : (renegadeTable?.Pick(rng) ?? fallbackMalePrefab ?? renegadeFemaleTable?.Pick(rng) ?? fallbackFemalePrefab!));
             var weaponPrefab = item.WeaponPrefab ?? riflePrefab;
             var tree = ResolveDefaultTreeForPrefab(dm, npcPrefab, item.BehaviorTree) ?? btDef;
-            var transform = item.ExplicitTransform
-                ?? Se2DefinitionHelper.ComputeRelativeTransform(player, item.ForwardOffset, item.RightOffset, item.HeightOffset);
 
             var spawned = spawner.SpawnNPC(npcPrefab, in transform, hostile: true, tree, item.DebugName, weaponPrefab);
             if (spawned.Character is { } ch)
@@ -2524,10 +2562,11 @@ internal sealed class NpcDefinitionPatcher
         return removed;
     }
 
-    private void DespawnTrackedEntry(NPCSpawnerSessionComponent? spawner, TrackedPluginSpawn entry)
+        private void DespawnTrackedEntry(NPCSpawnerSessionComponent? spawner, TrackedPluginSpawn entry)
     {
         try
         {
+            ReleaseZeroGravityAirHold(entry.Character);
             _virtualHp.UnregisterNpc(entry.Character);
             _configuredNpcs.Remove(entry.Character);
             _customBossNpcs.Remove(entry.Character);
@@ -2629,6 +2668,7 @@ internal sealed class NpcDefinitionPatcher
             var entry = _pluginSpawnedNpcs[i];
             if (!Se2DefinitionHelper.IsEntityActive(entry.Character))
             {
+                _zeroGravityManeuvers.Remove(entry.Character);
                 _customBossNpcs.Remove(entry.Character);
                 _baselineEntityPerception.Remove(entry.Character);
                 _temporaryPerceptionOverrides.Remove(entry.Character);
@@ -2639,6 +2679,7 @@ internal sealed class NpcDefinitionPatcher
             var life = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(entry.Character);
             if (life is not null && !life.IsAlive)
             {
+                ReleaseZeroGravityAirHold(entry.Character);
                 _virtualHp.UnregisterNpc(entry.Character);
                 _configuredNpcs.Remove(entry.Character);
                 _customBossNpcs.Remove(entry.Character);
@@ -2820,6 +2861,12 @@ internal sealed class NpcDefinitionPatcher
                 continue;
             }
 
+            // In zero-gravity space, MaintainZeroGravityJetpackCombatMobility drives 3D jetpack standoff maneuvering.
+            if (Se2DefinitionHelper.IsZeroOrMicroGravity(serverSession, sniperWt.Position, sniper))
+            {
+                continue;
+            }
+
             var aiMove = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(sniper);
             if (aiMove is null) continue;
 
@@ -2860,6 +2907,244 @@ internal sealed class NpcDefinitionPatcher
                 aiMove.MoveTo(advancePos, true, true, MoveSpeed.Sprint, 0f, 4.0f);
             }
         }
+    }
+
+    /// <summary>
+    /// Keeps paratroopers and jetpack combatants actively strafing, flanking, and orbiting in 3D when fighting in
+    /// zero/micro gravity (<c>|g| &lt; 0.5 m/s^2</c>). Keen's <c>JetpackAlertStateSubtree</c> relies on
+    /// <c>GenerateSearchPoint</c> and <c>FindVantagePoint</c>, which fail when no walkable ground exists in open space
+    /// and fall through to stationary ground combat (shooting while motionless). Driving <see cref="AIMovementComponent.HoldInAir"/>
+    /// engages 3D jetpack propulsion and <c>360 deg/s</c> target facing without requiring a voxel navmesh.
+    /// </summary>
+    private void MaintainZeroGravityJetpackCombatMobility(
+        Session serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        if (_zeroGravityManeuvers.Count > 0)
+        {
+            List<Entity>? stale = null;
+            foreach (var tracked in _zeroGravityManeuvers.Keys)
+            {
+                if (!Se2DefinitionHelper.IsEntityActive(tracked))
+                {
+                    stale ??= new List<Entity>();
+                    stale.Add(tracked);
+                }
+            }
+
+            if (stale is not null)
+            {
+                foreach (var dead in stale)
+                {
+                    _zeroGravityManeuvers.Remove(dead);
+                }
+            }
+        }
+
+        var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
+        if (identities is null) return;
+
+        var hostiles = Se2DefinitionHelper.EnumerateHostileLivingNpcs(serverSession, identities);
+        if (hostiles.Count == 0) return;
+
+        var perception = Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession);
+        var serverPlayerChar = player.PlayerPosition.HasValue
+            ? Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, player.PlayerPosition)
+            : null;
+        var referenceUp = Se2DefinitionHelper.ResolveLocalUp(player);
+        var (frameFwd, frameRight) = Se2DefinitionHelper.BuildTangentFrame(referenceUp, player.CameraForward);
+        var now = DateTime.UtcNow;
+
+        foreach (var life in hostiles)
+        {
+            var entity = life.Entity;
+            if (entity is null ||
+                !Se2DefinitionHelper.IsEntityActive(entity) ||
+                Se2DefinitionHelper.IsNpcRagdolledOrMalfunctioning(entity))
+            {
+                continue;
+            }
+
+            if (Se2DefinitionHelper.FindComponentOnEntity<SeatableComponent>(entity)?.CurrentSeat is not null)
+            {
+                ReleaseZeroGravityAirHold(entity);
+                continue;
+            }
+
+            if (_weaponSuppressionReasons.TryGetValue(entity, out var supReasons) &&
+                supReasons.Contains("paratrooper-descent"))
+            {
+                continue;
+            }
+
+            var aiMove = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(entity);
+            if (aiMove is null || (aiMove.Capabilities & AIMovementType.Flight) == 0)
+            {
+                continue;
+            }
+
+            if (!Se2WorldContextScanner.TryReadWorldTransform(entity, out var npcWt))
+            {
+                continue;
+            }
+
+            var inZeroG = Se2DefinitionHelper.IsZeroOrMicroGravity(serverSession, npcWt.Position, entity);
+            if (!inZeroG)
+            {
+                ReleaseZeroGravityAirHold(entity);
+                continue;
+            }
+
+            Entity? targetEntity = null;
+            Vector3D targetPos;
+            var pState = perception?.GetPerceptionState(entity);
+            if (pState?.PrimaryThreat is { Entity: { } primaryThreatEntity } &&
+                Se2DefinitionHelper.IsEntityActive(primaryThreatEntity) &&
+                Se2WorldContextScanner.TryReadWorldTransform(primaryThreatEntity, out var threatWt))
+            {
+                targetEntity = primaryThreatEntity;
+                targetPos = threatWt.Position;
+            }
+            else if (player.PlayerPosition.HasValue &&
+                     Se2DefinitionHelper.DistanceBetween(npcWt.Position, player.PlayerPosition.Value) <= 190.0)
+            {
+                targetEntity = serverPlayerChar;
+                targetPos = player.PlayerPosition.Value;
+            }
+            else
+            {
+                continue;
+            }
+
+            var isSniper = _activeGhostSnipers.Contains(entity);
+            var minStandoff = isSniper ? 72.0 : 15.0;
+            var maxStandoff = isSniper ? 98.0 : 32.0;
+
+            var hasState = _zeroGravityManeuvers.TryGetValue(entity, out var state);
+            var stalledAgainstObstacle = false;
+            if (hasState &&
+                (now - state.WaypointIssuedAtUtc).TotalSeconds >= 1.4 &&
+                Se2DefinitionHelper.DistanceBetween(npcWt.Position, state.Waypoint) > 4.0)
+            {
+                var charPhys = Se2DefinitionHelper.FindComponentOnEntity<CharacterPhysicsComponent>(entity);
+                RigidBodyComponent? rbComp = charPhys ?? Se2DefinitionHelper.FindComponentOnEntity<RigidBodyComponent>(entity);
+                if (rbComp is not null &&
+                    rbComp.Data.TryGet<RigidBodyData>(out var rbData) &&
+                    rbData.LinearVelocity.LengthSquared() < 0.35f)
+                {
+                    stalledAgainstObstacle = true;
+                }
+            }
+
+            var waypointDistToTarget = hasState
+                ? Se2DefinitionHelper.DistanceBetween(state.Waypoint, targetPos)
+                : 0.0;
+            var needNewWaypoint = !hasState ||
+                                  stalledAgainstObstacle ||
+                                  now >= state.NextRepositionAtUtc ||
+                                  Se2DefinitionHelper.DistanceBetween(npcWt.Position, state.Waypoint) <= 3.4 ||
+                                  waypointDistToTarget < (minStandoff - 4.0) ||
+                                  waypointDistToTarget > (maxStandoff + 10.0);
+
+            if (needNewWaypoint)
+            {
+                var rel = npcWt.Position - targetPos;
+                var curFwd = Vector3D.Dot(rel, frameFwd);
+                var curRight = Vector3D.Dot(rel, frameRight);
+
+                double orbitDir;
+                if (!hasState)
+                {
+                    orbitDir = rng.NextDouble() < 0.5 ? -1.0 : 1.0;
+                }
+                else if (stalledAgainstObstacle || rng.NextDouble() < 0.25)
+                {
+                    orbitDir = -state.OrbitDirection;
+                }
+                else
+                {
+                    orbitDir = state.OrbitDirection;
+                }
+
+                var angleStep = 0.55 + (rng.NextDouble() * 0.65);
+                var preferredStandoff = minStandoff + (rng.NextDouble() * (maxStandoff - minStandoff));
+                var elevationOffset = (rng.NextDouble() - 0.42) * 18.0;
+
+                var nextOffset = CombatDirectorMath.ComputeZeroGravityOrbitOffset(
+                    curFwd,
+                    curRight,
+                    orbitDir,
+                    angleStep,
+                    preferredStandoff,
+                    minStandoff,
+                    maxStandoff,
+                    elevationOffset);
+
+                var nextWaypoint = targetPos +
+                                   (frameFwd * nextOffset.ForwardMeters) +
+                                   (frameRight * nextOffset.RightMeters) +
+                                   (referenceUp * nextOffset.UpMeters);
+                var holdSeconds = 2.8 + (rng.NextDouble() * 2.4);
+                state = new ZeroGravityManeuverState(nextWaypoint, now, now.AddSeconds(holdSeconds), orbitDir);
+                _zeroGravityManeuvers[entity] = state;
+            }
+
+            try
+            {
+                _ = aiMove.HoldInAir(state.Waypoint, targetEntity!, targetPos);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private void ReleaseZeroGravityAirHold(Entity? entity)
+    {
+        if (entity is null || !_zeroGravityManeuvers.Remove(entity))
+        {
+            return;
+        }
+
+        if (!Se2DefinitionHelper.IsEntityActive(entity))
+        {
+            return;
+        }
+
+        try
+        {
+            Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(entity)?.ReleaseAirHold();
+        }
+        catch
+        {
+        }
+    }
+
+    private void ReleaseAllZeroGravityAirHolds()
+    {
+        if (_zeroGravityManeuvers.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var entity in _zeroGravityManeuvers.Keys)
+        {
+            if (!Se2DefinitionHelper.IsEntityActive(entity))
+            {
+                continue;
+            }
+
+            try
+            {
+                Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(entity)?.ReleaseAirHold();
+            }
+            catch
+            {
+            }
+        }
+
+        _zeroGravityManeuvers.Clear();
     }
 
     private void ApplySemiAutoSniperWeaponCadence(Entity sniperEntity, DefinitionManager dm)
@@ -2962,6 +3247,12 @@ internal sealed class NpcDefinitionPatcher
     }
 
     private sealed record TrackedPluginSpawn(NPCSpawnerSessionComponent.SpawnedNPC Spawned, Entity Character, PluginSpawnCategory Category);
+
+    private readonly record struct ZeroGravityManeuverState(
+        Vector3D Waypoint,
+        DateTime WaypointIssuedAtUtc,
+        DateTime NextRepositionAtUtc,
+        double OrbitDirection);
 
     private readonly record struct PendingSpawnItem(
         PluginSpawnCategory Category,

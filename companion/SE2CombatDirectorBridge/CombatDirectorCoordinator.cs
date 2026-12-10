@@ -155,6 +155,7 @@ internal sealed class CombatDirectorCoordinator
                 bypassCrossCueCooldown: true);
         _grenadeSupport.GrenadeCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
         _grenadeSupport.SpatialGrenadeBarkRequested += (wt, isFlash) => _audioController.PlaySpatialGrenadeOrFlashBark(wt, isFlash, _rng);
+        _grenadeSupport.SpatialExplosionAudioRequested += (wt, onSurface) => _audioController.PlaySpatialExplosionAudio(wt, onSurface, _rng);
         _bossController.BossCueRaised += cue =>
         {
             if (!_warDemoDirector.IsActive)
@@ -1207,6 +1208,6 @@ internal sealed class CombatDirectorCoordinator
             return plusIdx > 0 ? info[..plusIdx] : info;
         }
 
-        return asm.GetName().Version?.ToString(3) ?? "1.1.0";
+        return asm.GetName().Version?.ToString(3) ?? "1.2.0";
     }
 }

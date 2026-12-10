@@ -3,7 +3,11 @@ namespace SE2CombatDirectorBridge;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using FMOD;
+using FMOD.Studio;
 using Keen.Game2.Client.GameSystems.AI;
+using Keen.Game2.Client.GameSystems.Explosions;
+using Keen.Game2.Client.GameSystems.PlayerControl;
 using Keen.Game2.Simulation.GameSystems.AI.NPC.Dialog;
 using Keen.Game2.Simulation.GameSystems.Identities;
 using Keen.Game2.Simulation.WorldObjects.Characters;
@@ -40,6 +44,27 @@ internal sealed class CombatAudioAndVoiceController
         typeof(LocalAudioEffectsSessionComponent).GetField("_audioEventInstance", BindingFlags.NonPublic | BindingFlags.Instance);
     private static readonly FieldInfo? LocalAudioManagerField =
         typeof(LocalAudioEffectsSessionComponent).GetField("_audio", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? ExplosionEffectsAudioManagerField =
+        typeof(ExplosionEffectsSessionComponent).GetField("_audioManager", BindingFlags.NonPublic | BindingFlags.Instance);
+
+    private static readonly string[] SurfaceExplosionSfxEvents =
+    [
+        "event:/SFX/Explosions/ExplosionWarhead50",
+        "event:/SFX/Weapons/Frag/FragExplosion",
+        "event:/SFX/Explosions/ExpMetalRock",
+        "event:/SFX/Weapons/RocketLauncher/RocketLauncherImpactRock"
+    ];
+
+    private static readonly string[] SpaceExplosionSfxEvents =
+    [
+        "event:/SFX/Explosions/ExplosionWarhead50",
+        "event:/SFX/Weapons/Frag/FragExplosion",
+        "event:/SFX/Weapons/RocketLauncher/RocketLauncherImpactExplosion",
+        "event:/SFX/Explosions/ExpMetalMetal"
+    ];
+
+    private static PropertyInfo? _cachedAudioManagerListenerTransformProp;
+    private static Type? _cachedAudioManagerType;
 
     private static readonly string[] NightStalkerFoleyEvents =
     [
@@ -354,6 +379,45 @@ internal sealed class CombatAudioAndVoiceController
     {
         if (!_settings.EnableEnhancedNpcVoiceBarks && !_settings.EnableSwatWingmanComms) return;
         PlayInGameSpatialEvent(EnemyFemaleCombatBarkEvents[rng.Next(EnemyFemaleCombatBarkEvents.Length)], worldTransform, 0.90f);
+    }
+
+    /// <summary>
+    /// Plays authentic 3D spatial explosion audio directly via native FMOD Studio <see cref="EventDescription.createInstance"/>
+    /// + <see cref="EventInstance.set3DAttributes"/> + <see cref="EventInstance.release"/>, completely bypassing Keen's
+    /// <c>AudioEventOneShotInstance3D</c> pool (<c>_oneshotEvent3DPool</c> <c>MarkDisposeOnStop</c> poisoning and
+    /// <c>ExpMetalMetal</c> <c>_eventActiveCount</c> leak) so 360° surround explosions stay audible on every blast.
+    /// </summary>
+    public bool PlaySpatialExplosionAudio(WorldTransform worldTransform, bool snappedToSurface, Random rng)
+    {
+        var candidates = snappedToSurface ? SurfaceExplosionSfxEvents : SpaceExplosionSfxEvents;
+        var startIdx = rng.Next(candidates.Length);
+        for (var offset = 0; offset < candidates.Length; offset++)
+        {
+            var eventPath = candidates[(startIdx + offset) % candidates.Length];
+            if (TryPlayDirectFmodSpatialOneShot(eventPath, worldTransform, volume: 1.0f, explosionIntensity: 1.0f))
+            {
+                return true;
+            }
+        }
+
+        // Last-resort distance-attenuated 2D fallback if FMOD 3D description resolution ever fails.
+        var audio = TryResolveAudioManager();
+        if (audio is IAudioPlayer player && audio.IsLoaded)
+        {
+            try
+            {
+                var dist = Math.Max(0.0, audio.GetDistanceToListener(worldTransform));
+                var attenVol = (float)Math.Clamp(1.0 / (1.0 + (dist / 22.0)), 0.12, 0.95);
+                var evt = audio.GetEventFromPath("event:/SFX/Explosions/ExplosionWarhead50");
+                player.PlayOneShot(evt, attenVol, force: true);
+                return true;
+            }
+            catch
+            {
+            }
+        }
+
+        return false;
     }
 
     public void Reset(Session? clientSession)
@@ -707,19 +771,163 @@ internal sealed class CombatAudioAndVoiceController
 
     private IAudioManager? TryResolveAudioManager()
     {
-        var client = _lastClientSession;
-        if (client is null || client.IsUnloading)
-        {
-            client = Se2WorldContextScanner.TryGetActiveClientSession(Se2WorldContextScanner.TryResolveGameCoreScene());
-        }
-
-        if (client is null || client.IsUnloading) return null;
+        var client = TryResolveLiveClientSession();
+        if (client is null) return null;
 
         var direct = Se2WorldContextScanner.TryFindComponent<IAudioManager>(client);
         if (direct is not null) return direct;
 
         var localAudio = Se2WorldContextScanner.TryFindComponent<LocalAudioEffectsSessionComponent>(client);
-        return localAudio is not null ? LocalAudioManagerField?.GetValue(localAudio) as IAudioManager : null;
+        if (localAudio is not null && LocalAudioManagerField?.GetValue(localAudio) is IAudioManager localMgr)
+        {
+            return localMgr;
+        }
+
+        var expEffects = Se2WorldContextScanner.TryFindComponent<ExplosionEffectsSessionComponent>(client);
+        return expEffects is not null ? ExplosionEffectsAudioManagerField?.GetValue(expEffects) as IAudioManager : null;
+    }
+
+    private Session? TryResolveLiveClientSession()
+    {
+        var client = _lastClientSession;
+        if (client is null || client.IsUnloading)
+        {
+            client = Se2WorldContextScanner.TryGetActiveClientSession(Se2WorldContextScanner.TryResolveGameCoreScene());
+            if (client is { IsUnloading: false })
+            {
+                _lastClientSession = client;
+            }
+        }
+
+        return client is { IsUnloading: false } ? client : null;
+    }
+
+    private WorldTransform ResolveAudioListenerTransform(IAudioManager audio)
+    {
+        try
+        {
+            var mgrType = audio.GetType();
+            if (!ReferenceEquals(_cachedAudioManagerType, mgrType))
+            {
+                _cachedAudioManagerType = mgrType;
+                _cachedAudioManagerListenerTransformProp = mgrType.GetProperty(
+                    "ListenerTransform",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            }
+
+            if (_cachedAudioManagerListenerTransformProp?.GetValue(audio) is WorldTransform listenerWt)
+            {
+                return listenerWt;
+            }
+        }
+        catch
+        {
+        }
+
+        var client = TryResolveLiveClientSession();
+        if (client is not null)
+        {
+            try
+            {
+                var clientPlayers = Se2WorldContextScanner.TryFindComponent<ClientPlayersSessionComponent>(client);
+                var camEntity = clientPlayers?.LocalPlayerController?.CameraSystem?.RenderCameraEntity;
+                if (camEntity is not null && Se2WorldContextScanner.TryReadWorldTransform(camEntity, out var camWt))
+                {
+                    return camWt;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return WorldTransform.Identity;
+    }
+
+    private bool TryPlayDirectFmodSpatialOneShot(
+        string eventPath,
+        WorldTransform worldTransform,
+        float volume,
+        float? explosionIntensity = null)
+    {
+        try
+        {
+            var audio = TryResolveAudioManager();
+            if (audio is null || !audio.IsLoaded) return false;
+
+            var evt = audio.GetEventFromPath(eventPath);
+            var descNullable = audio.GetEventDescription(evt);
+            if (!descNullable.HasValue || !descNullable.Value.isValid())
+            {
+                return false;
+            }
+
+            var desc = descNullable.Value;
+            if (desc.createInstance(out var inst) != RESULT.OK || !inst.isValid())
+            {
+                return false;
+            }
+
+            try
+            {
+                var listenerWt = ResolveAudioListenerTransform(audio);
+                var rel = WorldTransform.GetRelativeTransform(worldTransform, listenerWt);
+                var fwd = rel.Orientation.GetForward();
+                var up = rel.Orientation.GetUp();
+
+                if (fwd.LengthSquared() < 1e-4f)
+                {
+                    fwd = new Vector3(0f, 0f, -1f);
+                }
+                else
+                {
+                    fwd = Vector3.Normalize(fwd);
+                }
+
+                up -= fwd * Vector3.Dot(up, fwd);
+                if (up.LengthSquared() < 1e-4f)
+                {
+                    var refAxis = MathF.Abs(fwd.Y) < 0.9f ? Vector3.Up : Vector3.Right;
+                    up = Vector3.Normalize(refAxis - (fwd * Vector3.Dot(refAxis, fwd)));
+                }
+                else
+                {
+                    up = Vector3.Normalize(up);
+                }
+
+                var attrs = new ATTRIBUTES_3D
+                {
+                    position = new VECTOR
+                    {
+                        x = (float)rel.Position.X,
+                        y = (float)rel.Position.Y,
+                        z = (float)rel.Position.Z
+                    },
+                    velocity = default,
+                    forward = new VECTOR { x = fwd.X, y = fwd.Y, z = fwd.Z },
+                    up = new VECTOR { x = up.X, y = up.Y, z = up.Z }
+                };
+
+                _ = inst.set3DAttributes(attrs);
+                var distMeters = (float)rel.Position.Length();
+                _ = inst.setParameterByName("Distance", distMeters, ignoreseekspeed: true);
+                if (explosionIntensity.HasValue)
+                {
+                    _ = inst.setParameterByName("ExplosionIntensity", explosionIntensity.Value, ignoreseekspeed: true);
+                }
+
+                _ = inst.setVolume(Math.Clamp(volume, 0.05f, 1.5f));
+                return inst.start() == RESULT.OK;
+            }
+            finally
+            {
+                _ = inst.release();
+            }
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private void PlayInGameHudEvent(string eventPath, float volume)
@@ -741,6 +949,11 @@ internal sealed class CombatAudioAndVoiceController
 
     private void PlayInGameSpatialEvent(string eventPath, WorldTransform worldTransform, float volume)
     {
+        if (TryPlayDirectFmodSpatialOneShot(eventPath, worldTransform, Math.Clamp(volume, 0.05f, 1.0f)))
+        {
+            return;
+        }
+
         try
         {
             var audio = TryResolveAudioManager();

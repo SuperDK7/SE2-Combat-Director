@@ -263,12 +263,16 @@ internal sealed class BossController
             return (false, "Cannot unleash Protocol: RAMBO — DefinitionManager unavailable.", 0);
         }
 
+        var playerPos = player.PlayerPosition!.Value;
+        var isZeroGravity = Se2DefinitionHelper.IsZeroOrMicroGravity(serverSession, playerPos);
+        var useJetpackBoss = _settings.EnableJetpackBoss || isZeroGravity;
+
         var groundBossPrefab = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, Se2DefinitionHelper.VanillaGuids.BoatmanMalePrefab) ??
                                Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RenegadeMalePrefab);
-        var bossPrefab = _settings.EnableJetpackBoss
+        var bossPrefab = useJetpackBoss
             ? (_npcPatcher.PickNativeJetpackPrefab(dm, rng, preferBoatman: true) ?? groundBossPrefab)
             : groundBossPrefab;
-        var bossBt = _settings.EnableJetpackBoss
+        var bossBt = useJetpackBoss
             ? (Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.JetpackPatrolAndRestBt)
                ?? Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.BoatmanPatrolAndRestBt)
                ?? Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.PatrolAndRestBt))
@@ -305,7 +309,6 @@ internal sealed class BossController
             0,
             Math.Min(8, Math.Max(0, cap - 1)));
 
-        var playerPos = player.PlayerPosition!.Value;
         var anchorUp = Se2DefinitionHelper.ResolveLocalUp(player);
         var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(anchorUp, player.CameraForward);
         var approachAngle = (rng.NextDouble() - 0.5) * 1.6; // Forward arc in front of player
@@ -363,7 +366,7 @@ internal sealed class BossController
                 ? snapped
                 : escortPos;
 
-            var useJetpackEscort = jetpackEscortBt is not null && (rng.NextDouble() * 100.0) < jetpackEscortShare;
+            var useJetpackEscort = jetpackEscortBt is not null && (isZeroGravity || (rng.NextDouble() * 100.0) < jetpackEscortShare);
             var preferBoatman = boatmanRatio >= 50.0 || (rng.NextDouble() * 100.0) < boatmanRatio;
             var escortPrefab = useJetpackEscort ? _npcPatcher.PickNativeJetpackPrefab(dm, rng, preferBoatman) : null;
 
@@ -403,7 +406,8 @@ internal sealed class BossController
         _movementApplied = false;
         _inventoryApplied = false;
 
-        _npcPatcher.SetBackpackMalfunctionShield(entity, _settings.EnableJetpackBoss && _settings.DisableBackpackInstantMalfunction);
+        var hasBackpackMalfunction = Se2DefinitionHelper.TryReadBackpackMalfunctionState(entity, out _, out _, out _);
+        _npcPatcher.SetBackpackMalfunctionShield(entity, hasBackpackMalfunction && _settings.DisableBackpackInstantMalfunction);
         MaintainActiveBoss(serverSession, player);
     }
 

@@ -2,7 +2,7 @@
 
 **Turn Space Engineers 2 into a live, customizable planetary warzone — 100% vanilla save-safe, zero game files modified.**
 
-[![Download Latest Release](https://img.shields.io/badge/Download-v1.1.0%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows)](https://github.com/SuperDK7/SE2-Combat-Director/releases/latest)
+[![Download Latest Release](https://img.shields.io/badge/Download-v1.2.0%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows)](https://github.com/SuperDK7/SE2-Combat-Director/releases/latest)
 
 > **Verified for Space Engineers 2 `4.1.1` ("Grenades, Grids & Jetpacks")** — supports native Jetpack troopers, native Frag & Flashbang throwables, Tactical Suit Night Vision, a talkative SPERA Buddy Companion (`Valkyrie-1`), and the 1-button **`WAR DEMO`** live battlefield showcase!
 
@@ -12,7 +12,7 @@
 
 ## Download & Play (60 Seconds — No Coding or .NET Install Needed)
 
-1. **[Download `SE2-Combat-Director-v1.1.0-win-x64.zip` from GitHub Releases](https://github.com/SuperDK7/SE2-Combat-Director/releases/latest)** *(self-contained — includes everything you need; zero PowerShell scripts, zero `.NET` installation required)*.
+1. **[Download `SE2-Combat-Director-v1.2.0-win-x64.zip` from GitHub Releases](https://github.com/SuperDK7/SE2-Combat-Director/releases/latest)** *(self-contained — includes everything you need; zero PowerShell scripts, zero `.NET` installation required)*.
 2. **Right-click the `.zip` → Extract All...** into any folder (for example `Documents\SE2 Combat Director`).  
    *(Important: always extract the whole ZIP so `SE2CombatDirectorBridge.dll` stays next to the app.)*
 3. **Double-click `SE2CombatDirector.App.exe`** *(optional: click **`? Guide` → Create Desktop Shortcut** in the top-right bar to pin an icon to your Desktop)*.  
@@ -86,7 +86,7 @@ The in-game plugin (`SE2CombatDirectorBridge.dll`) works 100% standalone without
 
 ### Prerequisites
 - Windows 10/11 (x64) with [.NET 10 SDK](https://dotnet.microsoft.com/) and `.NET 9` SDK/Runtime
-- Local Steam installation of **Space Engineers 2** (only required to build `companion/SE2CombatDirectorBridge`; the main `.slnx` desktop solution & all 170 tests build standalone without SE2)
+- Local Steam installation of **Space Engineers 2** (only required to build `companion/SE2CombatDirectorBridge`; the main `.slnx` desktop solution & all 223 tests build standalone without SE2)
 - Sibling checkout of [SE2-ProtoBridge-Core](https://github.com/SuperDK7/SE2-ProtoBridge-Core) (source-only MSBuild kit compiled into `SE2CombatDirectorBridge.dll`):
   ```powershell
   git clone https://github.com/SuperDK7/SE2-ProtoBridge-Core.git
@@ -103,7 +103,7 @@ dotnet test SE2CombatDirector.slnx -c Release
 dotnet build companion/SE2CombatDirectorBridge/SE2CombatDirectorBridge.csproj -c Release -warnaserror
 
 # Build self-contained 5-file player release zip + SHA256SUMS.txt
-.\Package-CombatDirector.ps1 -Version 1.1.0
+.\Package-CombatDirector.ps1 -Version 1.2.0
 ```
 
 ---
