@@ -8,11 +8,13 @@ using System.Text.Json;
 using Keen.Game2.Simulation.GameSystems.AI;
 using Keen.Game2.Simulation.GameSystems.AI.NPC;
 using Keen.Game2.Simulation.GameSystems.AI.NPC.Dialog;
+using Keen.Game2.Simulation.GameSystems.GameTimes;
 using Keen.Game2.Simulation.GameSystems.Identities;
 using Keen.Game2.Simulation.GameSystems.Ownership;
 using Keen.Game2.Simulation.GameSystems.RangedAffectGenerators.Gravity;
 using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.Characters.BackpackMalfunction;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
 using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.VRage.AI.BehaviorTree.Components;
 using Keen.VRage.AI.Perception;
@@ -599,6 +601,8 @@ internal static class Se2DefinitionHelper
         var identities = Se2WorldContextScanner.TryFindComponent<IdentitiesSessionComponent>(serverSession);
         Entity? best = null;
         var bestDistSq = double.MaxValue;
+        Entity? nearestAny = null;
+        var nearestAnyDistSq = double.MaxValue;
 
         foreach (var entity in Se2WorldContextScanner.SafeEnumerateEntities(serverSession.Entities))
         {
@@ -618,8 +622,19 @@ internal static class Se2DefinitionHelper
                 return entity;
             }
 
-            if (!Se2WorldContextScanner.TryReadWorldTransform(entity, out var wt)) continue;
+            if (!Se2WorldContextScanner.TryReadWorldTransform(entity, out var wt))
+            {
+                nearestAny ??= entity;
+                continue;
+            }
+
             var dSq = (wt.Position - clientPlayerPosition.Value).LengthSquared();
+            if (dSq < nearestAnyDistSq)
+            {
+                nearestAnyDistSq = dSq;
+                nearestAny = entity;
+            }
+
             if (dSq < bestDistSq && dSq < 25.0)
             {
                 bestDistSq = dSq;
@@ -627,7 +642,159 @@ internal static class Se2DefinitionHelper
             }
         }
 
-        return best;
+        return best ?? nearestAny;
+    }
+
+    /// <summary>
+    /// Enqueues <paramref name="serverWork"/> onto Space Engineers 2's In-Process Server Thread via
+    /// <see cref="TimerSessionComponent.InvokeOnce"/> (<c>TimeSource.GameTime</c>) so server-only DCS mutations,
+    /// <c>ReplicationCommandBuffer</c> broadcasts, and <c>NetworkStory</c> continuations never race simulation jobs
+    /// from <c>VRageCore.UpdateQueue</c> (Main/Client Thread).
+    /// </summary>
+    public static bool InvokeOnServerSimulationThread(
+        Keen.VRage.Core.Game.Systems.Session? serverSession,
+        Action serverWork)
+    {
+        ArgumentNullException.ThrowIfNull(serverWork);
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return false;
+        }
+
+        var serverTimer = Se2WorldContextScanner.TryFindComponent<TimerSessionComponent>(serverSession);
+        if (serverTimer is not null)
+        {
+            serverTimer.InvokeOnce(
+                TimeSpan.Zero,
+                () =>
+                {
+                    if (serverSession.IsUnloading) return;
+                    serverWork();
+                },
+                Keen.VRage.Core.Game.GameSystems.GameTimes.TimeSource.GameTime);
+            return true;
+        }
+
+        serverWork();
+        return true;
+    }
+
+    /// <summary>
+    /// Boards <paramref name="passenger"/> into <paramref name="seat"/> strictly on the In-Process Server Thread.
+    /// In SE2 <c>4.1.1</c>, <c>SeatComponent.TrySetPilotAsync</c> invokes <c>ReplicationSessionComponent.MoveToServer</c>,
+    /// which executes <c>SetPilotInternal</c> + <c>BroadcastSetPilot</c> synchronously on the caller's thread when
+    /// <c>IsServer</c> is true — calling it directly from <c>VRageCore.UpdateQueue</c> races server DCS jobs and
+    /// <c>ReplicationCommandBuffer</c>.
+    /// </summary>
+    public static bool TryBoardSeatOnServerThread(
+        Keen.VRage.Core.Game.Systems.Session? serverSession,
+        SeatComponent? seat,
+        Entity? passenger,
+        Action<bool>? onCompletedOnServerThread = null)
+    {
+        if (serverSession is null ||
+            serverSession.IsUnloading ||
+            seat is null ||
+            !IsEntityActive(seat.Entity) ||
+            !IsEntityActive(passenger) ||
+            IsNpcRagdolledOrMalfunctioning(passenger!))
+        {
+            return false;
+        }
+
+        var capturedSeat = seat;
+        var capturedPassenger = passenger!;
+        return InvokeOnServerSimulationThread(
+            serverSession,
+            () =>
+            {
+                var boarded = false;
+                try
+                {
+                    if (!serverSession.IsUnloading &&
+                        IsEntityActive(capturedSeat.Entity) &&
+                        IsEntityActive(capturedPassenger) &&
+                        !IsNpcRagdolledOrMalfunctioning(capturedPassenger) &&
+                        !capturedSeat.HasPilot &&
+                        capturedSeat.Pilot is null &&
+                        capturedSeat.IsFunctional &&
+                        capturedSeat.CanSeat(capturedPassenger))
+                    {
+                        if (FindComponentOnEntity<AIMovementComponent>(capturedPassenger) is { } aiMove)
+                        {
+                            aiMove.ClearFacingOverride();
+                            aiMove.ClearPatrol();
+                            aiMove.Stop();
+                        }
+
+                        _ = capturedSeat.TrySetPilotAsync(capturedPassenger);
+                        boarded = capturedSeat.HasPilot && ReferenceEquals(capturedSeat.Pilot, capturedPassenger);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    BridgeDiagnosticsLogger.Warn("SeatBoarding", "Server-thread TrySetPilotAsync failed.", ex);
+                }
+                finally
+                {
+                    try
+                    {
+                        onCompletedOnServerThread?.Invoke(boarded);
+                    }
+                    catch
+                    {
+                    }
+                }
+            });
+    }
+
+    /// <summary>
+    /// Dismounts <paramref name="expectedPassenger"/> from <paramref name="seat"/> strictly on the In-Process Server Thread,
+    /// guarding Keen's <c>Assert.True(Pilot != null)</c> inside <c>SeatComponent.TryClearPilotAsync</c>.
+    /// </summary>
+    public static bool TryUnboardSeatOnServerThread(
+        Keen.VRage.Core.Game.Systems.Session? serverSession,
+        SeatComponent? seat,
+        Entity? expectedPassenger,
+        Action? onCompletedOnServerThread = null)
+    {
+        if (serverSession is null || serverSession.IsUnloading || seat is null)
+        {
+            try { onCompletedOnServerThread?.Invoke(); } catch { }
+            return false;
+        }
+
+        var capturedSeat = seat;
+        return InvokeOnServerSimulationThread(
+            serverSession,
+            () =>
+            {
+                try
+                {
+                    if (!serverSession.IsUnloading &&
+                        IsEntityActive(capturedSeat.Entity) &&
+                        capturedSeat.HasPilot &&
+                        capturedSeat.Pilot is not null &&
+                        (expectedPassenger is null || ReferenceEquals(capturedSeat.Pilot, expectedPassenger)))
+                    {
+                        _ = capturedSeat.TryClearPilotAsync();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    BridgeDiagnosticsLogger.Warn("SeatBoarding", "Server-thread TryClearPilotAsync failed.", ex);
+                }
+                finally
+                {
+                    try
+                    {
+                        onCompletedOnServerThread?.Invoke();
+                    }
+                    catch
+                    {
+                    }
+                }
+            });
     }
 
     public static bool IsEntityActive(Entity? entity) =>

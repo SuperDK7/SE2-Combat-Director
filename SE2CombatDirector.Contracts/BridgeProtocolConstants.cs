@@ -73,6 +73,7 @@ public static class BridgeProtocolConstants
         public const string ChaosRoll = "chaos-roll";
         public const string SpawnSupplyDrop = "spawn-supply-drop";
         public const string TriggerGrenadeExplosion = "grenade-explosion";
+        public const string SurroundExplosionTest = "surround-explosion-test";
         public const string Flashbang = "flashbang";
         public const string SpawnExpeditionDrop = "spawn-expedition-drop";
         public const string SpawnConvoy = "spawn-convoy";

@@ -238,6 +238,10 @@ public sealed record CombatTelemetrySnapshot
 
     public string? WarDemoStatusText { get; init; }
 
+    public bool IsSurroundExplosionTestActive { get; init; }
+
+    public int? SurroundExplosionTestRemainingSeconds { get; init; }
+
     public string InCombatMusicState { get; init; } = "Ambient";
 
     public string? LatestTacticalEventCue { get; init; }

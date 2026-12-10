@@ -517,6 +517,18 @@ internal sealed class CombatDirectorCoordinator
             };
         }
 
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.SurroundExplosionTest, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = _grenadeSupport.TriggerSurroundExplosionTestAction(server, client, player, _rng);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
+            };
+        }
+
         if (string.Equals(actionName, BridgeProtocolConstants.Actions.Flashbang, StringComparison.OrdinalIgnoreCase))
         {
             var blinded = _grenadeSupport.TriggerFlashbangAction(server, client, player, _rng);
@@ -638,6 +650,7 @@ internal sealed class CombatDirectorCoordinator
 
             var demoProfile = CombatProfileSanitizer.Sanitize(requestedDemoProfile ?? BuiltInCombatPresets.CreateWarDemoProfile());
             _warDemoDirector.Reset();
+            _grenadeSupport.StopSurroundExplosionTest();
             _npcPatcher.DespawnPluginNpcs(server);
             _gridCaptureController.Reset(server);
             _worldOperationsDirector.Reset(server);
@@ -846,6 +859,8 @@ internal sealed class CombatDirectorCoordinator
             WarDemoStage = _warDemoDirector.CurrentStage,
             WarDemoTotalStages = WarDemoDirector.TotalStages,
             WarDemoStatusText = _warDemoDirector.StatusText,
+            IsSurroundExplosionTestActive = _grenadeSupport.IsSurroundExplosionTestActive,
+            SurroundExplosionTestRemainingSeconds = _grenadeSupport.SurroundExplosionTestRemainingSeconds,
             InCombatMusicState = _audioController.InCombatMusicState,
             LatestTacticalEventCue = _audioController.LatestTacticalEventCue,
             RecentTacticalCues = _audioController.RecentTacticalCues,

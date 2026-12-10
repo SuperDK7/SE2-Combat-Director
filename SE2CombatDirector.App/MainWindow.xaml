@@ -1140,6 +1140,14 @@
                                 FontSize="11"
                                 Padding="6,5"
                                 Margin="0,0,4,0" />
+                        <Button x:Name="SurroundExplosionTestButton"
+                                Content="{Binding Bridge.SurroundExplosionTestShortButtonText}"
+                                Command="{Binding Bridge.TriggerSurroundExplosionTestCommand}"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="{Binding Bridge.TriggerSurroundExplosionTestToolTip}"
+                                FontSize="11"
+                                Padding="6,5"
+                                Margin="4,0,0,0" />
                     </UniformGrid>
 
                     <!-- Live Definitions Footer -->

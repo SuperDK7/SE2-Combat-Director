@@ -49,6 +49,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [NotifyCanExecuteChangedFor(nameof(TriggerFlashbangCommand))]
     [NotifyCanExecuteChangedFor(nameof(SpawnSupplyDropNowCommand))]
     [NotifyCanExecuteChangedFor(nameof(TriggerGrenadeExplosionCommand))]
+    [NotifyCanExecuteChangedFor(nameof(TriggerSurroundExplosionTestCommand))]
     [NotifyCanExecuteChangedFor(nameof(SpawnExpeditionDropCommand))]
     [NotifyCanExecuteChangedFor(nameof(SpawnConvoyNowCommand))]
     [NotifyCanExecuteChangedFor(nameof(SpawnEnemyBunkerCommand))]
@@ -75,6 +76,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [NotifyCanExecuteChangedFor(nameof(TriggerFlashbangCommand))]
     [NotifyCanExecuteChangedFor(nameof(SpawnSupplyDropNowCommand))]
     [NotifyCanExecuteChangedFor(nameof(TriggerGrenadeExplosionCommand))]
+    [NotifyCanExecuteChangedFor(nameof(TriggerSurroundExplosionTestCommand))]
     [NotifyCanExecuteChangedFor(nameof(SpawnExpeditionDropCommand))]
     [NotifyCanExecuteChangedFor(nameof(SpawnConvoyNowCommand))]
     [NotifyCanExecuteChangedFor(nameof(SpawnEnemyBunkerCommand))]
@@ -99,6 +101,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [NotifyPropertyChangedFor(nameof(TriggerFlashbangToolTip))]
     [NotifyPropertyChangedFor(nameof(SpawnSupplyDropToolTip))]
     [NotifyPropertyChangedFor(nameof(TriggerGrenadeExplosionToolTip))]
+    [NotifyPropertyChangedFor(nameof(TriggerSurroundExplosionTestToolTip))]
     [NotifyPropertyChangedFor(nameof(ToggleNightVisionToolTip))]
     private bool _isConnected;
 
@@ -114,6 +117,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [NotifyCanExecuteChangedFor(nameof(TriggerFlashbangCommand))]
     [NotifyCanExecuteChangedFor(nameof(SpawnSupplyDropNowCommand))]
     [NotifyCanExecuteChangedFor(nameof(TriggerGrenadeExplosionCommand))]
+    [NotifyCanExecuteChangedFor(nameof(TriggerSurroundExplosionTestCommand))]
     [NotifyCanExecuteChangedFor(nameof(SpawnExpeditionDropCommand))]
     [NotifyCanExecuteChangedFor(nameof(SpawnConvoyNowCommand))]
     [NotifyCanExecuteChangedFor(nameof(SpawnEnemyBunkerCommand))]
@@ -137,6 +141,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [NotifyPropertyChangedFor(nameof(TriggerFlashbangToolTip))]
     [NotifyPropertyChangedFor(nameof(SpawnSupplyDropToolTip))]
     [NotifyPropertyChangedFor(nameof(TriggerGrenadeExplosionToolTip))]
+    [NotifyPropertyChangedFor(nameof(TriggerSurroundExplosionTestToolTip))]
     [NotifyPropertyChangedFor(nameof(ToggleNightVisionToolTip))]
     private bool _isInWorld;
 
@@ -149,6 +154,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [NotifyPropertyChangedFor(nameof(TriggerFlashbangToolTip))]
     [NotifyPropertyChangedFor(nameof(SpawnSupplyDropToolTip))]
     [NotifyPropertyChangedFor(nameof(TriggerGrenadeExplosionToolTip))]
+    [NotifyPropertyChangedFor(nameof(TriggerSurroundExplosionTestToolTip))]
     [NotifyPropertyChangedFor(nameof(ToggleNightVisionToolTip))]
     private bool _isWorldLoading;
 
@@ -275,6 +281,17 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [ObservableProperty]
     private string _warDemoStatusText = string.Empty;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SurroundExplosionTestButtonText))]
+    [NotifyPropertyChangedFor(nameof(SurroundExplosionTestShortButtonText))]
+    [NotifyPropertyChangedFor(nameof(TriggerSurroundExplosionTestToolTip))]
+    private bool _isSurroundExplosionTestActive;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SurroundExplosionTestButtonText))]
+    [NotifyPropertyChangedFor(nameof(SurroundExplosionTestShortButtonText))]
+    private int? _surroundExplosionTestRemainingSeconds;
+
     public BridgeConnectionViewModel(
         ICombatBridgeClient bridgeClient,
         ISe2LauncherService launcherService,
@@ -340,6 +357,25 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     public string SpawnSupplyDropToolTip => BuildDirectorActionToolTip("Deploy a contested Supply Drop crate with a hovering beacon near the player.");
 
     public string TriggerGrenadeExplosionToolTip => BuildDirectorActionToolTip("Trigger a downward-rocket ground explosion ahead of the player (works independently of native 4.1.1 grenades).");
+
+    public string SurroundExplosionTestButtonText =>
+        IsSurroundExplosionTestActive
+            ? (SurroundExplosionTestRemainingSeconds is > 0
+                ? $"Stop 360° Surround Test ({SurroundExplosionTestRemainingSeconds}s)"
+                : "Stop 360° Surround Test")
+            : "Test 360° Surround Explosions (60s)";
+
+    public string SurroundExplosionTestShortButtonText =>
+        IsSurroundExplosionTestActive
+            ? (SurroundExplosionTestRemainingSeconds is > 0
+                ? $"Stop 360° ({SurroundExplosionTestRemainingSeconds}s)"
+                : "Stop 360°")
+            : "360° Boom (60s)";
+
+    public string TriggerSurroundExplosionTestToolTip => BuildDirectorActionToolTip(
+        IsSurroundExplosionTestActive
+            ? "Click to stop the active 60-second 360° surround explosion audio test early."
+            : "Start a 60-second 360° surround explosion audio test (10–40 m away at random angles every 3–10 s; zero craters & grid-safe).");
 
     public string ToggleNightVisionToolTip => BuildDirectorActionToolTip("Toggle SE2 4.1.1 Tactical Suit Night Vision via NightVisionSessionComponent.");
 
@@ -691,6 +727,15 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [RelayCommand(CanExecute = nameof(CanRunWorldDirectorActions))]
     private Task TriggerGrenadeExplosionAsync(CancellationToken cancellationToken) =>
         RunBridgeActionAsync(BridgeProtocolConstants.Actions.TriggerGrenadeExplosion, "Triggering simulated ground grenade explosion...", cancellationToken);
+
+    [RelayCommand(CanExecute = nameof(CanRunWorldDirectorActions))]
+    private Task TriggerSurroundExplosionTestAsync(CancellationToken cancellationToken) =>
+        RunBridgeActionAsync(
+            BridgeProtocolConstants.Actions.SurroundExplosionTest,
+            IsSurroundExplosionTestActive
+                ? "Stopping 360° surround explosion test..."
+                : "Starting 60s 360° surround explosion test (10–40 m, every 3–10 s)...",
+            cancellationToken);
 
     [RelayCommand(CanExecute = nameof(CanRunWorldDirectorActions))]
     private Task SpawnExpeditionDropAsync(CancellationToken cancellationToken) =>
@@ -1047,6 +1092,8 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
             : "--";
         IsWarDemoActive = snapshot.IsWarDemoActive;
         WarDemoStatusText = snapshot.WarDemoStatusText ?? string.Empty;
+        IsSurroundExplosionTestActive = snapshot.IsSurroundExplosionTestActive;
+        SurroundExplosionTestRemainingSeconds = snapshot.SurroundExplosionTestRemainingSeconds;
         WarDemoBadgeText = !snapshot.IsWarDemoActive
             ? string.Empty
             : snapshot.WarDemoStage <= 0 && snapshot.WarDemoCountdownSeconds is > 0
@@ -1100,6 +1147,8 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         IsWarDemoActive = false;
         WarDemoBadgeText = string.Empty;
         WarDemoStatusText = string.Empty;
+        IsSurroundExplosionTestActive = false;
+        SurroundExplosionTestRemainingSeconds = null;
         InCombatMusicState = "Ambient";
         _tacticalAudioService.UpdateFromTelemetry("Ambient", null);
         LiveDefinitionsSummaryText = "SE2 is offline. Edit settings and click Apply Live to save active-profile.json for standalone startup.";

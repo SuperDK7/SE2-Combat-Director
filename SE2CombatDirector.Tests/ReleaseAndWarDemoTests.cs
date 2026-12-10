@@ -5,6 +5,7 @@ using System.Windows.Media;
 using SE2CombatDirector.App;
 using SE2CombatDirector.App.Services;
 using SE2CombatDirector.App.ViewModels;
+using SE2CombatDirector.App.Views;
 using SE2CombatDirector.Contracts;
 using SE2CombatDirector.Contracts.Audio;
 using SE2CombatDirector.Contracts.Presets;
@@ -349,6 +350,8 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
 
                     Assert.NotNull(window.FindName("QuickGuideToggleButton"));
                     Assert.NotNull(window.FindName("CreateDesktopShortcutButton"));
+                    var surroundBtn = Assert.IsType<Button>(window.FindName("SurroundExplosionTestButton"));
+                    Assert.Equal("360° Boom (60s)", surroundBtn.Content);
                 });
 
             WpfStaBindingHarness.AssertNoBindingErrors(errors, nameof(MainWindow_RendersLaunchProtoSe2_WarDemo_AndQuickGuide_OnStaThread));
@@ -357,6 +360,74 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
         {
             vm?.Dispose();
         }
+    }
+
+    [Fact]
+    public async Task SurroundExplosionTest_CommandInvokesBridgeAction_UpdatesCountdownLabels_AndBindsOnStaThread()
+    {
+        var bridgeClient = new RecordingBridgeClient(inWorld: true);
+        using var vm = CreateViewModel(bridgeClient, new StubErrorDialogService());
+        await vm.InitializeAsync();
+        vm.Bridge.AutoPollTelemetry = false;
+        await vm.Bridge.ProbeHealthCommand.ExecuteAsync(null);
+
+        Assert.True(vm.Bridge.TriggerSurroundExplosionTestCommand.CanExecute(null));
+        Assert.Equal("Test 360° Surround Explosions (60s)", vm.SmokeWeatherGrenades.SurroundExplosionTestButtonText);
+        Assert.Equal("360° Boom (60s)", vm.Bridge.SurroundExplosionTestShortButtonText);
+
+        bridgeClient.NextTelemetrySnapshot = new CombatTelemetrySnapshot
+        {
+            Ok = true,
+            InWorld = true,
+            IsSurroundExplosionTestActive = true,
+            SurroundExplosionTestRemainingSeconds = 42
+        };
+
+        await vm.Bridge.TriggerSurroundExplosionTestCommand.ExecuteAsync(null);
+        Assert.Contains(BridgeProtocolConstants.Actions.SurroundExplosionTest, bridgeClient.InvokedActions);
+        Assert.True(vm.Bridge.IsSurroundExplosionTestActive);
+        Assert.Equal(42, vm.Bridge.SurroundExplosionTestRemainingSeconds);
+        Assert.Equal("Stop 360° Surround Test (42s)", vm.SmokeWeatherGrenades.SurroundExplosionTestButtonText);
+        Assert.Equal("Stop 360° (42s)", vm.Bridge.SurroundExplosionTestShortButtonText);
+        Assert.Contains("stop", vm.SmokeWeatherGrenades.TriggerSurroundExplosionTestToolTip, StringComparison.OrdinalIgnoreCase);
+
+        // Reset when test completes / stops.
+        bridgeClient.NextTelemetrySnapshot = new CombatTelemetrySnapshot
+        {
+            Ok = true,
+            InWorld = true,
+            IsSurroundExplosionTestActive = false,
+            SurroundExplosionTestRemainingSeconds = null
+        };
+        await vm.Bridge.RefreshTelemetryCommand.ExecuteAsync(null);
+        Assert.False(vm.Bridge.IsSurroundExplosionTestActive);
+        Assert.Null(vm.Bridge.SurroundExplosionTestRemainingSeconds);
+        Assert.Equal("Test 360° Surround Explosions (60s)", vm.SmokeWeatherGrenades.SurroundExplosionTestButtonText);
+        Assert.Equal("360° Boom (60s)", vm.Bridge.SurroundExplosionTestShortButtonText);
+
+        // Re-activate and verify STA XAML mounting & live button state with zero WPF binding errors.
+        bridgeClient.NextTelemetrySnapshot = new CombatTelemetrySnapshot
+        {
+            Ok = true,
+            InWorld = true,
+            IsSurroundExplosionTestActive = true,
+            SurroundExplosionTestRemainingSeconds = 42
+        };
+        await vm.Bridge.RefreshTelemetryCommand.ExecuteAsync(null);
+
+        var errors = WpfStaBindingHarness.MountControlAndCaptureBindingErrors(
+            () => new SmokeWeatherGrenadesTabView(),
+            vm.SmokeWeatherGrenades,
+            ctrl =>
+            {
+                var view = Assert.IsType<SmokeWeatherGrenadesTabView>(ctrl);
+                var testGroundBtn = Assert.IsType<Button>(view.FindName("TestGroundExplosionButton"));
+                var surroundBtn = Assert.IsType<Button>(view.FindName("TestSurroundExplosionButton"));
+                Assert.True(testGroundBtn.IsEnabled);
+                Assert.True(surroundBtn.IsEnabled);
+                Assert.Equal("Stop 360° Surround Test (42s)", surroundBtn.Content);
+            });
+        WpfStaBindingHarness.AssertNoBindingErrors(errors, nameof(SurroundExplosionTest_CommandInvokesBridgeAction_UpdatesCountdownLabels_AndBindsOnStaThread));
     }
 
     private MainWindowViewModel CreateViewModel(
@@ -440,6 +511,7 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
     private sealed class RecordingBridgeClient(bool inWorld) : ICombatBridgeClient
     {
         public List<string> InvokedActions { get; } = [];
+        public CombatTelemetrySnapshot? NextTelemetrySnapshot { get; set; }
         public CombatBridgeClientOptions CurrentOptions { get; private set; } = new();
         public bool HasExplicitBearerTokenOverride => !string.IsNullOrWhiteSpace(CurrentOptions.BearerToken);
         public void Configure(CombatBridgeClientOptions options) => CurrentOptions = options;
@@ -449,7 +521,10 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
             Task.FromResult(new BridgeHealthCheckResult(inWorld, inWorld, "1.1.0", "Phase3Directors", null, null, inWorld ? 200 : null));
 
         public Task<BridgeTelemetryResult> GetTelemetryAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(new BridgeTelemetryResult(inWorld, inWorld ? new CombatTelemetrySnapshot { Ok = true, InWorld = true } : null, inWorld ? 200 : null));
+            Task.FromResult(new BridgeTelemetryResult(
+                inWorld,
+                inWorld ? (NextTelemetrySnapshot ?? new CombatTelemetrySnapshot { Ok = true, InWorld = true }) : null,
+                inWorld ? 200 : null));
 
         public Task<BridgeCampaignStateResponse> GetCampaignStateAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new BridgeCampaignStateResponse { Ok = inWorld });

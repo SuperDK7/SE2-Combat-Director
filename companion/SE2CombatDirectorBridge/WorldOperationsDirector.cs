@@ -406,9 +406,9 @@ internal sealed class WorldOperationsDirector
                     var seats = ProceduralEncounterGridFactory.FindComponentsOnGrid<SeatComponent>(serverSession, grid);
                     foreach (var seat in seats)
                     {
-                        if (!seat.HasPilot && seat.IsFunctional)
+                        if (!seat.HasPilot && seat.IsFunctional && seat.CanSeat(commander))
                         {
-                            _ = seat.TrySetPilotAsync(commander);
+                            Se2DefinitionHelper.TryBoardSeatOnServerThread(serverSession, seat, commander);
                             break;
                         }
                     }
@@ -960,11 +960,26 @@ internal sealed class WorldOperationsDirector
                 {
                     if (!seat.HasPilot && seat.IsFunctional && seat.CanSeat(vip.VipEntity))
                     {
-                        _ = seat.TrySetPilotAsync(vip.VipEntity);
-                        vip.VipBoarded = true;
-                        vip.BoardedSeat = seat;
-                        TacticalCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.VipBoarded);
-                        break;
+                        var capturedVip = vip;
+                        var capturedSeat = seat;
+                        if (Se2DefinitionHelper.TryBoardSeatOnServerThread(
+                                serverSession,
+                                capturedSeat,
+                                capturedVip.VipEntity,
+                                boarded =>
+                                {
+                                    if (!boarded)
+                                    {
+                                        capturedVip.VipBoarded = false;
+                                        capturedVip.BoardedSeat = null;
+                                    }
+                                }))
+                        {
+                            vip.VipBoarded = true;
+                            vip.BoardedSeat = seat;
+                            TacticalCueRaised?.Invoke(SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.VipBoarded);
+                            break;
+                        }
                     }
                 }
             }

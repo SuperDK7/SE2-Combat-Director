@@ -40,6 +40,11 @@ using SE2CombatDirector.Contracts.Profiles;
 internal sealed class GrenadeSupport
 {
     private const string FlashbangOverrideReason = "flashbang";
+    private const double SurroundTestDurationSeconds = 60.0;
+    private const double SurroundTestMinDistanceMeters = 10.0;
+    private const double SurroundTestMaxDistanceMeters = 40.0;
+    private const double SurroundTestMinIntervalSeconds = 3.0;
+    private const double SurroundTestMaxIntervalSeconds = 10.0;
     private static readonly Guid GrenadeWardenThrowGateWaitNodeId = new("e338603a-b8c6-457e-87a8-49512a3aeef1");
 
     private readonly VanillaDefinitionSnapshotStore _snapshots;
@@ -60,6 +65,9 @@ internal sealed class GrenadeSupport
     private volatile bool _nativeGrenadesDetected;
     private int _activeGrenadeOverrideCount;
     private int _grenadeGeneration;
+    private DateTime? _surroundTestEndsAtUtc;
+    private DateTime _nextSurroundTestShotAtUtc = DateTime.MinValue;
+    private int _surroundTestShotsFired;
 
     public GrenadeSupport(
         VanillaDefinitionSnapshotStore snapshots,
@@ -78,6 +86,14 @@ internal sealed class GrenadeSupport
     public IReadOnlyList<string> DetectedDefinitionNames => _detectedDefinitions;
 
     public int ActiveBlindedNpcCount => _blindedUntilUtc.Count;
+
+    public bool IsSurroundExplosionTestActive =>
+        _surroundTestEndsAtUtc is { } endsUtc && DateTime.UtcNow < endsUtc;
+
+    public int? SurroundExplosionTestRemainingSeconds =>
+        _surroundTestEndsAtUtc is { } endsUtc && DateTime.UtcNow < endsUtc
+            ? Math.Max(1, (int)Math.Ceiling((endsUtc - DateTime.UtcNow).TotalSeconds))
+            : null;
 
     public event Action<string>? GrenadeCueRaised;
 
@@ -139,6 +155,11 @@ internal sealed class GrenadeSupport
         bool suppressNewThrows = false)
     {
         ClearExpiredOrAll(serverSession, clearAll: false);
+
+        if (serverSession is { IsUnloading: false } && player.PlayerPosition.HasValue)
+        {
+            ProcessSurroundExplosionTestTick(serverSession, clientSession, player, rng);
+        }
 
         if (suppressNewThrows || serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
         {
@@ -357,7 +378,9 @@ internal sealed class GrenadeSupport
             localUp: localUp,
             tangentFwd: fwd,
             clientSession: clientSession,
-            clearPendingFlag: false);
+            clearPendingFlag: false,
+            playerPos: playerPos,
+            fallbackGridEntity: player.PilotedGrid?.Entity);
         if (fired)
         {
             if (announceInbound)
@@ -371,6 +394,47 @@ internal sealed class GrenadeSupport
         return (true, "Triggered downward rocket visual burst (no active projectile source entity in range).");
     }
 
+    public (bool Ok, string Message) TriggerSurroundExplosionTestAction(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        if (IsSurroundExplosionTestActive)
+        {
+            var firedSoFar = _surroundTestShotsFired;
+            StopSurroundExplosionTest();
+            return (true, $"Stopped 360° surround explosion test ({firedSoFar} blast(s) fired).");
+        }
+
+        if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
+        {
+            return (false, "Cannot start 360° surround explosion test — load into a Space Engineers 2 world first.");
+        }
+
+        var now = DateTime.UtcNow;
+        _surroundTestEndsAtUtc = now.AddSeconds(SurroundTestDurationSeconds);
+        _surroundTestShotsFired = 0;
+
+        _ = TryFireSurroundTestExplosion(serverSession, clientSession, player, rng, out var firstDistMeters);
+        var nextDelay = RollSurroundTestIntervalSeconds(rng);
+        _nextSurroundTestShotAtUtc = now.AddSeconds(nextDelay);
+
+        BridgeDiagnosticsLogger.Info(
+            "Explosions",
+            $"Started 60s 360° surround explosion test (10-40m, 3-10s random, zero craters + protect grids; firstDist={firstDistMeters:0.0}m, nextIn={nextDelay:0.1}s).");
+
+        return (
+            true,
+            $"Started 60s 360° surround explosion test (10–40 m away, every 3–10 s randomly, zero craters & grid protection; first blast at {firstDistMeters:0} m, next in {nextDelay:0.0}s). Click again to stop early.");
+    }
+
+    public void StopSurroundExplosionTest()
+    {
+        _surroundTestEndsAtUtc = null;
+        _nextSurroundTestShotAtUtc = DateTime.MinValue;
+    }
+
     public void ClearTrackedState(Session? serverSession)
     {
         ClearExpiredOrAll(serverSession, clearAll: true);
@@ -379,6 +443,7 @@ internal sealed class GrenadeSupport
         _explosionFusePending = false;
         _activeGrenadeOverrideCount = 0;
         _grenadeGeneration++;
+        StopSurroundExplosionTest();
     }
 
     public void Reset(Session? serverSession)
@@ -394,6 +459,134 @@ internal sealed class GrenadeSupport
         _explosionFusePending = false;
         _activeGrenadeOverrideCount = 0;
         _grenadeGeneration++;
+        StopSurroundExplosionTest();
+    }
+
+    private static double RollSurroundTestIntervalSeconds(Random rng) =>
+        SurroundTestMinIntervalSeconds + (rng.NextDouble() * (SurroundTestMaxIntervalSeconds - SurroundTestMinIntervalSeconds));
+
+    private void ProcessSurroundExplosionTestTick(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng)
+    {
+        if (!_surroundTestEndsAtUtc.HasValue)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        if (now >= _surroundTestEndsAtUtc.Value)
+        {
+            var totalFired = _surroundTestShotsFired;
+            StopSurroundExplosionTest();
+            BridgeDiagnosticsLogger.Info("Explosions", $"Completed 60s 360° surround explosion test ({totalFired} blast(s) fired).");
+            return;
+        }
+
+        if (now < _nextSurroundTestShotAtUtc)
+        {
+            return;
+        }
+
+        _ = TryFireSurroundTestExplosion(serverSession, clientSession, player, rng, out _);
+        var nextDelay = RollSurroundTestIntervalSeconds(rng);
+        _nextSurroundTestShotAtUtc = now.AddSeconds(nextDelay);
+    }
+
+    private bool TryFireSurroundTestExplosion(
+        Session serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Random rng,
+        out double actualDistanceMeters)
+    {
+        actualDistanceMeters = 0.0;
+        if (!player.PlayerPosition.HasValue)
+        {
+            return false;
+        }
+
+        var playerPos = player.PlayerPosition.Value;
+        var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
+        var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
+
+        if (!TryResolveSurroundTestImpactPoint(serverSession, player, playerPos, localUp, fwd, right, rng, out var impactPos))
+        {
+            return false;
+        }
+
+        actualDistanceMeters = Se2DefinitionHelper.DistanceBetween(playerPos, impactPos);
+        var simOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + fwd, localUp).Orientation;
+        _smokeAndWeather.SpawnFlashBurst(clientSession, impactPos + (localUp * 0.6), simOrient);
+
+        var fired = DetonateSimulatedGrenadeOnGameThread(
+            preferredSource: null,
+            impactPos: impactPos,
+            localUp: localUp,
+            tangentFwd: fwd,
+            clientSession: clientSession,
+            clearPendingFlag: false,
+            playerPos: playerPos,
+            fallbackGridEntity: player.PilotedGrid?.Entity,
+            forceZeroVoxelCraters: true,
+            forceZeroDamage: true);
+        if (fired)
+        {
+            _surroundTestShotsFired++;
+        }
+
+        return fired;
+    }
+
+    private static bool TryResolveSurroundTestImpactPoint(
+        Session serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Vector3D playerPos,
+        Vector3D localUp,
+        Vector3D fwd,
+        Vector3D right,
+        Random rng,
+        out Vector3D resolvedImpactPos)
+    {
+        var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+        var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
+        var baseAngle = rng.NextDouble() * 2.0 * Math.PI;
+
+        for (var attempt = 0; attempt < 16; attempt++)
+        {
+            var angle = attempt == 0
+                ? baseAngle
+                : baseAngle + (attempt * (2.0 * Math.PI / 16.0)) + ((rng.NextDouble() - 0.5) * 0.18);
+            var dist = SurroundTestMinDistanceMeters +
+                       (rng.NextDouble() * (SurroundTestMaxDistanceMeters - SurroundTestMinDistanceMeters));
+            var candidate = playerPos + (fwd * (Math.Cos(angle) * dist)) + (right * (Math.Sin(angle) * dist));
+            var snappedPos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, playerPos, localUp, 65.0, out var snapped)
+                ? snapped
+                : candidate;
+
+            // Keep every test explosion >= 8.5 m outside the outer bounding box of all nearby grids (rovers, ships, buildings).
+            var grids = Se2WorldContextScanner.CollectWorldGridCandidates(coreScene, serverSession, snappedPos, ownership, player.LocalOwnerId);
+            var tooCloseToGrid = false;
+            foreach (var g in grids)
+            {
+                if ((g.DistanceMeters ?? double.PositiveInfinity) <= 8.5)
+                {
+                    tooCloseToGrid = true;
+                    break;
+                }
+            }
+
+            if (!tooCloseToGrid)
+            {
+                resolvedImpactPos = snappedPos;
+                return true;
+            }
+        }
+
+        resolvedImpactPos = default;
+        return false;
     }
 
     private void ProcessSimulatedGrenadeExplosionTick(
@@ -532,9 +725,19 @@ internal sealed class GrenadeSupport
         var capturedUp = localUp;
         var capturedFwd = fwd;
         var capturedClient = clientSession;
+        var capturedPlayerPos = playerPos;
+        var capturedPilotedGrid = player.PilotedGrid?.Entity;
 
         if (!_tryEnqueueDelayed(
-                () => DetonateSimulatedGrenadeOnGameThread(capturedThrower, capturedImpact, capturedUp, capturedFwd, capturedClient, clearPendingFlag: true),
+                () => DetonateSimulatedGrenadeOnGameThread(
+                    capturedThrower,
+                    capturedImpact,
+                    capturedUp,
+                    capturedFwd,
+                    capturedClient,
+                    clearPendingFlag: true,
+                    playerPos: capturedPlayerPos,
+                    fallbackGridEntity: capturedPilotedGrid),
                 TimeSpan.FromSeconds(fuseSeconds)))
         {
             _explosionFusePending = false;
@@ -547,7 +750,11 @@ internal sealed class GrenadeSupport
         Vector3D localUp,
         Vector3D tangentFwd,
         Session? clientSession,
-        bool clearPendingFlag)
+        bool clearPendingFlag,
+        Vector3D? playerPos = null,
+        Entity? fallbackGridEntity = null,
+        bool forceZeroVoxelCraters = false,
+        bool forceZeroDamage = false)
     {
         try
         {
@@ -565,7 +772,7 @@ internal sealed class GrenadeSupport
                 return false;
             }
 
-            var sourceEntity = ResolveProjectileSourceEntity(serverSession, preferredSource, impactPos);
+            var sourceEntity = ResolveProjectileSourceEntity(serverSession, preferredSource, impactPos, playerPos, fallbackGridEntity);
             if (sourceEntity is null || !Se2WorldContextScanner.TryReadWorldTransform(sourceEntity, out var sourceWt))
             {
                 var fallbackOrient = Se2DefinitionHelper.CreateOrientedTransform(impactPos, impactPos + tangentFwd, localUp).Orientation;
@@ -587,7 +794,7 @@ internal sealed class GrenadeSupport
             };
 
             var scheduledRestore = false;
-            ApplyTemporaryGrenadeExplosionOverride(dm);
+            ApplyTemporaryGrenadeExplosionOverride(dm, forceZeroVoxelCraters, forceZeroDamage);
             _activeGrenadeOverrideCount++;
             var capturedGen = _grenadeGeneration;
 
@@ -669,9 +876,15 @@ internal sealed class GrenadeSupport
         }
     }
 
-    private static Entity? ResolveProjectileSourceEntity(Session serverSession, Entity? preferredSource, Vector3D impactPos)
+    private static Entity? ResolveProjectileSourceEntity(
+        Session serverSession,
+        Entity? preferredSource,
+        Vector3D impactPos,
+        Vector3D? playerPos = null,
+        Entity? fallbackGridEntity = null)
     {
-        if (Se2DefinitionHelper.IsEntityActive(preferredSource))
+        if (Se2DefinitionHelper.IsEntityActive(preferredSource) &&
+            Se2WorldContextScanner.TryReadWorldTransform(preferredSource!, out _))
         {
             return preferredSource;
         }
@@ -698,12 +911,30 @@ internal sealed class GrenadeSupport
             }
         }
 
-        // Fallback when triggered manually or at T+0s before frame-budgeted NPCs finish spawning:
-        // impactPos is already safely 13..18m away from the player and >15m from player grids.
-        var fallbackChar = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, impactPos);
-        if (Se2DefinitionHelper.IsEntityActive(fallbackChar))
+        // Resolve the server player character using playerPos (never impactPos, which is 10..40m away!).
+        var fallbackChar = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, playerPos)
+                           ?? Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, clientPlayerPosition: null);
+        if (Se2DefinitionHelper.IsEntityActive(fallbackChar) &&
+            Se2WorldContextScanner.TryReadWorldTransform(fallbackChar!, out _))
         {
             return fallbackChar;
+        }
+
+        // If the player is seated inside a vehicle/cockpit whose character transform is parented, use the piloted grid
+        // or any active server entity with a valid WorldTransform so manual & surround explosion tests always work.
+        if (Se2DefinitionHelper.IsEntityActive(fallbackGridEntity) &&
+            Se2WorldContextScanner.TryReadWorldTransform(fallbackGridEntity!, out _))
+        {
+            return fallbackGridEntity;
+        }
+
+        foreach (var entity in Se2WorldContextScanner.SafeEnumerateEntities(serverSession.Entities))
+        {
+            if (Se2DefinitionHelper.IsEntityActive(entity) &&
+                Se2WorldContextScanner.TryReadWorldTransform(entity, out _))
+            {
+                return entity;
+            }
         }
 
         return null;
@@ -1190,13 +1421,18 @@ internal sealed class GrenadeSupport
         return blinded;
     }
 
-    private void ApplyTemporaryGrenadeExplosionOverride(DefinitionManager dm)
+    private void ApplyTemporaryGrenadeExplosionOverride(
+        DefinitionManager dm,
+        bool forceZeroVoxelCraters = false,
+        bool forceZeroDamage = false)
     {
         var grenadeRadius = Math.Clamp(Math.Max(2.6, _settings.SimulatedGrenadeExplosionRadiusMeters), 2.6, 4.0);
         var radiusScale = grenadeRadius / 3.0;
-        var disableVoxel = _settings.DisableVoxelCraterDamage || _settings.DisableGrenadeVoxelDamage;
+        var disableVoxel = forceZeroVoxelCraters || _settings.DisableVoxelCraterDamage || _settings.DisableGrenadeVoxelDamage;
         var maxHardness = disableVoxel ? 0 : Math.Clamp(_settings.GrenadeMaxVoxelHardness, 0, 10);
-        var damageMult = (float)Math.Clamp(_settings.GrenadeDamageMultiplier.Resolve(Random.Shared), 0.0, 4.0);
+        var damageMult = forceZeroDamage
+            ? 0.0f
+            : (float)Math.Clamp(_settings.GrenadeDamageMultiplier.Resolve(Random.Shared), 0.0, 4.0);
 
         ApplyRocketAndExplosionValues(dm, overrideRadiusMeters: (float)grenadeRadius, radiusScale: radiusScale, maxVoxelHardness: maxHardness, damageMultiplier: damageMult);
     }

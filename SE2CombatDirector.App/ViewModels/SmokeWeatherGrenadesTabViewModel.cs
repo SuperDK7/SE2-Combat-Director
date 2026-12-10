@@ -44,10 +44,17 @@ public sealed class SmokeWeatherGrenadesTabViewModel : SettingsSectionViewModelB
             Bridge.PropertyChanged += (_, e) =>
             {
                 if (e.PropertyName is nameof(BridgeConnectionViewModel.TriggerGrenadeExplosionToolTip)
+                    or nameof(BridgeConnectionViewModel.TriggerSurroundExplosionTestToolTip)
+                    or nameof(BridgeConnectionViewModel.SurroundExplosionTestButtonText)
+                    or nameof(BridgeConnectionViewModel.IsSurroundExplosionTestActive)
+                    or nameof(BridgeConnectionViewModel.SurroundExplosionTestRemainingSeconds)
                     or nameof(BridgeConnectionViewModel.IsConnected)
-                    or nameof(BridgeConnectionViewModel.IsInWorld))
+                    or nameof(BridgeConnectionViewModel.IsInWorld)
+                    or nameof(BridgeConnectionViewModel.IsWorldLoading))
                 {
                     OnPropertyChanged(nameof(TriggerGrenadeExplosionToolTip));
+                    OnPropertyChanged(nameof(TriggerSurroundExplosionTestToolTip));
+                    OnPropertyChanged(nameof(SurroundExplosionTestButtonText));
                 }
             };
         }
@@ -156,6 +163,14 @@ public sealed class SmokeWeatherGrenadesTabViewModel : SettingsSectionViewModelB
 
     public string TriggerGrenadeExplosionToolTip =>
         Bridge?.TriggerGrenadeExplosionToolTip ?? "Trigger a simulated downward-rocket ground explosion ahead of the player when connected to SE2.";
+
+    public IRelayCommand? TriggerSurroundExplosionTestCommand => Bridge?.TriggerSurroundExplosionTestCommand;
+
+    public string SurroundExplosionTestButtonText =>
+        Bridge?.SurroundExplosionTestButtonText ?? "Test 360° Surround Explosions (60s)";
+
+    public string TriggerSurroundExplosionTestToolTip =>
+        Bridge?.TriggerSurroundExplosionTestToolTip ?? "Start a 60-second 360° surround explosion audio test (10–40 m away every 3–10 s; zero craters & grid-safe) when connected to SE2.";
 
     public override string SectionKey => "smoke-weather";
 

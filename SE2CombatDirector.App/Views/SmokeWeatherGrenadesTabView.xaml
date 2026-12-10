@@ -326,14 +326,22 @@
                     </StackPanel>
                 </Border>
 
-                <Button x:Name="TestGroundExplosionButton"
-                        Content="Test Ground Explosion"
-                        Command="{Binding TriggerGrenadeExplosionCommand}"
-                        ToolTipService.ShowOnDisabled="True"
-                        ToolTip="{Binding TriggerGrenadeExplosionToolTip}"
-                        HorizontalAlignment="Left"
-                        Margin="0,12,0,0"
-                        Padding="12,5" />
+                <WrapPanel Orientation="Horizontal" Margin="0,12,0,0">
+                    <Button x:Name="TestGroundExplosionButton"
+                            Content="Test Ground Explosion"
+                            Command="{Binding TriggerGrenadeExplosionCommand}"
+                            ToolTipService.ShowOnDisabled="True"
+                            ToolTip="{Binding TriggerGrenadeExplosionToolTip}"
+                            Margin="0,0,8,6"
+                            Padding="12,5" />
+                    <Button x:Name="TestSurroundExplosionButton"
+                            Content="{Binding SurroundExplosionTestButtonText}"
+                            Command="{Binding TriggerSurroundExplosionTestCommand}"
+                            ToolTipService.ShowOnDisabled="True"
+                            ToolTip="{Binding TriggerSurroundExplosionTestToolTip}"
+                            Margin="0,0,0,6"
+                            Padding="12,5" />
+                </WrapPanel>
             </StackPanel>
         </controls:SectionCardControl>
     </controls:ResponsiveTwoColumnPanel>

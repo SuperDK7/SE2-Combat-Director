@@ -11,6 +11,7 @@ using Keen.Game2.Simulation.GameSystems.AI.NPC.Dialog;
 using Keen.Game2.Simulation.GameSystems.Identities;
 using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.Characters.Consumables;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
 using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.VRage.AI.BehaviorTree.Components;
@@ -108,6 +109,19 @@ internal sealed class WingmanCompanionController
                 }
 
                 return "Deploying...";
+            }
+
+            var seatedCount = 0;
+            for (var i = 0; i < _wingmen.Count; i++)
+            {
+                if (_wingmen[i].HasConfirmedSeat) seatedCount++;
+            }
+
+            if (seatedCount > 0)
+            {
+                return _wingmen.Count > seatedCount
+                    ? $"{seatedCount} Seated · {_wingmen.Count - seatedCount} Escorting"
+                    : $"{_wingmen[0].Callsign} · Seated";
             }
 
             if (_activeJetpackArcs.Count > 0)
@@ -422,15 +436,34 @@ internal sealed class WingmanCompanionController
     private void CloseSingleWingman(ActiveWingman w, Session? serverSession)
     {
         Se2GpsHelper.TryRemoveMarker(w.Marker);
-        if (w.BoardedSeat is not null && w.BoardedSeat.HasPilot)
+        CancelJetpackArcFor(w.Entity);
+
+        SeatComponent? seatToClear;
+        lock (w.SeatSync)
         {
-            try { _ = w.BoardedSeat.TryClearPilotAsync(); } catch { }
+            seatToClear = w.BoardedSeat ?? w.PendingBoardSeat;
+            w.BoardedSeat = null;
+            w.PendingBoardSeat = null;
+            w.BoardedGridEntity = null;
+            w.IsUnboardingPending = false;
+            w.PendingBoardCue = false;
         }
 
         if (serverSession is not null && Se2DefinitionHelper.IsEntityActive(w.Entity))
         {
             _virtualHp.UnregisterNpc(w.Entity);
-            Se2DefinitionHelper.SafeCloseServerEntity(serverSession, w.Entity);
+            var wingmanEntity = w.Entity;
+            if (seatToClear is not null && !serverSession.IsUnloading)
+            {
+                Se2DefinitionHelper.TryUnboardSeatOnServerThread(
+                    serverSession,
+                    seatToClear,
+                    wingmanEntity,
+                    () => Se2DefinitionHelper.SafeCloseServerEntity(serverSession, wingmanEntity));
+                return;
+            }
+
+            Se2DefinitionHelper.SafeCloseServerEntity(serverSession, wingmanEntity);
         }
     }
 
@@ -651,11 +684,43 @@ internal sealed class WingmanCompanionController
         var baseCenter = _npcPatcher.ResolvedBaseCenterPosition ?? playerPos;
         var perception = Se2WorldContextScanner.TryFindComponent<PerceptionSessionComponent>(serverSession);
         var percElapsed = Se2DefinitionHelper.GetPerceptionElapsedTime(perception);
+        var pilotedGridEntity = _settings.AutoBoardPlayerVehicle ? player.PilotedGrid?.Entity : null;
+        List<SeatComponent>? candidateVehicleSeats = null;
+        HashSet<SeatComponent>? claimedVehicleSeats = null;
+
+        if (pilotedGridEntity is not null && Se2DefinitionHelper.IsEntityActive(pilotedGridEntity))
+        {
+            claimedVehicleSeats = new HashSet<SeatComponent>(ReferenceEqualityComparer.Instance);
+            for (var sIdx = 0; sIdx < _wingmen.Count; sIdx++)
+            {
+                var wm = _wingmen[sIdx];
+                ReconcileWingmanSeatState(wm, serverSession, pilotedGridEntity, player, playerPos, now);
+                lock (wm.SeatSync)
+                {
+                    if (wm.BoardedSeat is not null) claimedVehicleSeats.Add(wm.BoardedSeat);
+                    if (wm.PendingBoardSeat is not null) claimedVehicleSeats.Add(wm.PendingBoardSeat);
+                }
+            }
+        }
+        else
+        {
+            for (var sIdx = 0; sIdx < _wingmen.Count; sIdx++)
+            {
+                ReconcileWingmanSeatState(_wingmen[sIdx], serverSession, pilotedGridEntity: null, player, playerPos, now);
+            }
+        }
 
         for (var i = 0; i < _wingmen.Count; i++)
         {
             var w = _wingmen[i];
             if (!Se2DefinitionHelper.IsEntityActive(w.Entity)) continue;
+
+            // 1. Handle vehicle passenger-seat / 2nd-cockpit boarding & server-thread dismount
+            if (w.IsSeatedOrTransitioning)
+            {
+                CancelJetpackArcFor(w.Entity);
+                continue;
+            }
 
             // Skip ground steering while mid-air on a 33 ms Jetpack Thruster Boost arc.
             if (IsWingmanMidJetpackArc(w.Entity))
@@ -663,35 +728,88 @@ internal sealed class WingmanCompanionController
                 continue;
             }
 
-            // 1. Handle vehicle passenger-seat boarding/dismount
-            if (_settings.AutoBoardPlayerVehicle && player.PilotedGrid is not null)
+            if (pilotedGridEntity is not null &&
+                claimedVehicleSeats is not null &&
+                !Se2DefinitionHelper.IsNpcRagdolledOrMalfunctioning(w.Entity) &&
+                Se2WorldContextScanner.TryReadWorldTransform(w.Entity, out var wWt) &&
+                Se2DefinitionHelper.DistanceBetween(wWt.Position, playerPos) <= 40.0)
             {
-                if (w.BoardedSeat is null && Se2WorldContextScanner.TryReadWorldTransform(w.Entity, out var wWt) &&
-                    Se2DefinitionHelper.DistanceBetween(wWt.Position, playerPos) <= 40.0)
+                candidateVehicleSeats ??= OrderCandidateSeatsForWingmen(
+                    ProceduralEncounterGridFactory.FindComponentsOnGrid<SeatComponent>(serverSession, pilotedGridEntity));
+
+                SeatComponent? chosenSeat = null;
+                foreach (var seat in candidateVehicleSeats)
                 {
-                    var seats = ProceduralEncounterGridFactory.FindComponentsOnGrid<SeatComponent>(serverSession, player.PilotedGrid.Entity);
-                    foreach (var seat in seats)
+                    if (seat.Entity is not null &&
+                        Se2DefinitionHelper.IsEntityActive(seat.Entity) &&
+                        !seat.HasPilot &&
+                        seat.Pilot is null &&
+                        seat.IsFunctional &&
+                        !claimedVehicleSeats.Contains(seat) &&
+                        seat.CanSeat(w.Entity))
                     {
-                        if (!seat.HasPilot && seat.IsFunctional && seat.CanSeat(w.Entity))
-                        {
-                            _ = seat.TrySetPilotAsync(w.Entity);
-                            w.BoardedSeat = seat;
-                            RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanVehicleBoard, w.IsFemale, ComputeStereoPan(player, wWt.Position));
-                            break;
-                        }
+                        chosenSeat = seat;
+                        break;
                     }
                 }
 
-                if (w.BoardedSeat is not null) continue;
-            }
-            else if (w.BoardedSeat is not null)
-            {
-                try { _ = w.BoardedSeat.TryClearPilotAsync(); } catch { }
-                w.BoardedSeat = null;
-                var wtComp = Se2DefinitionHelper.FindComponentOnEntity<WorldTransformComponent>(w.Entity);
-                if (wtComp is not null)
+                if (chosenSeat is not null)
                 {
-                    wtComp.WorldTransform = ComputeWingmanFormationSlot(serverSession, player, playerPos, i);
+                    claimedVehicleSeats.Add(chosenSeat);
+                    CancelJetpackArcFor(w.Entity);
+                    ClearHostileTargetLock(
+                        perception?.GetPerceptionState(w.Entity),
+                        Se2DefinitionHelper.FindComponentOnEntity<BehaviorTreeComponent>(w.Entity),
+                        Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(w.Entity));
+
+                    lock (w.SeatSync)
+                    {
+                        w.PendingBoardSeat = chosenSeat;
+                        w.BoardedGridEntity = pilotedGridEntity;
+                        w.BoardingRequestedUtc = now;
+                    }
+
+                    var capturedWingman = w;
+                    var capturedSeat = chosenSeat;
+                    if (!Se2DefinitionHelper.TryBoardSeatOnServerThread(
+                            serverSession,
+                            capturedSeat,
+                            capturedWingman.Entity,
+                            boarded =>
+                            {
+                                lock (capturedWingman.SeatSync)
+                                {
+                                    if (!ReferenceEquals(capturedWingman.PendingBoardSeat, capturedSeat))
+                                    {
+                                        return;
+                                    }
+
+                                    if (boarded)
+                                    {
+                                        capturedWingman.BoardedSeat = capturedSeat;
+                                        capturedWingman.PendingBoardSeat = null;
+                                        capturedWingman.PendingBoardCue = true;
+                                    }
+                                    else
+                                    {
+                                        capturedWingman.PendingBoardSeat = null;
+                                        capturedWingman.BoardedGridEntity = null;
+                                    }
+                                }
+                            }))
+                    {
+                        lock (w.SeatSync)
+                        {
+                            w.PendingBoardSeat = null;
+                            w.BoardedGridEntity = null;
+                        }
+
+                        claimedVehicleSeats.Remove(chosenSeat);
+                    }
+                    else
+                    {
+                        continue;
+                    }
                 }
             }
 
@@ -874,17 +992,21 @@ internal sealed class WingmanCompanionController
                     continue;
                 }
 
+                var escortingVehicle = player.PilotedGrid is not null;
+                var jetpackCatchUpThreshold = escortingVehicle ? 26.0 : 42.0;
+                var stallThresholdTicks = escortingVehicle ? 4 : 8;
                 var needsJetpackBoost =
                     now >= w.NextJetpackAllowedUtc &&
                     ((verticalDelta > 4.5 && distToAnchor > 10.0) ||
-                     distToAnchor > 42.0 ||
-                     (distToSlot > 12.0 && w.StalledTicks >= 8));
+                     distToAnchor > jetpackCatchUpThreshold ||
+                     (distToSlot > 12.0 && w.StalledTicks >= stallThresholdTicks));
 
                 if (needsJetpackBoost)
                 {
                     var duration = Math.Clamp(0.85 + (distToSlot * 0.022), 0.90, 1.70);
                     var apex = Math.Clamp(4.5 + Math.Max(0.0, verticalDelta * 0.35) + (distToSlot * 0.14), 4.5, 16.0);
-                    LaunchWingmanJetpackArc(w, i, curWt.Position, desiredSlot.Position, localUp, duration, apex, clientSession, now);
+                    var cooldownAfter = escortingVehicle ? 2.75 : 6.0;
+                    LaunchWingmanJetpackArc(w, i, curWt.Position, desiredSlot.Position, localUp, duration, apex, clientSession, now, cooldownAfter);
                     continue;
                 }
             }
@@ -1009,6 +1131,124 @@ internal sealed class WingmanCompanionController
         }
     }
 
+    private void ReconcileWingmanSeatState(
+        ActiveWingman w,
+        Session serverSession,
+        Entity? pilotedGridEntity,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        Vector3D playerPos,
+        DateTime now)
+    {
+        SeatComponent? seatToUnboard = null;
+        var emitBoardCue = false;
+
+        lock (w.SeatSync)
+        {
+            if (w.PendingBoardCue)
+            {
+                w.PendingBoardCue = false;
+                emitBoardCue = true;
+            }
+
+            if (w.PendingBoardSeat is { } pending)
+            {
+                if (Se2DefinitionHelper.IsEntityActive(pending.Entity) &&
+                    pending.HasPilot &&
+                    ReferenceEquals(pending.Pilot, w.Entity))
+                {
+                    w.BoardedSeat = pending;
+                    w.PendingBoardSeat = null;
+                    emitBoardCue = true;
+                }
+                else if (!Se2DefinitionHelper.IsEntityActive(pending.Entity) ||
+                         (pending.HasPilot && !ReferenceEquals(pending.Pilot, w.Entity)) ||
+                         (now - w.BoardingRequestedUtc).TotalSeconds > 2.5)
+                {
+                    w.PendingBoardSeat = null;
+                    w.BoardedGridEntity = null;
+                }
+            }
+
+            if (w.BoardedSeat is { } boarded)
+            {
+                if (!Se2DefinitionHelper.IsEntityActive(boarded.Entity) ||
+                    !boarded.HasPilot ||
+                    !ReferenceEquals(boarded.Pilot, w.Entity))
+                {
+                    w.BoardedSeat = null;
+                    w.BoardedGridEntity = null;
+                }
+                else if (pilotedGridEntity is null ||
+                         (w.BoardedGridEntity is not null && !ReferenceEquals(w.BoardedGridEntity, pilotedGridEntity)))
+                {
+                    seatToUnboard = boarded;
+                    w.BoardedSeat = null;
+                    w.PendingBoardSeat = null;
+                    w.BoardedGridEntity = null;
+                    w.IsUnboardingPending = true;
+                }
+            }
+            else if (pilotedGridEntity is null && w.PendingBoardSeat is { } stalePending)
+            {
+                seatToUnboard = stalePending;
+                w.PendingBoardSeat = null;
+                w.BoardedGridEntity = null;
+                w.IsUnboardingPending = true;
+            }
+        }
+
+        if (emitBoardCue)
+        {
+            var pan = Se2WorldContextScanner.TryReadWorldTransform(w.Entity, out var wWt)
+                ? ComputeStereoPan(player, wWt.Position)
+                : 0.0;
+            RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanVehicleBoard, w.IsFemale, pan);
+        }
+
+        if (seatToUnboard is not null)
+        {
+            var capturedWingman = w;
+            Se2DefinitionHelper.TryUnboardSeatOnServerThread(
+                serverSession,
+                seatToUnboard,
+                capturedWingman.Entity,
+                () =>
+                {
+                    lock (capturedWingman.SeatSync)
+                    {
+                        capturedWingman.IsUnboardingPending = false;
+                    }
+                });
+        }
+    }
+
+    private static List<SeatComponent> OrderCandidateSeatsForWingmen(List<SeatComponent> seats)
+    {
+        if (seats.Count <= 1) return seats;
+
+        // Prefer dedicated passenger seats first, then open secondary cockpits (e.g., 2nd rover cockpit).
+        var ordered = new List<SeatComponent>(seats.Count);
+        for (var i = 0; i < seats.Count; i++)
+        {
+            var s = seats[i];
+            if (s.Entity is not null && Se2DefinitionHelper.FindComponentOnEntity<CockpitComponent>(s.Entity) is null)
+            {
+                ordered.Add(s);
+            }
+        }
+
+        for (var i = 0; i < seats.Count; i++)
+        {
+            var s = seats[i];
+            if (s.Entity is not null && Se2DefinitionHelper.FindComponentOnEntity<CockpitComponent>(s.Entity) is not null)
+            {
+                ordered.Add(s);
+            }
+        }
+
+        return ordered;
+    }
+
     private static WorldTransform ComputeWingmanFormationSlot(
         Session? serverSession,
         Se2WorldContextScanner.PlayerContextInfo player,
@@ -1016,8 +1256,13 @@ internal sealed class WingmanCompanionController
         int slotIndex)
     {
         var sideSign = (slotIndex % 2 == 0) ? 1.0 : -1.0;
-        var lateralMeters = sideSign * (3.2 + ((slotIndex / 2) * 1.8));
-        var foreAftMeters = -1.6 - ((slotIndex / 2) * 1.5);
+        var escortingVehicle = player.PilotedGrid is not null;
+        var lateralMeters = escortingVehicle
+            ? sideSign * (6.5 + ((slotIndex / 2) * 2.2))
+            : sideSign * (3.2 + ((slotIndex / 2) * 1.8));
+        var foreAftMeters = escortingVehicle
+            ? -5.5 - ((slotIndex / 2) * 2.0)
+            : -1.6 - ((slotIndex / 2) * 1.5);
         var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, anchorPos, player);
         var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
         var candidatePos = anchorPos + (fwd * foreAftMeters) + (right * lateralMeters);
@@ -1030,13 +1275,24 @@ internal sealed class WingmanCompanionController
                 candidatePos,
                 anchorPos,
                 localUp,
-                maxVerticalDeltaMeters: 4.5,
+                maxVerticalDeltaMeters: escortingVehicle ? 8.0 : 4.5,
                 out var groundSurface))
         {
             finalPos = groundSurface + (localUp * 0.35);
         }
 
         return Se2DefinitionHelper.CreateOrientedTransform(finalPos, finalPos + fwd * 5.0, localUp);
+    }
+
+    private void CancelJetpackArcFor(Entity wingmanEntity)
+    {
+        for (var i = _activeJetpackArcs.Count - 1; i >= 0; i--)
+        {
+            if (ReferenceEquals(_activeJetpackArcs[i].Wingman.Entity, wingmanEntity))
+            {
+                _activeJetpackArcs.RemoveAt(i);
+            }
+        }
     }
 
     private bool IsWingmanMidJetpackArc(Entity wingmanEntity)
@@ -1061,9 +1317,10 @@ internal sealed class WingmanCompanionController
         double durationSeconds,
         double arcApexMeters,
         Session? clientSession,
-        DateTime now)
+        DateTime now,
+        double postArcCooldownSeconds = 6.0)
     {
-        w.NextJetpackAllowedUtc = now.AddSeconds(durationSeconds + 6.0);
+        w.NextJetpackAllowedUtc = now.AddSeconds(durationSeconds + postArcCooldownSeconds);
         w.StalledTicks = 0;
 
         Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(w.Entity)?.Stop();
@@ -1108,6 +1365,7 @@ internal sealed class WingmanCompanionController
         {
             var arc = _activeJetpackArcs[i];
             if (!Se2DefinitionHelper.IsEntityActive(arc.Wingman.Entity) ||
+                arc.Wingman.IsSeatedOrTransitioning ||
                 Se2DefinitionHelper.IsNpcRagdolledOrMalfunctioning(arc.Wingman.Entity))
             {
                 _activeJetpackArcs.RemoveAt(i);
@@ -1196,11 +1454,17 @@ internal sealed class WingmanCompanionController
 
     private sealed class ActiveWingman(Entity entity, string callsign, bool isFemale, Se2GpsHelper.MarkerHandle? marker, SeatComponent? boardedSeat)
     {
+        public object SeatSync { get; } = new();
         public Entity Entity { get; } = entity;
         public string Callsign { get; } = callsign;
         public bool IsFemale { get; } = isFemale;
         public Se2GpsHelper.MarkerHandle? Marker { get; } = marker;
         public SeatComponent? BoardedSeat { get; set; } = boardedSeat;
+        public SeatComponent? PendingBoardSeat { get; set; }
+        public Entity? BoardedGridEntity { get; set; }
+        public DateTime BoardingRequestedUtc { get; set; }
+        public bool IsUnboardingPending { get; set; }
+        public bool PendingBoardCue { get; set; }
         public Vector3D? AnchorPos { get; set; }
         public Vector3D? LastSamplePos { get; set; }
         public int StalledTicks { get; set; }
@@ -1208,6 +1472,28 @@ internal sealed class WingmanCompanionController
         public (float Walk, float Run, float Acc, float Dec)? OriginalSpeeds { get; set; }
         public float LastKnownHealth { get; set; } = -1f;
         public DateTime NextTakingFireCueUtc { get; set; } = DateTime.MinValue;
+
+        public bool HasConfirmedSeat
+        {
+            get
+            {
+                lock (SeatSync)
+                {
+                    return BoardedSeat is { HasPilot: true } s && ReferenceEquals(s.Pilot, Entity);
+                }
+            }
+        }
+
+        public bool IsSeatedOrTransitioning
+        {
+            get
+            {
+                lock (SeatSync)
+                {
+                    return BoardedSeat is not null || PendingBoardSeat is not null || IsUnboardingPending;
+                }
+            }
+        }
     }
 
     private sealed class WingmanJetpackArc(
