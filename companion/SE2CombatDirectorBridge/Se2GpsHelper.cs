@@ -1,6 +1,7 @@
 namespace SE2CombatDirectorBridge;
 
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using Keen.Game2.Simulation.GameSystems.GPS;
 using Keen.Game2.Simulation.GameSystems.Ownership;
@@ -104,6 +105,129 @@ internal static class Se2GpsHelper
         catch
         {
         }
+    }
+
+    /// <summary>
+    /// Finds and removes orphaned Combat Director Wingman GPS markers (e.g. persisted into a save before a crash)
+    /// that are not owned by <paramref name="activeMarkers"/>, returning any attached NPC entities for safe despawning.
+    /// Never touches player-created markers or vanilla Keen NPCs.
+    /// </summary>
+    public static (IReadOnlyList<Entity> AttachedEntities, int RemovedMarkers) CollectAndRemoveOrphanedWingmanMarkers(
+        Session? serverSession,
+        IReadOnlySet<GPSMarker> activeMarkers)
+    {
+        var attachedEntities = new List<Entity>();
+        var removedMarkers = 0;
+
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return (attachedEntities, 0);
+        }
+
+        try
+        {
+            var gpsComp = Se2WorldContextScanner.TryFindComponent<GPSSessionComponent>(serverSession);
+            var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
+            if (gpsComp is null || ownership is null)
+            {
+                return (attachedEntities, 0);
+            }
+
+            var perPlayerData = GpsDataField?.GetValue(gpsComp);
+            if (perPlayerData is null)
+            {
+                return (attachedEntities, 0);
+            }
+
+            var serverData = TryResolvePlayerGpsData(perPlayerData, ownership.GetDefaultOwner());
+            if (serverData is null)
+            {
+                return (attachedEntities, 0);
+            }
+
+            var seenEntities = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
+            var markersToRemove = new HashSet<GPSMarker>(ReferenceEqualityComparer.Instance);
+
+            if (serverData is GPSMarkersServerData srvGps)
+            {
+                for (var i = srvGps.GPSEntityList.Count - 1; i >= 0; i--)
+                {
+                    var pair = srvGps.GPSEntityList[i];
+                    var marker = pair?.Marker;
+                    if (marker is null || IsMarkerTracked(marker, activeMarkers) || !IsWingmanCombatDirectorMarker(marker))
+                    {
+                        continue;
+                    }
+
+                    if (pair!.Entity is { } attached && Se2DefinitionHelper.IsEntityActive(attached) && seenEntities.Add(attached))
+                    {
+                        attachedEntities.Add(attached);
+                    }
+
+                    markersToRemove.Add(marker);
+                    srvGps.GPSEntityList.RemoveAt(i);
+                }
+            }
+
+            for (var i = serverData.GPSMarkers.Count - 1; i >= 0; i--)
+            {
+                var marker = serverData.GPSMarkers[i];
+                if (marker is null || IsMarkerTracked(marker, activeMarkers))
+                {
+                    continue;
+                }
+
+                if (markersToRemove.Contains(marker) || IsWingmanCombatDirectorMarker(marker))
+                {
+                    serverData.GPSMarkers.RemoveAt(i);
+                    removedMarkers++;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("GPS", "Could not sweep orphaned Wingman GPS markers.", ex);
+        }
+
+        return (attachedEntities, removedMarkers);
+    }
+
+    private static bool IsMarkerTracked(GPSMarker candidate, IReadOnlySet<GPSMarker> activeMarkers)
+    {
+        if (activeMarkers.Contains(candidate))
+        {
+            return true;
+        }
+
+        var candidateId = candidate.Identifier;
+        if (string.IsNullOrEmpty(candidateId))
+        {
+            return false;
+        }
+
+        foreach (var active in activeMarkers)
+        {
+            if (string.Equals(active.Identifier, candidateId, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsWingmanCombatDirectorMarker(GPSMarker marker)
+    {
+        var id = marker.Identifier;
+        if (string.IsNullOrEmpty(id) || !id.StartsWith("CD_", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var desc = marker.Description ?? string.Empty;
+        var name = marker.Name ?? string.Empty;
+        return desc.StartsWith("Allied SPERA Wingman", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("★ ", StringComparison.Ordinal);
     }
 
     private static GPSMarkersData? TryResolvePlayerGpsData(object perPlayerData, object playerIdentity)

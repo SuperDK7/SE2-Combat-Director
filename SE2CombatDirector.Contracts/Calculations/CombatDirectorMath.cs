@@ -342,4 +342,51 @@ public static class CombatDirectorMath
             currentZ + (dz * ratio),
             false);
     }
+
+    /// <summary>
+    /// Evaluates planetary night-time state with civil-twilight hysteresis and consecutive-tick debounce
+    /// so brief horizon/startup jitter or open-space flight (<paramref name="hasPlanet"/> == <see langword="false"/>)
+    /// never triggers false nightfall transitions.
+    /// </summary>
+    public static (bool IsNighttime, int ConsecutiveOppositeTicks) EvaluatePlanetaryNightState(
+        bool hasPlanet,
+        double solarElevationDot,
+        bool currentlyNighttime,
+        int consecutiveOppositeTicks,
+        double enterNightThreshold = -0.10,
+        double exitNightThreshold = -0.02,
+        int requiredConsecutiveTicks = 2)
+    {
+        if (!hasPlanet || double.IsNaN(solarElevationDot) || double.IsInfinity(solarElevationDot))
+        {
+            return (false, 0);
+        }
+
+        var required = Math.Max(1, requiredConsecutiveTicks);
+        var enterThreshold = Math.Min(enterNightThreshold, exitNightThreshold);
+        var exitThreshold = Math.Max(enterNightThreshold, exitNightThreshold);
+
+        if (!currentlyNighttime)
+        {
+            if (solarElevationDot < enterThreshold)
+            {
+                var nextTicks = Math.Max(0, consecutiveOppositeTicks) + 1;
+                return nextTicks >= required
+                    ? (true, 0)
+                    : (false, nextTicks);
+            }
+
+            return (false, 0);
+        }
+
+        if (solarElevationDot > exitThreshold)
+        {
+            var nextTicks = Math.Max(0, consecutiveOppositeTicks) + 1;
+            return nextTicks >= required
+                ? (false, 0)
+                : (true, nextTicks);
+        }
+
+        return (true, 0);
+    }
 }

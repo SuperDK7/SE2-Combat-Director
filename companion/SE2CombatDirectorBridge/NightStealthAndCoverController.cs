@@ -31,7 +31,9 @@ using SE2CombatDirector.Contracts.Profiles;
 internal sealed class NightStealthAndCoverController
 {
     private const string NightStealthOverrideKey = "NightStealth";
-    private const double NightSolarDotThreshold = -0.03;
+    private const double NightEnterDotThreshold = -0.10;
+    private const double NightExitDotThreshold = -0.02;
+    private const int RequiredSolarDebounceTicks = 2;
 
     private readonly NpcDefinitionPatcher _npcPatcher;
     private readonly HashSet<Entity> _stalkingNpcs = new(ReferenceEqualityComparer.Instance);
@@ -42,6 +44,8 @@ internal sealed class NightStealthAndCoverController
     private bool _autoEnabledNightVision;
     private bool? _manualNightVisionOverride;
     private bool _wasNighttimeForNightVision;
+    private bool _hasSolarBaseline;
+    private int _consecutiveOppositeSolarTicks;
 
     public NightStealthAndCoverController(NpcDefinitionPatcher npcPatcher)
     {
@@ -49,6 +53,8 @@ internal sealed class NightStealthAndCoverController
     }
 
     public bool IsNighttime { get; private set; }
+
+    public bool HasSolarBaseline => _hasSolarBaseline;
 
     public double SolarElevationDot { get; private set; } = 0.5;
 
@@ -105,6 +111,8 @@ internal sealed class NightStealthAndCoverController
         {
             IsNighttime = false;
             SolarElevationDot = 0.5;
+            _hasSolarBaseline = false;
+            _consecutiveOppositeSolarTicks = 0;
             SyncTacticalNightVision(clientSession);
             return;
         }
@@ -155,6 +163,8 @@ internal sealed class NightStealthAndCoverController
         _autoEnabledNightVision = false;
         _manualNightVisionOverride = null;
         _wasNighttimeForNightVision = false;
+        _hasSolarBaseline = false;
+        _consecutiveOppositeSolarTicks = 0;
         IsNightVisionActive = false;
         IsNighttime = false;
         SolarElevationDot = 0.5;
@@ -219,15 +229,69 @@ internal sealed class NightStealthAndCoverController
     {
         try
         {
+            if (!Se2DefinitionHelper.TryResolvePlanetaryRadialUp(serverSession, player.PlayerPosition!.Value, out var planetaryUp))
+            {
+                var wasNight = IsNighttime;
+                SolarElevationDot = 0.5;
+                (IsNighttime, _consecutiveOppositeSolarTicks) = CombatDirectorMath.EvaluatePlanetaryNightState(
+                    hasPlanet: false,
+                    SolarElevationDot,
+                    IsNighttime,
+                    _consecutiveOppositeSolarTicks,
+                    NightEnterDotThreshold,
+                    NightExitDotThreshold,
+                    RequiredSolarDebounceTicks);
+                if (!_hasSolarBaseline || wasNight)
+                {
+                    _hasSolarBaseline = true;
+                    BridgeDiagnosticsLogger.Info("NightStealth", "Solar state set to Daylight (open space / outside planetary influence).");
+                }
+
+                return;
+            }
+
             var sunComp = Se2WorldContextScanner.TryFindComponent<SunSessionComponent>(serverSession);
             if (sunComp is ISun sun)
             {
                 // ISun.GetSunNormal() returns the directional light ray vector (from sun toward planet).
                 // Keen's SolarGeneratorComponent.DirectionToSun and MeteorShowerSpawnerComponent negate it.
-                var directionToSun = -sun.GetSunNormal();
-                var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, player.PlayerPosition!.Value, player);
-                SolarElevationDot = Math.Round(Vector3D.Dot(new Vector3D(directionToSun.X, directionToSun.Y, directionToSun.Z), up), 3);
-                IsNighttime = SolarElevationDot < NightSolarDotThreshold;
+                var rawSunNormal = sun.GetSunNormal();
+                var dirToSun = new Vector3D(-rawSunNormal.X, -rawSunNormal.Y, -rawSunNormal.Z);
+                if (!double.IsFinite(dirToSun.X) || !double.IsFinite(dirToSun.Y) || !double.IsFinite(dirToSun.Z) ||
+                    dirToSun.Normalize() <= 1e-4)
+                {
+                    return;
+                }
+
+                SolarElevationDot = Math.Round(Vector3D.Dot(dirToSun, planetaryUp), 3);
+                var prevNight = IsNighttime;
+                if (!_hasSolarBaseline)
+                {
+                    IsNighttime = SolarElevationDot < NightEnterDotThreshold;
+                    _consecutiveOppositeSolarTicks = 0;
+                    _hasSolarBaseline = true;
+                    BridgeDiagnosticsLogger.Info(
+                        "NightStealth",
+                        $"Solar baseline initialized on planet: dot={SolarElevationDot:0.000}, isNight={IsNighttime}, dirToSun=({dirToSun.X:0.00},{dirToSun.Y:0.00},{dirToSun.Z:0.00}), radialUp=({planetaryUp.X:0.00},{planetaryUp.Y:0.00},{planetaryUp.Z:0.00}).");
+                    return;
+                }
+
+                (IsNighttime, _consecutiveOppositeSolarTicks) = CombatDirectorMath.EvaluatePlanetaryNightState(
+                    hasPlanet: true,
+                    SolarElevationDot,
+                    IsNighttime,
+                    _consecutiveOppositeSolarTicks,
+                    NightEnterDotThreshold,
+                    NightExitDotThreshold,
+                    RequiredSolarDebounceTicks);
+
+                if (IsNighttime != prevNight)
+                {
+                    BridgeDiagnosticsLogger.Info(
+                        "NightStealth",
+                        $"Planetary day/night transition: {(IsNighttime ? "Daylight -> Night" : "Night -> Daylight")} (dot={SolarElevationDot:0.000}, dirToSun=({dirToSun.X:0.00},{dirToSun.Y:0.00},{dirToSun.Z:0.00}), radialUp=({planetaryUp.X:0.00},{planetaryUp.Y:0.00},{planetaryUp.Z:0.00})).");
+                }
+
                 return;
             }
         }
@@ -237,6 +301,7 @@ internal sealed class NightStealthAndCoverController
 
         SolarElevationDot = 0.5;
         IsNighttime = false;
+        _consecutiveOppositeSolarTicks = 0;
     }
 
     private static bool EvaluatePlayerLightsOn(Session serverSession, Se2WorldContextScanner.PlayerContextInfo player)

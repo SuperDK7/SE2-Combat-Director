@@ -8,6 +8,7 @@ using Keen.Game2.Simulation.GameSystems.AI;
 using Keen.Game2.Simulation.GameSystems.AI.Definitions;
 using Keen.Game2.Simulation.GameSystems.AI.NPC;
 using Keen.Game2.Simulation.GameSystems.AI.NPC.Dialog;
+using Keen.Game2.Simulation.GameSystems.GPS;
 using Keen.Game2.Simulation.GameSystems.Identities;
 using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.Characters.Consumables;
@@ -72,6 +73,7 @@ internal sealed class WingmanCompanionController
     private bool _jetpackLoopScheduled;
     private Session? _lastClientSession;
     private Session? _lastServerSession;
+    private Session? _reconciledServerSession;
 
     public WingmanCompanionController(
         VirtualEffectiveHpController virtualHp,
@@ -169,6 +171,11 @@ internal sealed class WingmanCompanionController
         _lastServerSession = serverSession ?? _lastServerSession;
         _lastClientSession = clientSession ?? _lastClientSession;
 
+        if (serverSession is { IsUnloading: false } && !ReferenceEquals(_reconciledServerSession, serverSession))
+        {
+            ReconcileOrphanedWingmen(serverSession);
+        }
+
         PruneDeadWingmen(random);
 
         if (!settings.Enabled)
@@ -232,6 +239,11 @@ internal sealed class WingmanCompanionController
 
         _lastServerSession = serverSession;
         _lastClientSession = clientSession;
+
+        if (!ReferenceEquals(_reconciledServerSession, serverSession))
+        {
+            ReconcileOrphanedWingmen(serverSession);
+        }
 
         PruneDeadWingmen(rng);
 
@@ -365,11 +377,14 @@ internal sealed class WingmanCompanionController
 
     public (bool Ok, string Message) DespawnWingmenNow(Session? serverSession)
     {
+        var resolvedServer = serverSession ?? _lastServerSession;
         var count = _wingmen.Count;
-        DespawnAllWingmen(serverSession ?? _lastServerSession);
+        DespawnAllWingmen(resolvedServer);
+        var sweptOrphans = ReconcileOrphanedWingmen(resolvedServer);
         _respawnAllowedAtUtc = null;
-        return (true, count > 0
-            ? $"Dismissed {count} SPERA Wingman unit(s)."
+        var total = count + sweptOrphans;
+        return (true, total > 0
+            ? $"Dismissed {total} SPERA Wingman unit(s)."
             : "No active SPERA Wingman units to dismiss.");
     }
 
@@ -417,9 +432,90 @@ internal sealed class WingmanCompanionController
 
     public void Reset(Session? serverSession)
     {
-        DespawnAllWingmen(serverSession ?? _lastServerSession);
+        var resolvedServer = serverSession ?? _lastServerSession;
+        DespawnAllWingmen(resolvedServer);
+        if (resolvedServer is { IsUnloading: false })
+        {
+            ReconcileOrphanedWingmen(resolvedServer);
+        }
+
+        _reconciledServerSession = null;
         _respawnAllowedAtUtc = null;
         _previousEngagedHostileCount = 0;
+    }
+
+    /// <summary>
+    /// Cleans up leftover Combat Director Wingmen and their stale <c>CD_*</c> GPS markers that survived a world
+    /// save/crash/reload and are no longer tracked by this controller. Never touches genuine vanilla SE2 SPERA NPCs.
+    /// </summary>
+    public int ReconcileOrphanedWingmen(Session? serverSession)
+    {
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return 0;
+        }
+
+        var activeEntities = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
+        var activeMarkers = new HashSet<GPSMarker>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < _wingmen.Count; i++)
+        {
+            activeEntities.Add(_wingmen[i].Entity);
+            if (_wingmen[i].Marker?.Marker is { } trackedMarker)
+            {
+                activeMarkers.Add(trackedMarker);
+            }
+        }
+
+        var (markerEntities, removedMarkers) = Se2GpsHelper.CollectAndRemoveOrphanedWingmanMarkers(serverSession, activeMarkers);
+
+        var orphanEntities = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < markerEntities.Count; i++)
+        {
+            var e = markerEntities[i];
+            if (!activeEntities.Contains(e) && Se2DefinitionHelper.IsEntityActive(e))
+            {
+                orphanEntities.Add(e);
+            }
+        }
+
+        foreach (var entity in Se2WorldContextScanner.SafeEnumerateEntities(serverSession.Entities))
+        {
+            if (activeEntities.Contains(entity) || !Se2DefinitionHelper.IsEntityActive(entity))
+            {
+                continue;
+            }
+
+            var debugName = entity.DebugName ?? string.Empty;
+            if (debugName.StartsWith("CD_Wingman_", StringComparison.OrdinalIgnoreCase))
+            {
+                orphanEntities.Add(entity);
+            }
+        }
+
+        var despawned = 0;
+        var names = new List<string>(orphanEntities.Count);
+        foreach (var orphan in orphanEntities)
+        {
+            _virtualHp.UnregisterNpc(orphan);
+            if (Se2DefinitionHelper.SafeCloseServerEntity(serverSession, orphan))
+            {
+                despawned++;
+                names.Add(string.IsNullOrWhiteSpace(orphan.DebugName)
+                    ? Se2WorldContextScanner.TryReadEntityPackedId(orphan, orphan)
+                    : orphan.DebugName);
+            }
+        }
+
+        _reconciledServerSession = serverSession;
+
+        if (despawned > 0 || removedMarkers > 0)
+        {
+            BridgeDiagnosticsLogger.Info(
+                "Wingman",
+                $"Reconciled leftover saved Wingman state: despawned {despawned} orphaned unit(s) [{string.Join(", ", names)}], removed {removedMarkers} stale GPS marker(s).");
+        }
+
+        return despawned;
     }
 
     private void DespawnAllWingmen(Session? serverSession)
@@ -1415,9 +1511,16 @@ internal sealed class WingmanCompanionController
         for (var i = _wingmen.Count - 1; i >= 0; i--)
         {
             var w = _wingmen[i];
-            var alive = Se2DefinitionHelper.IsEntityActive(w.Entity) &&
-                        (Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(w.Entity)?.IsAlive ?? false);
-            if (!alive)
+            if (!Se2DefinitionHelper.IsEntityActive(w.Entity))
+            {
+                Se2GpsHelper.TryRemoveMarker(w.Marker);
+                _wingmen.RemoveAt(i);
+                anyDied = true;
+                continue;
+            }
+
+            var life = Se2DefinitionHelper.FindComponentOnEntity<CharacterLifeComponent>(w.Entity);
+            if (life is not null && !life.IsAlive)
             {
                 Se2GpsHelper.TryRemoveMarker(w.Marker);
                 _wingmen.RemoveAt(i);

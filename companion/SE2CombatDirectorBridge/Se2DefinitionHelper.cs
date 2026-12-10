@@ -939,28 +939,53 @@ internal static class Se2DefinitionHelper
         Vector3D worldPosition,
         Se2WorldContextScanner.PlayerContextInfo player)
     {
-        try
+        if (serverSession is not null)
         {
-            var gravitySession = serverSession is not null
-                ? Se2WorldContextScanner.TryFindComponent<GravitySessionComponent>(serverSession)
-                : null;
-            if (gravitySession is not null)
+            try
             {
-                var probe = player.CharacterEntity?.DEntity ?? default;
-                var gravity = gravitySession.GetGravityAtPoint(probe, worldPosition).GravitySum;
-                var gravVec = new Vector3D(-gravity.X, -gravity.Y, -gravity.Z);
-                if (gravVec.Normalize() > 1e-4)
+                var gravitySession = Se2WorldContextScanner.TryFindComponent<GravitySessionComponent>(serverSession);
+                if (gravitySession is not null)
                 {
-                    return gravVec;
+                    // Pass a server-session DEntity (or default), never client player.CharacterEntity.DEntity,
+                    // and isolate this probe so a failure never skips TryResolvePlanetaryRadialUp.
+                    var serverChar = FindServerPlayerCharacter(serverSession, worldPosition);
+                    var probe = serverChar?.DEntity ?? default;
+                    var gravity = gravitySession.GetGravityAtPoint(probe, worldPosition).GravitySum;
+                    var gravVec = new Vector3D(-gravity.X, -gravity.Y, -gravity.Z);
+                    if (gravVec.Normalize() > 1e-4)
+                    {
+                        return gravVec;
+                    }
                 }
             }
+            catch
+            {
+            }
 
+            if (TryResolvePlanetaryRadialUp(serverSession, worldPosition, out var radialUp))
+            {
+                return radialUp;
+            }
+        }
+
+        return ResolveLocalUp(player);
+    }
+
+    public static bool TryResolvePlanetaryRadialUp(
+        Session? serverSession,
+        Vector3D worldPosition,
+        out Vector3D radialUp)
+    {
+        radialUp = new Vector3D(0, 1, 0);
+        try
+        {
             if (TryFindNearestPlanet(serverSession, worldPosition, out _, out var planetWt))
             {
-                var radialUp = worldPosition - planetWt.Position;
-                if (radialUp.Normalize() > 1e-4)
+                var vec = worldPosition - planetWt.Position;
+                if (vec.Normalize() > 1e-4)
                 {
-                    return radialUp;
+                    radialUp = vec;
+                    return true;
                 }
             }
         }
@@ -968,7 +993,7 @@ internal static class Se2DefinitionHelper
         {
         }
 
-        return ResolveLocalUp(player);
+        return false;
     }
 
     public static bool TryFindNearestPlanet(

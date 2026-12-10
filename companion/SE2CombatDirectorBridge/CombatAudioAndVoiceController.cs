@@ -118,6 +118,7 @@ internal sealed class CombatAudioAndVoiceController
     private DateTime _combatEndedUtc = DateTime.MinValue;
     private bool _allClearPending;
     private bool _wasNighttime;
+    private bool _hasNighttimeBaseline;
     private DateTime _nextSuitHealthWarnUtc = DateTime.MinValue;
     private DateTime _nextSuitHydroWarnUtc = DateTime.MinValue;
     private bool _loggedAmbianceParams;
@@ -230,7 +231,9 @@ internal sealed class CombatAudioAndVoiceController
         bool isBossOrNemesisActive,
         bool isEvacuationActive,
         bool isNighttime,
+        bool hasSolarBaseline,
         bool isNightStealthActive,
+        bool isNightOpsEnabled,
         Func<Entity, bool>? isFriendlyWingman,
         Random rng,
         bool suppressAutoAllClear = false)
@@ -275,13 +278,25 @@ internal sealed class CombatAudioAndVoiceController
             }
         }
 
-        // Detect nightfall transition
-        if (!_wasNighttime && isNighttime && player.PlayerPosition.HasValue)
+        // Seed initial day/night baseline once solar state is known so loading into dusk/night does not
+        // fire a false transition; only announce genuine day -> night transitions when Night Ops is enabled.
+        if (hasSolarBaseline && player.PlayerPosition.HasValue)
         {
-            PublishCue(TacticalVocalCatalog.CueKeys.NightOpsTransition, isPilotingGrid: player.PilotedGrid is not null);
-        }
+            if (!_hasNighttimeBaseline)
+            {
+                _hasNighttimeBaseline = true;
+                _wasNighttime = isNighttime;
+            }
+            else
+            {
+                if (!_wasNighttime && isNighttime && isNightOpsEnabled)
+                {
+                    PublishCue(TacticalVocalCatalog.CueKeys.NightOpsTransition, isPilotingGrid: player.PilotedGrid is not null);
+                }
 
-        _wasNighttime = isNighttime;
+                _wasNighttime = isNighttime;
+            }
+        }
 
         // Gather nearby hostile entities once per tick for silence & foley checks
         var identities = serverSession is { IsUnloading: false }
@@ -349,6 +364,7 @@ internal sealed class CombatAudioAndVoiceController
         _wasInCombat = false;
         _allClearPending = false;
         _wasNighttime = false;
+        _hasNighttimeBaseline = false;
         _lastClientSession = null;
         _calmSinceUtc = DateTime.UtcNow;
     }

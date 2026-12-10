@@ -718,7 +718,8 @@ internal sealed class CombatDirectorCoordinator
 
     public void OnBeforeDefinitionSetPoppedOnGameThread()
     {
-        var server = Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene());
+        var server = Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene())
+                     ?? _lastServerSession;
         _npcPatcher.DespawnPluginNpcs(server);
         RestorePreviousMutationsInternal(server, null, fullResetDirectors: true);
         _hasPendingApply = true;
@@ -1025,8 +1026,10 @@ internal sealed class CombatDirectorCoordinator
                                       (_warDemoDirector.IsActive && !_warDemoDirector.IsInCooldownPhase);
                 var isBossOrNemesis = _bossController.IsBossAlive || _nemesisController.IsNemesisAlive;
                 var isEvac = _worldOperationsDirector.EvacuationCountdownSeconds.HasValue;
-                var isNightStealth = _activeProfile.Operations.NightStealth.EnableNightDarknessAmbush ||
-                                     _activeProfile.Operations.NightStealth.EnableFlashlightConeOutposts;
+                var nightOps = _activeProfile.Operations.NightStealth;
+                var isNightStealth = nightOps.EnableNightDarknessAmbush ||
+                                     nightOps.EnableFlashlightConeOutposts;
+                var isNightOpsEnabled = isNightStealth || nightOps.EnableTacticalSuitNightVision;
                 _audioController.ProcessRuntimeTick(
                     serverSession,
                     clientSession,
@@ -1035,7 +1038,9 @@ internal sealed class CombatDirectorCoordinator
                     isBossOrNemesis,
                     isEvac,
                     _nightStealthController.IsNighttime,
+                    _nightStealthController.HasSolarBaseline,
                     isNightStealth,
+                    isNightOpsEnabled,
                     _wingmanController.IsFriendlyWingman,
                     _rng,
                     suppressAutoAllClear: _warDemoDirector.IsActive);

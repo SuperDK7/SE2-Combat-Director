@@ -98,4 +98,70 @@ public sealed class CombatDirectorMathPhase7Tests
         Assert.True(arrived.Arrived);
         Assert.Equal(100.0, arrived.X, precision: 3);
     }
+
+    [Fact]
+    public void EvaluatePlanetaryNightState_RequiresPlanetCivilTwilightAndDebounceHysteresis()
+    {
+        // Space (no nearby planet) is never planetary night, even with a negative dot product.
+        var inSpace = CombatDirectorMath.EvaluatePlanetaryNightState(
+            hasPlanet: false,
+            solarElevationDot: -0.75,
+            currentlyNighttime: true,
+            consecutiveOppositeTicks: 0);
+        Assert.False(inSpace.IsNighttime);
+        Assert.Equal(0, inSpace.ConsecutiveOppositeTicks);
+
+        // Shallow twilight (-0.05) does not trigger nightfall (enter threshold is -0.10).
+        var twilight = CombatDirectorMath.EvaluatePlanetaryNightState(
+            hasPlanet: true,
+            solarElevationDot: -0.05,
+            currentlyNighttime: false,
+            consecutiveOppositeTicks: 0);
+        Assert.False(twilight.IsNighttime);
+        Assert.Equal(0, twilight.ConsecutiveOppositeTicks);
+
+        // Single tick below -0.10 increments debounce counter without flipping yet.
+        var nightTick1 = CombatDirectorMath.EvaluatePlanetaryNightState(
+            hasPlanet: true,
+            solarElevationDot: -0.14,
+            currentlyNighttime: false,
+            consecutiveOppositeTicks: 0);
+        Assert.False(nightTick1.IsNighttime);
+        Assert.Equal(1, nightTick1.ConsecutiveOppositeTicks);
+
+        // Second consecutive tick below -0.10 flips into nighttime.
+        var nightTick2 = CombatDirectorMath.EvaluatePlanetaryNightState(
+            hasPlanet: true,
+            solarElevationDot: -0.15,
+            currentlyNighttime: nightTick1.IsNighttime,
+            consecutiveOppositeTicks: nightTick1.ConsecutiveOppositeTicks);
+        Assert.True(nightTick2.IsNighttime);
+        Assert.Equal(0, nightTick2.ConsecutiveOppositeTicks);
+
+        // Deadband (-0.06) while already night stays night without oscillating.
+        var stillNight = CombatDirectorMath.EvaluatePlanetaryNightState(
+            hasPlanet: true,
+            solarElevationDot: -0.06,
+            currentlyNighttime: true,
+            consecutiveOppositeTicks: 0);
+        Assert.True(stillNight.IsNighttime);
+        Assert.Equal(0, stillNight.ConsecutiveOppositeTicks);
+
+        // Two consecutive ticks above exit threshold (-0.02) return to daylight.
+        var dawnTick1 = CombatDirectorMath.EvaluatePlanetaryNightState(
+            hasPlanet: true,
+            solarElevationDot: 0.01,
+            currentlyNighttime: true,
+            consecutiveOppositeTicks: 0);
+        Assert.True(dawnTick1.IsNighttime);
+        Assert.Equal(1, dawnTick1.ConsecutiveOppositeTicks);
+
+        var dawnTick2 = CombatDirectorMath.EvaluatePlanetaryNightState(
+            hasPlanet: true,
+            solarElevationDot: 0.02,
+            currentlyNighttime: dawnTick1.IsNighttime,
+            consecutiveOppositeTicks: dawnTick1.ConsecutiveOppositeTicks);
+        Assert.False(dawnTick2.IsNighttime);
+        Assert.Equal(0, dawnTick2.ConsecutiveOppositeTicks);
+    }
 }
