@@ -392,6 +392,10 @@ public static class CombatDirectorMath
 
     /// <summary>
     /// Describes a single staggered blast in an Emergency Evacuation / Meltdown detonation chain.
+    /// <see cref="HeightOffsetMeters"/> positions the physics detonation center relative to terrain (negative = subsurface);
+    /// visual fireballs always anchor at surface level so underground charges never hide their plume.
+    /// <see cref="PlayHeavyWarheadAudio"/> gates heavy FMOD <c>ExplosionWarhead250</c> triggers to at most 2 spaced climax pulses
+    /// to avoid triggering SE2's FMOD SFX-bus ducking/saturation bug.
     /// </summary>
     public readonly record struct MeltdownBlastSpec(
         double DelaySeconds,
@@ -400,7 +404,8 @@ public static class CombatDirectorMath
         double HeightOffsetMeters,
         float RadiusScalar,
         float DamageScalar,
-        bool UseWarhead250);
+        bool UseWarhead250,
+        bool PlayHeavyWarheadAudio = false);
 
     /// <summary>
     /// Computes the escalating interval (in seconds) between non-destructive countdown warning tremors
@@ -414,67 +419,98 @@ public static class CombatDirectorMath
     };
 
     /// <summary>
-    /// Builds a staggered multi-blast meltdown detonation plan around the meltdown core.
-    /// Hardcore mode produces 8 heavy staggered blasts spanning ~38–52 m destructive radius over ~5.6 s;
+    /// Builds a staggered multi-blast meltdown detonation plan scaled to <paramref name="blastRadiusMeters"/>
+    /// and <paramref name="placement"/> / <paramref name="subsurfaceDepthMeters"/>.
+    /// Hardcore mode produces 8 heavy staggered blasts (with a coupled surface structural shear charge when buried)
+    /// and caps heavy Warhead250 audio to 2 spaced climax pulses (`0.0 s` and `5.6 s`);
     /// non-hardcore mode produces 6 dramatic non-destructive shockwave VFX/SFX bursts over ~4.0 s.
     /// </summary>
     public static IReadOnlyList<MeltdownBlastSpec> BuildMeltdownDetonationPlan(
         bool hardcoreDestructive,
-        Random? random = null)
+        Random? random = null,
+        double blastRadiusMeters = 45.0,
+        MeltdownDetonationPlacement placement = MeltdownDetonationPlacement.BelowGround,
+        double subsurfaceDepthMeters = 4.0)
     {
         var rng = random ?? Random.Shared;
+        var radius = Math.Clamp(double.IsFinite(blastRadiusMeters) ? blastRadiusMeters : 45.0, 15.0, 80.0);
+        var scale = (float)(radius / 45.0);
+        var clampedDepth = Math.Clamp(double.IsFinite(subsurfaceDepthMeters) ? subsurfaceDepthMeters : 4.0, 1.0, 15.0);
+        // Keep burial depth <= 65% of blast radius so subsurface charges still rupture surface terrain/foundations cleanly.
+        var physicsVerticalOffset = placement == MeltdownDetonationPlacement.BelowGround
+            ? -Math.Min(clampedDepth, radius * 0.65)
+            : 0.0;
         var baseAngle = rng.NextDouble() * Math.PI * 2.0;
 
         if (hardcoreDestructive)
         {
+            // Warhead250 base radius = 18 m, Reactor750 base radius = 13 m.
+            var coreRadiusScalar = Math.Clamp(1.35f * scale, 0.70f, 2.50f);
+            var ringWarheadScalar = Math.Clamp(1.15f * scale, 0.55f, 2.15f);
+            var ringReactorScalar = Math.Clamp(1.40f * scale, 0.65f, 2.40f);
+            var finalCoreScalar = Math.Clamp(1.45f * scale, 0.75f, 2.65f);
+
             var blasts = new List<MeltdownBlastSpec>(8)
             {
-                // Initial core containment breach (Warhead250: 18 m * 1.35 = ~24.3 m)
-                new(0.0, 0.0, 0.0, 1.5, 1.35f, 1.25f, UseWarhead250: true)
+                // Initial core containment breach (climax audio pulse #1 at T+0.0 s)
+                new(0.0, 0.0, 0.0, physicsVerticalOffset, coreRadiusScalar, 1.35f, UseWarhead250: true, PlayHeavyWarheadAudio: true)
             };
 
-            // 6 staggered perimeter blasts (60 deg ring at 18–31 m radius) combining for a ~38–52 m destruction footprint.
+            // 6 staggered perimeter blasts (60 deg ring at 38–68% of target blastRadiusMeters).
+            var ringMin = radius * 0.38;
+            var ringSpan = radius * 0.30;
             for (var i = 0; i < 6; i++)
             {
                 var angle = baseAngle + (i * (Math.PI * 2.0 / 6.0)) + ((rng.NextDouble() - 0.5) * 0.25);
-                var dist = 18.0 + (rng.NextDouble() * 13.0);
+                var dist = ringMin + (rng.NextDouble() * ringSpan);
                 var useWarhead = i % 2 == 0;
+                // Couple alternating surface shear height (+0.5 m) on half the ring when BelowGround so surface structures above deep craters are still torn apart.
+                var heightOffset = placement == MeltdownDetonationPlacement.BelowGround && i % 2 == 1
+                    ? 0.5
+                    : physicsVerticalOffset;
                 blasts.Add(new MeltdownBlastSpec(
                     DelaySeconds: (i + 1) * 0.8,
                     OffsetX: Math.Cos(angle) * dist,
                     OffsetZ: Math.Sin(angle) * dist,
-                    HeightOffsetMeters: 1.5 + (rng.NextDouble() * 2.5),
-                    RadiusScalar: useWarhead ? 1.15f : 1.40f,
-                    DamageScalar: useWarhead ? 1.05f : 1.20f,
-                    UseWarhead250: useWarhead));
+                    HeightOffsetMeters: heightOffset,
+                    RadiusScalar: useWarhead ? ringWarheadScalar : ringReactorScalar,
+                    DamageScalar: useWarhead ? 1.15f : 1.25f,
+                    UseWarhead250: useWarhead,
+                    PlayHeavyWarheadAudio: false));
             }
 
-            // Final catastrophic core collapse (Warhead250: 18 m * 1.45 = ~26.1 m)
-            blasts.Add(new MeltdownBlastSpec(5.6, 0.0, 0.0, 2.5, 1.45f, 1.40f, UseWarhead250: true));
+            // Final catastrophic core collapse (climax audio pulse #2 at T+5.6 s — >= 5 s after pulse #1 for FMOD safety).
+            blasts.Add(new MeltdownBlastSpec(5.6, 0.0, 0.0, physicsVerticalOffset, finalCoreScalar, 1.50f, UseWarhead250: true, PlayHeavyWarheadAudio: true));
             return blasts;
         }
 
-        // Safe / Hardcore OFF: 6 dramatic non-destructive shockwave bursts around the meltdown core.
+        // Safe / Hardcore OFF: 6 dramatic non-destructive shockwave bursts around the meltdown core (2 spaced audio pulses).
+        var safeCoreScalar = Math.Clamp(1.20f * scale, 0.65f, 2.20f);
+        var safeRingScalar = Math.Clamp(1.05f * scale, 0.55f, 1.95f);
+        var safeFinalScalar = Math.Clamp(1.35f * scale, 0.70f, 2.40f);
         var shockwaves = new List<MeltdownBlastSpec>(6)
         {
-            new(0.0, 0.0, 0.0, 2.0, 1.20f, 0.0f, UseWarhead250: true)
+            new(0.0, 0.0, 0.0, 0.5, safeCoreScalar, 0.0f, UseWarhead250: true, PlayHeavyWarheadAudio: true)
         };
 
+        var safeRingMin = radius * 0.35;
+        var safeRingSpan = radius * 0.30;
         for (var i = 0; i < 4; i++)
         {
             var angle = baseAngle + (i * (Math.PI * 2.0 / 4.0)) + ((rng.NextDouble() - 0.5) * 0.30);
-            var dist = 16.0 + (rng.NextDouble() * 14.0);
+            var dist = safeRingMin + (rng.NextDouble() * safeRingSpan);
             shockwaves.Add(new MeltdownBlastSpec(
                 DelaySeconds: (i + 1) * 0.8,
                 OffsetX: Math.Cos(angle) * dist,
                 OffsetZ: Math.Sin(angle) * dist,
-                HeightOffsetMeters: 2.0 + (rng.NextDouble() * 2.0),
-                RadiusScalar: 1.05f,
+                HeightOffsetMeters: 0.5,
+                RadiusScalar: safeRingScalar,
                 DamageScalar: 0.0f,
-                UseWarhead250: true));
+                UseWarhead250: true,
+                PlayHeavyWarheadAudio: false));
         }
 
-        shockwaves.Add(new MeltdownBlastSpec(4.0, 0.0, 0.0, 3.0, 1.35f, 0.0f, UseWarhead250: true));
+        shockwaves.Add(new MeltdownBlastSpec(4.0, 0.0, 0.0, 0.5, safeFinalScalar, 0.0f, UseWarhead250: true, PlayHeavyWarheadAudio: true));
         return shockwaves;
     }
 }

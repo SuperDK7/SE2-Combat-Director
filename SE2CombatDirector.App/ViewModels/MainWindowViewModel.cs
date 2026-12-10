@@ -807,6 +807,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             "STARTER LOADOUT, SURVIVABILITY & ANNOUNCER ENABLED:\n" +
             "• A Rifle, 10x Rifle Ammo & 5x Medkits are placed directly in your inventory\n" +
             "• Health boosted to 650 HP with 78% armor, fast regen, Auto Night Vision & terrain craters OFF\n" +
+            "• Random waves activate 360° surround explosions (announced by Male Wave Announcer) with zero craters\n" +
             "• Male Wave Announcer broadcasts every wave transition & cooldown + Valkyrie-1 deploys with emergency Medkits\n\n" +
             "Click YES, ALT+TAB straight back into Space Engineers 2, and EQUIP YOUR RIFLE during the 15-second countdown!";
 
@@ -816,7 +817,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
+        var userSurroundInterval = SmokeWeatherGrenades.SurroundExplosionTestIntervalSeconds.ToStatSetting();
         var demoProfile = BuiltInCombatPresets.CreateWarDemoProfile();
+        demoProfile = demoProfile with
+        {
+            Grenades = demoProfile.Grenades with
+            {
+                SurroundExplosionTestIntervalSeconds = userSurroundInterval
+            }
+        };
         await _uiDispatcher.InvokeAsync(() =>
         {
             LoadProfileIntoViewModels(demoProfile, syncPresetSelection: false, markUnsaved: false);

@@ -93,5 +93,6 @@ public static class BridgeProtocolConstants
         public const string ToggleNightVision = "toggle-night-vision";
         public const string StartWarDemo = "start-war-demo";
         public const string StopWarDemo = "stop-war-demo";
+        public const string GrantPlayerLoadout = "grant-player-loadout";
     }
 }

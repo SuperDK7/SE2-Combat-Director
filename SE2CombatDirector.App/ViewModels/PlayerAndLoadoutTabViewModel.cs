@@ -1,10 +1,11 @@
+using CommunityToolkit.Mvvm.Input;
 using SE2CombatDirector.Contracts.Profiles;
 
 namespace SE2CombatDirector.App.ViewModels;
 
 /// <summary>
 /// ViewModel for the <c>Player &amp; Loadout</c> tab covering player survivability, consumables,
-/// regeneration, movement speed, and Section 3.3 Long-Range Sniper Rifle settings.
+/// regeneration, movement speed, Section 3.3 Long-Range Sniper Rifle settings, and Battle Loadout provisioning.
 /// </summary>
 public sealed class PlayerAndLoadoutTabViewModel : SettingsSectionViewModelBase
 {
@@ -12,8 +13,40 @@ public sealed class PlayerAndLoadoutTabViewModel : SettingsSectionViewModelBase
     private bool _scaleAdsSensitivityWithZoom = true;
     private bool _matchHudHealthBarDistanceToRange = true;
 
-    public PlayerAndLoadoutTabViewModel()
+    private bool _grantOnWingmanSpawn = true;
+    private bool _autoGrantStartingGear;
+    private bool _includeRifle = true;
+    private int _rifleAmmoCount = 5;
+    private bool _includePistol;
+    private int _pistolAmmoCount;
+    private bool _includeRocketLauncher;
+    private int _rocketAmmoCount;
+    private int _fragGrenadeCount;
+    private int _flashbangCount;
+    private bool _includeMedkits = true;
+    private int _medkitCount = 1;
+    private bool _includeSuitBatteries = true;
+    private int _suitBatteryCount = 1;
+    private bool _includeJetpackFuel = true;
+    private int _jetpackFuelCount = 1;
+
+    public PlayerAndLoadoutTabViewModel(BridgeConnectionViewModel? bridge = null)
     {
+        Bridge = bridge;
+        if (Bridge is not null)
+        {
+            Bridge.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName is nameof(BridgeConnectionViewModel.GrantPlayerLoadoutToolTip)
+                    or nameof(BridgeConnectionViewModel.IsConnected)
+                    or nameof(BridgeConnectionViewModel.IsInWorld)
+                    or nameof(BridgeConnectionViewModel.IsWorldLoading))
+                {
+                    OnPropertyChanged(nameof(GrantPlayerLoadoutToolTip));
+                }
+            };
+        }
+
         var p = new PlayerCombatSettings();
         var s = new SniperRifleSettings();
 
@@ -135,7 +168,17 @@ public sealed class PlayerAndLoadoutTabViewModel : SettingsSectionViewModelBase
             "GunToolCameraADSDefinition FieldOfViewMultiplier (vanilla: 1.5×; Sniper: 4.0×).",
             s.ScopeZoomMultiplier,
             1.0, 8.0, tickStep: 0.25, hardMin: 1.0, decimalPlaces: 2);
+
+        SyncLoadoutToBridge();
     }
+
+    public BridgeConnectionViewModel? Bridge { get; }
+
+    public IAsyncRelayCommand? GrantPlayerLoadoutCommand => Bridge?.GrantPlayerLoadoutCommand;
+
+    public string GrantPlayerLoadoutToolTip =>
+        Bridge?.GrantPlayerLoadoutToolTip
+        ?? "Immediately grant your configured Battle Loadout (top-up-to-minimum; drops a crate ahead if backpack is full).";
 
     public override string SectionKey => "player";
 
@@ -184,6 +227,213 @@ public sealed class PlayerAndLoadoutTabViewModel : SettingsSectionViewModelBase
         set => SetSectionProperty(ref _matchHudHealthBarDistanceToRange, value);
     }
 
+    public bool GrantOnWingmanSpawn
+    {
+        get => _grantOnWingmanSpawn;
+        set
+        {
+            if (SetSectionProperty(ref _grantOnWingmanSpawn, value))
+            {
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public bool AutoGrantStartingGear
+    {
+        get => _autoGrantStartingGear;
+        set
+        {
+            if (SetSectionProperty(ref _autoGrantStartingGear, value))
+            {
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public bool IncludeRifle
+    {
+        get => _includeRifle;
+        set
+        {
+            if (SetSectionProperty(ref _includeRifle, value))
+            {
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public int RifleAmmoCount
+    {
+        get => _rifleAmmoCount;
+        set
+        {
+            if (SetSectionProperty(ref _rifleAmmoCount, Math.Clamp(value, 0, 30)))
+            {
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public bool IncludePistol
+    {
+        get => _includePistol;
+        set
+        {
+            if (SetSectionProperty(ref _includePistol, value))
+            {
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public int PistolAmmoCount
+    {
+        get => _pistolAmmoCount;
+        set
+        {
+            if (SetSectionProperty(ref _pistolAmmoCount, Math.Clamp(value, 0, 30)))
+            {
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public bool IncludeRocketLauncher
+    {
+        get => _includeRocketLauncher;
+        set
+        {
+            if (SetSectionProperty(ref _includeRocketLauncher, value))
+            {
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public int RocketAmmoCount
+    {
+        get => _rocketAmmoCount;
+        set
+        {
+            if (SetSectionProperty(ref _rocketAmmoCount, Math.Clamp(value, 0, 15)))
+            {
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public int FragGrenadeCount
+    {
+        get => _fragGrenadeCount;
+        set
+        {
+            if (SetSectionProperty(ref _fragGrenadeCount, Math.Clamp(value, 0, 10)))
+            {
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public int FlashbangCount
+    {
+        get => _flashbangCount;
+        set
+        {
+            if (SetSectionProperty(ref _flashbangCount, Math.Clamp(value, 0, 10)))
+            {
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public bool IncludeMedkits
+    {
+        get => _includeMedkits;
+        set
+        {
+            if (SetSectionProperty(ref _includeMedkits, value))
+            {
+                if (value && _medkitCount <= 0)
+                {
+                    SetSectionProperty(ref _medkitCount, 1, nameof(MedkitCount));
+                }
+
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public int MedkitCount
+    {
+        get => _medkitCount;
+        set
+        {
+            if (SetSectionProperty(ref _medkitCount, Math.Clamp(value, 0, 20)))
+            {
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public bool IncludeSuitBatteries
+    {
+        get => _includeSuitBatteries;
+        set
+        {
+            if (SetSectionProperty(ref _includeSuitBatteries, value))
+            {
+                if (value && _suitBatteryCount <= 0)
+                {
+                    SetSectionProperty(ref _suitBatteryCount, 1, nameof(SuitBatteryCount));
+                }
+
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public int SuitBatteryCount
+    {
+        get => _suitBatteryCount;
+        set
+        {
+            if (SetSectionProperty(ref _suitBatteryCount, Math.Clamp(value, 0, 20)))
+            {
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public bool IncludeJetpackFuel
+    {
+        get => _includeJetpackFuel;
+        set
+        {
+            if (SetSectionProperty(ref _includeJetpackFuel, value))
+            {
+                if (value && _jetpackFuelCount <= 0)
+                {
+                    SetSectionProperty(ref _jetpackFuelCount, 1, nameof(JetpackFuelCount));
+                }
+
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
+    public int JetpackFuelCount
+    {
+        get => _jetpackFuelCount;
+        set
+        {
+            if (SetSectionProperty(ref _jetpackFuelCount, Math.Clamp(value, 0, 20)))
+            {
+                SyncLoadoutToBridge();
+            }
+        }
+    }
+
     public void LoadFrom(PlayerCombatSettings player, SniperRifleSettings sniper)
     {
         ArgumentNullException.ThrowIfNull(player);
@@ -212,8 +462,50 @@ public sealed class PlayerAndLoadoutTabViewModel : SettingsSectionViewModelBase
             ScopeZoomMultiplier.Load(sniper.ScopeZoomMultiplier);
             ScaleAdsSensitivityWithZoom = sniper.ScaleAdsSensitivityWithZoom;
             MatchHudHealthBarDistanceToRange = sniper.MatchHudHealthBarDistanceToRange;
+
+            var loadout = player.Loadout ?? new PlayerLoadoutSettings();
+            GrantOnWingmanSpawn = loadout.GrantOnWingmanSpawn;
+            AutoGrantStartingGear = loadout.AutoGrantStartingGear;
+            IncludeRifle = loadout.IncludeRifle;
+            RifleAmmoCount = loadout.RifleAmmoCount;
+            IncludePistol = loadout.IncludePistol;
+            PistolAmmoCount = loadout.PistolAmmoCount;
+            IncludeRocketLauncher = loadout.IncludeRocketLauncher;
+            RocketAmmoCount = loadout.RocketAmmoCount;
+            FragGrenadeCount = loadout.FragGrenadeCount;
+            FlashbangCount = loadout.FlashbangCount;
+            IncludeMedkits = loadout.IncludeMedkits;
+            MedkitCount = loadout.MedkitCount;
+            IncludeSuitBatteries = loadout.IncludeSuitBatteries;
+            SuitBatteryCount = loadout.SuitBatteryCount;
+            IncludeJetpackFuel = loadout.IncludeJetpackFuel;
+            JetpackFuelCount = loadout.JetpackFuelCount;
         });
+
+        SyncLoadoutToBridge();
     }
+
+    public PlayerLoadoutSettings BuildLoadoutSettings() => new()
+    {
+        GrantOnWingmanSpawn = GrantOnWingmanSpawn,
+        AutoGrantStartingGear = AutoGrantStartingGear,
+        IncludeRifle = IncludeRifle,
+        RifleAmmoCount = Math.Clamp(RifleAmmoCount, 0, 30),
+        IncludePistol = IncludePistol,
+        PistolAmmoCount = Math.Clamp(PistolAmmoCount, 0, 30),
+        IncludeRocketLauncher = IncludeRocketLauncher,
+        RocketAmmoCount = Math.Clamp(RocketAmmoCount, 0, 15),
+        FragGrenadeCount = Math.Clamp(FragGrenadeCount, 0, 10),
+        FlashbangCount = Math.Clamp(FlashbangCount, 0, 10),
+        IncludeMedkits = IncludeMedkits,
+        MedkitCount = Math.Clamp(MedkitCount, 0, 20),
+        IncludeSuitBatteries = IncludeSuitBatteries,
+        SuitBatteryCount = Math.Clamp(SuitBatteryCount, 0, 20),
+        IncludeJetpackFuel = IncludeJetpackFuel,
+        JetpackFuelCount = Math.Clamp(JetpackFuelCount, 0, 20)
+    };
+
+    private void SyncLoadoutToBridge() => Bridge?.UpdatePlayerLoadout(BuildLoadoutSettings());
 
     public PlayerCombatSettings BuildPlayerSettings() => new()
     {
@@ -228,7 +520,8 @@ public sealed class PlayerAndLoadoutTabViewModel : SettingsSectionViewModelBase
         OxygenCapacityMultiplier = OxygenCapacityMultiplier.ToStatSetting(),
         SuitEnergyCapacityMultiplier = SuitEnergyCapacityMultiplier.ToStatSetting(),
         HealthRegenPerSecond = HealthRegenPerSecond.ToStatSetting(),
-        MoveSpeedMultiplier = MoveSpeedMultiplier.ToStatSetting()
+        MoveSpeedMultiplier = MoveSpeedMultiplier.ToStatSetting(),
+        Loadout = BuildLoadoutSettings()
     };
 
     public SniperRifleSettings BuildSniperSettings() => new()

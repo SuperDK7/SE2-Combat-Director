@@ -100,6 +100,7 @@ public static class TacticalVocalCatalog
         public const string WarDemoAnnounceWave5 = "WarDemoAnnounceWave5";
         public const string WarDemoAnnounceCooldown = "WarDemoAnnounceCooldown";
         public const string WarDemoAnnounceComplete = "WarDemoAnnounceComplete";
+        public const string WarDemoAnnounceSurroundExplosions = "WarDemoAnnounceSurroundExplosions";
     }
 
     private sealed record CuePoolDefinition(
@@ -793,6 +794,15 @@ public static class TacticalVocalCatalog
                 UseRadioSquelch: false,
                 [
                     "War Demo complete! Outstanding combat performance, pilot!"
+                ]),
+
+            [CueKeys.WarDemoAnnounceSurroundExplosions] = new(
+                TacticalVoicePersona.WarAnnouncerMale,
+                TacticalCuePriority.CriticalOrdnance,
+                UseRadioSquelch: false,
+                [
+                    "Warning! Three-hundred-sixty-degree explosions activated! Watch your perimeter!",
+                    "360-degree explosions activated! Heavy bombardment all around your position!"
                 ])
         };
 

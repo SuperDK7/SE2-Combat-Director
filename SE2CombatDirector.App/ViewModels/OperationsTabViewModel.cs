@@ -25,6 +25,11 @@ public sealed class OperationsTabViewModel : SettingsSectionViewModelBase
 
     private bool _evacuationEnabled;
     private bool _hardcoreDestroyGridOnMeltdown;
+    private double _meltdownBlastRadiusMeters = 45.0;
+    private MeltdownDetonationPlacement _meltdownDetonationPlacement = MeltdownDetonationPlacement.BelowGround;
+    private double _meltdownSubsurfaceDepthMeters = 4.0;
+    private MeltdownCenterMode _meltdownCoreCenterMode = MeltdownCenterMode.PlayerActivationPosition;
+    private bool _spawnFalloutWindstormOnDetonation = true;
 
     private bool _vipRescueEnabled;
     private bool _promoteRescuedVipToWingman = true;
@@ -126,7 +131,7 @@ public sealed class OperationsTabViewModel : SettingsSectionViewModelBase
             "min",
             "Countdown window to reach the extraction safe zone when Evacuation is active.",
             defaults.Evacuation.CountdownMinutes,
-            2.0, 30.0, tickStep: 1.0, hardMin: 1.0, decimalPlaces: 1);
+            1.0, 30.0, tickStep: 0.5, hardMin: 1.0, decimalPlaces: 1);
 
         EvacuationDistanceKm = RegisterStat(
             "Extraction Zone Distance",
@@ -134,6 +139,9 @@ public sealed class OperationsTabViewModel : SettingsSectionViewModelBase
             "Distance from endangered sector to the Safe Extraction Beacon.",
             defaults.Evacuation.ExtractionDistanceKilometers,
             0.8, 8.0, tickStep: 0.25, hardMin: 0.5, decimalPlaces: 2);
+
+        EvacuationCountdownMinutes.Changed += SyncEvacuationToBridge;
+        EvacuationDistanceKm.Changed += SyncEvacuationToBridge;
 
         VipIntervalMinutes = RegisterStat(
             "VIP Mayday Interval",
@@ -162,6 +170,8 @@ public sealed class OperationsTabViewModel : SettingsSectionViewModelBase
             "Number of raiders disembarking from each orbital drop-pod touchdown.",
             defaults.LandingEncounters.SquadSize,
             1.0, 12.0, tickStep: 1.0, hardMin: 1.0, isInteger: true);
+
+        SyncEvacuationToBridge();
     }
 
     public BridgeConnectionViewModel? Bridge { get; }
@@ -256,13 +266,89 @@ public sealed class OperationsTabViewModel : SettingsSectionViewModelBase
     public bool EvacuationEnabled
     {
         get => _evacuationEnabled;
-        set => SetSectionProperty(ref _evacuationEnabled, value);
+        set
+        {
+            if (SetSectionProperty(ref _evacuationEnabled, value))
+            {
+                SyncEvacuationToBridge();
+            }
+        }
     }
 
     public bool HardcoreDestroyGridOnMeltdown
     {
         get => _hardcoreDestroyGridOnMeltdown;
-        set => SetSectionProperty(ref _hardcoreDestroyGridOnMeltdown, value);
+        set
+        {
+            if (SetSectionProperty(ref _hardcoreDestroyGridOnMeltdown, value))
+            {
+                SyncEvacuationToBridge();
+            }
+        }
+    }
+
+    public double MeltdownBlastRadiusMeters
+    {
+        get => _meltdownBlastRadiusMeters;
+        set
+        {
+            if (SetSectionProperty(ref _meltdownBlastRadiusMeters, Math.Round(Math.Clamp(value, 15.0, 80.0), 1)))
+            {
+                SyncEvacuationToBridge();
+            }
+        }
+    }
+
+    public MeltdownDetonationPlacement MeltdownDetonationPlacement
+    {
+        get => _meltdownDetonationPlacement;
+        set
+        {
+            if (SetSectionProperty(ref _meltdownDetonationPlacement, value))
+            {
+                OnPropertyChanged(nameof(CanEditMeltdownSubsurfaceDepth));
+                SyncEvacuationToBridge();
+            }
+        }
+    }
+
+    public bool CanEditMeltdownSubsurfaceDepth =>
+        MeltdownDetonationPlacement == MeltdownDetonationPlacement.BelowGround;
+
+    public double MeltdownSubsurfaceDepthMeters
+    {
+        get => _meltdownSubsurfaceDepthMeters;
+        set
+        {
+            if (SetSectionProperty(ref _meltdownSubsurfaceDepthMeters, Math.Round(Math.Clamp(value, 1.0, 15.0), 1)))
+            {
+                SyncEvacuationToBridge();
+            }
+        }
+    }
+
+    public MeltdownCenterMode MeltdownCoreCenterMode
+    {
+        get => _meltdownCoreCenterMode;
+        set
+        {
+            if (SetSectionProperty(ref _meltdownCoreCenterMode, value))
+            {
+                SyncEvacuationToBridge();
+            }
+        }
+    }
+
+    public bool SpawnFalloutWindstormOnDetonation
+    {
+        get => _spawnFalloutWindstormOnDetonation;
+        set
+        {
+            if (SetSectionProperty(ref _spawnFalloutWindstormOnDetonation, value))
+            {
+                SyncEvacuationToBridge();
+            }
+        }
     }
 
     public bool VipRescueEnabled
@@ -315,6 +401,18 @@ public sealed class OperationsTabViewModel : SettingsSectionViewModelBase
         new(ConvoyMissionType.Random, "Mixed Random Assignment")
     ];
 
+    public IReadOnlyList<EnumOption<MeltdownDetonationPlacement>> MeltdownDetonationPlacements { get; } =
+    [
+        new(MeltdownDetonationPlacement.BelowGround, "Below Ground (Deep Subsurface Crater)"),
+        new(MeltdownDetonationPlacement.GroundLevel, "Ground Level (Surface Blast)")
+    ];
+
+    public IReadOnlyList<EnumOption<MeltdownCenterMode>> MeltdownCoreCenterModes { get; } =
+    [
+        new(MeltdownCenterMode.PlayerActivationPosition, "Player Activation Position (Here)"),
+        new(MeltdownCenterMode.NearestPlayerBase, "Nearest Player Base Grid")
+    ];
+
     public void LoadFrom(WorldOperationsSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -351,6 +449,11 @@ public sealed class OperationsTabViewModel : SettingsSectionViewModelBase
             EvacuationCountdownMinutes.Load(settings.Evacuation.CountdownMinutes);
             EvacuationDistanceKm.Load(settings.Evacuation.ExtractionDistanceKilometers);
             HardcoreDestroyGridOnMeltdown = settings.Evacuation.HardcoreDestroyGridOnMeltdown;
+            MeltdownBlastRadiusMeters = settings.Evacuation.MeltdownBlastRadiusMeters;
+            MeltdownDetonationPlacement = settings.Evacuation.DetonationPlacement;
+            MeltdownSubsurfaceDepthMeters = settings.Evacuation.SubsurfaceDepthMeters;
+            MeltdownCoreCenterMode = settings.Evacuation.CoreCenterMode;
+            SpawnFalloutWindstormOnDetonation = settings.Evacuation.SpawnFalloutWindstormOnDetonation;
 
             VipRescueEnabled = settings.VipRescue.Enabled;
             VipIntervalMinutes.Load(settings.VipRescue.IntervalMinutes);
@@ -362,7 +465,24 @@ public sealed class OperationsTabViewModel : SettingsSectionViewModelBase
             EnableExplosiveDropPodTouchdown = settings.LandingEncounters.EnableExplosiveDropPodTouchdown;
             LandingSquadSize.Load(settings.LandingEncounters.SquadSize);
         });
+
+        SyncEvacuationToBridge();
     }
+
+    public EmergencyEvacuationSettings BuildEvacuationSettings() => new()
+    {
+        Enabled = EvacuationEnabled,
+        CountdownMinutes = EvacuationCountdownMinutes.ToStatSetting(),
+        ExtractionDistanceKilometers = EvacuationDistanceKm.ToStatSetting(),
+        HardcoreDestroyGridOnMeltdown = HardcoreDestroyGridOnMeltdown,
+        MeltdownBlastRadiusMeters = Math.Round(Math.Clamp(MeltdownBlastRadiusMeters, 15.0, 80.0), 1),
+        DetonationPlacement = MeltdownDetonationPlacement,
+        SubsurfaceDepthMeters = Math.Round(Math.Clamp(MeltdownSubsurfaceDepthMeters, 1.0, 15.0), 1),
+        CoreCenterMode = MeltdownCoreCenterMode,
+        SpawnFalloutWindstormOnDetonation = SpawnFalloutWindstormOnDetonation
+    };
+
+    private void SyncEvacuationToBridge() => Bridge?.UpdateEvacuationSettings(BuildEvacuationSettings());
 
     public WorldOperationsSettings BuildSettings(BaseSiegeEscalationSettings baseEscalation, NightStealthSettings nightStealth)
     {
@@ -405,13 +525,7 @@ public sealed class OperationsTabViewModel : SettingsSectionViewModelBase
                 ScoutIntervalMinutes = BunkerScoutIntervalMinutes.ToStatSetting(),
                 EnableEmconRadioSilenceBonus = EnableEmconRadioSilenceBonus
             },
-            Evacuation = new EmergencyEvacuationSettings
-            {
-                Enabled = EvacuationEnabled,
-                CountdownMinutes = EvacuationCountdownMinutes.ToStatSetting(),
-                ExtractionDistanceKilometers = EvacuationDistanceKm.ToStatSetting(),
-                HardcoreDestroyGridOnMeltdown = HardcoreDestroyGridOnMeltdown
-            },
+            Evacuation = BuildEvacuationSettings(),
             VipRescue = new VipRescueSettings
             {
                 Enabled = VipRescueEnabled,

@@ -178,13 +178,115 @@
             </controls:SectionCardControl.HeaderRightContent>
 
             <StackPanel>
-                <StackPanel IsEnabled="{Binding EvacuationEnabled}">
-                    <controls:StatRowControl DataContext="{Binding EvacuationCountdownMinutes}" />
-                    <controls:StatRowControl DataContext="{Binding EvacuationDistanceKm}" />
-                    <CheckBox Content="Hardcore: Meltdown detonates ~40-50 m multi-blast destroying grids &amp; terrain (OFF = shockwave VFX/SFX + 45 s base blackout + Omega wave)"
-                              IsChecked="{Binding HardcoreDestroyGridOnMeltdown, Mode=TwoWay}"
-                              Margin="0,6,0,0" />
-                </StackPanel>
+                <controls:StatRowControl DataContext="{Binding EvacuationCountdownMinutes}" />
+                <controls:StatRowControl DataContext="{Binding EvacuationDistanceKm}" />
+
+                <Grid Margin="0,4,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0"
+                               Text="Meltdown Epicenter"
+                               Style="{StaticResource MutedLabelStyle}"
+                               VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="2"
+                              ItemsSource="{Binding MeltdownCoreCenterModes}"
+                              SelectedValue="{Binding MeltdownCoreCenterMode, Mode=TwoWay}"
+                              SelectedValuePath="Value"
+                              DisplayMemberPath="DisplayName"
+                              MaxWidth="280"
+                              HorizontalAlignment="Left" />
+                </Grid>
+
+                <Grid Margin="0,2,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0"
+                               Text="Detonation Depth Mode"
+                               Style="{StaticResource MutedLabelStyle}"
+                               VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="2"
+                              ItemsSource="{Binding MeltdownDetonationPlacements}"
+                              SelectedValue="{Binding MeltdownDetonationPlacement, Mode=TwoWay}"
+                              SelectedValuePath="Value"
+                              DisplayMemberPath="DisplayName"
+                              MaxWidth="280"
+                              HorizontalAlignment="Left" />
+                </Grid>
+
+                <Grid Margin="0,2,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="10" />
+                        <ColumnDefinition Width="180" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="68" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0"
+                               Text="Detonation Blast Radius (m)"
+                               Style="{StaticResource MutedLabelStyle}"
+                               VerticalAlignment="Center" />
+                    <Slider Grid.Column="2"
+                            Minimum="15"
+                            Maximum="80"
+                            TickFrequency="5"
+                            IsSnapToTickEnabled="False"
+                            MaxWidth="180"
+                            VerticalAlignment="Center"
+                            Value="{Binding MeltdownBlastRadiusMeters, Mode=TwoWay}" />
+                    <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}">
+                        <TextBox.Text>
+                            <Binding Path="MeltdownBlastRadiusMeters" Mode="TwoWay" UpdateSourceTrigger="LostFocus" StringFormat="F0">
+                                <Binding.ValidationRules>
+                                    <validation:NumericRangeValidationRule Kind="Double" MinValue="15" MaxValue="80" FieldLabel="Blast Radius" />
+                                </Binding.ValidationRules>
+                            </Binding>
+                        </TextBox.Text>
+                    </TextBox>
+                </Grid>
+
+                <Grid Margin="0,2,0,6" IsEnabled="{Binding CanEditMeltdownSubsurfaceDepth}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="10" />
+                        <ColumnDefinition Width="180" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="68" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0"
+                               Text="Subsurface Depth Below Ground (m)"
+                               Style="{StaticResource MutedLabelStyle}"
+                               VerticalAlignment="Center" />
+                    <Slider Grid.Column="2"
+                            Minimum="1"
+                            Maximum="15"
+                            TickFrequency="1"
+                            IsSnapToTickEnabled="False"
+                            MaxWidth="180"
+                            VerticalAlignment="Center"
+                            Value="{Binding MeltdownSubsurfaceDepthMeters, Mode=TwoWay}" />
+                    <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}">
+                        <TextBox.Text>
+                            <Binding Path="MeltdownSubsurfaceDepthMeters" Mode="TwoWay" UpdateSourceTrigger="LostFocus" StringFormat="F1">
+                                <Binding.ValidationRules>
+                                    <validation:NumericRangeValidationRule Kind="Double" MinValue="1" MaxValue="15" FieldLabel="Subsurface Depth" />
+                                </Binding.ValidationRules>
+                            </Binding>
+                        </TextBox.Text>
+                    </TextBox>
+                </Grid>
+
+                <CheckBox Content="Spawn Ground-Zero Fallout Windstorm expanding outward at speed of sound (~75 s)"
+                          IsChecked="{Binding SpawnFalloutWindstormOnDetonation, Mode=TwoWay}"
+                          Margin="0,4,0,4" />
+                <CheckBox Content="Hardcore: Meltdown detonates configurable multi-blast carving craters &amp; destroying grids (OFF = shockwave VFX/SFX + fallout storm + 45 s blackout + Omega wave)"
+                          IsChecked="{Binding HardcoreDestroyGridOnMeltdown, Mode=TwoWay}"
+                          Margin="0,2,0,0" />
 
                 <WrapPanel Margin="0,10,0,0">
                     <Button Content="Start Evacuation"

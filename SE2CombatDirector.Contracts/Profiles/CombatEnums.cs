@@ -235,3 +235,23 @@ public enum DeadNpcCleanupMode
     Immediate = 1,
     Every30Seconds = 2
 }
+
+/// <summary>
+/// Vertical placement for Emergency Evacuation / Meltdown physics detonation centers relative to planetary terrain.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum MeltdownDetonationPlacement
+{
+    BelowGround = 0,
+    GroundLevel = 1
+}
+
+/// <summary>
+/// Origin anchor used when locking the <c>MELTDOWN CORE</c> epicenter on Emergency Evacuation start.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum MeltdownCenterMode
+{
+    PlayerActivationPosition = 0,
+    NearestPlayerBase = 1
+}

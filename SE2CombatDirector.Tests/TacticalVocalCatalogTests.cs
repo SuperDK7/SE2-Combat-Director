@@ -109,6 +109,7 @@ public sealed class TacticalVocalCatalogTests
     [InlineData(TacticalVocalCatalog.CueKeys.WarDemoAnnounceWave5)]
     [InlineData(TacticalVocalCatalog.CueKeys.WarDemoAnnounceCooldown)]
     [InlineData(TacticalVocalCatalog.CueKeys.WarDemoAnnounceComplete)]
+    [InlineData(TacticalVocalCatalog.CueKeys.WarDemoAnnounceSurroundExplosions)]
     public void WarDemoAnnouncerCues_RouteToWarAnnouncerMaleWithoutForcedRadioSquelch(string cueKey)
     {
         Assert.True(TacticalVocalCatalog.IsWarDemoAnnouncerCue(cueKey));

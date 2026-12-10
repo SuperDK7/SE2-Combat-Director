@@ -170,6 +170,47 @@ public sealed record PlayerCombatSettings
     public StatSetting HealthRegenPerSecond { get; init; } = StatSetting.Fixed(0.0);
 
     public StatSetting MoveSpeedMultiplier { get; init; } = StatSetting.Fixed(1.0);
+
+    public PlayerLoadoutSettings Loadout { get; init; } = new();
+}
+
+/// <summary>
+/// Configurable Player Battle Loadout &amp; Starting Gear settings (top-up-to-minimum inventory provisioning).
+/// Grants gear when SPERA Wingmen deploy, optionally on world load, or on-demand via the Give Loadout Now button.
+/// </summary>
+public sealed record PlayerLoadoutSettings
+{
+    public bool GrantOnWingmanSpawn { get; init; } = true;
+
+    public bool AutoGrantStartingGear { get; init; }
+
+    public bool IncludeRifle { get; init; } = true;
+
+    public int RifleAmmoCount { get; init; } = 5;
+
+    public bool IncludePistol { get; init; }
+
+    public int PistolAmmoCount { get; init; }
+
+    public bool IncludeRocketLauncher { get; init; }
+
+    public int RocketAmmoCount { get; init; }
+
+    public int FragGrenadeCount { get; init; }
+
+    public int FlashbangCount { get; init; }
+
+    public bool IncludeMedkits { get; init; } = true;
+
+    public int MedkitCount { get; init; } = 1;
+
+    public bool IncludeSuitBatteries { get; init; } = true;
+
+    public int SuitBatteryCount { get; init; } = 1;
+
+    public bool IncludeJetpackFuel { get; init; } = true;
+
+    public int JetpackFuelCount { get; init; } = 1;
 }
 
 /// <summary>
@@ -673,6 +714,32 @@ public sealed record EmergencyEvacuationSettings
     public StatSetting ExtractionDistanceKilometers { get; init; } = StatSetting.Fixed(2.5);
 
     public bool HardcoreDestroyGridOnMeltdown { get; init; }
+
+    /// <summary>
+    /// Target meltdown destruction &amp; shockwave radius in meters (15–80 m; default 45 m).
+    /// </summary>
+    public double MeltdownBlastRadiusMeters { get; init; } = 45.0;
+
+    /// <summary>
+    /// Whether meltdown detonation physics centers are buried below ground (maximum cratering) or at ground level (0 m).
+    /// </summary>
+    public MeltdownDetonationPlacement DetonationPlacement { get; init; } = MeltdownDetonationPlacement.BelowGround;
+
+    /// <summary>
+    /// Burial depth in meters below terrain surface when <see cref="DetonationPlacement"/> is <see cref="MeltdownDetonationPlacement.BelowGround"/> (1–15 m; default 4 m).
+    /// </summary>
+    public double SubsurfaceDepthMeters { get; init; } = 4.0;
+
+    /// <summary>
+    /// Where <c>MELTDOWN CORE</c> locks when Evacuation starts (default: exact player activation position).
+    /// </summary>
+    public MeltdownCenterMode CoreCenterMode { get; init; } = MeltdownCenterMode.PlayerActivationPosition;
+
+    /// <summary>
+    /// Spawns a Ground-Zero Fallout Windstorm (<c>SandStormWeatherEvent</c>) expanding outward from <c>MELTDOWN CORE</c>
+    /// to the extraction safe zone radius on detonation (~75 s, auto-clears cleanly).
+    /// </summary>
+    public bool SpawnFalloutWindstormOnDetonation { get; init; } = true;
 }
 
 /// <summary>

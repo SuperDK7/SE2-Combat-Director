@@ -599,6 +599,100 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.Equal(12.0, payload.GetProperty("maxIntervalSeconds").GetDouble());
     }
 
+    [Fact]
+    public async Task OperationsMeltdownSettings_SupportOneMinuteCountdownAndForwardLivePayload()
+    {
+        var store = new ProfileStore(TimeProvider.System, _tempDir);
+        var bridge = new StubBridgeClient(isReachable: true) { InWorld = true };
+        using var vm = CreateViewModel(store, bridge, new StubLauncherService());
+        await vm.InitializeAsync();
+        await vm.Bridge.ProbeHealthCommand.ExecuteAsync(null);
+
+        Assert.Equal(1.0, vm.Operations.EvacuationCountdownMinutes.EffectiveSliderMin);
+        vm.Operations.EvacuationCountdownMinutes.Value = 1.0;
+        vm.Operations.MeltdownBlastRadiusMeters = 65.0;
+        vm.Operations.MeltdownDetonationPlacement = MeltdownDetonationPlacement.GroundLevel;
+        Assert.False(vm.Operations.CanEditMeltdownSubsurfaceDepth);
+        vm.Operations.MeltdownCoreCenterMode = MeltdownCenterMode.PlayerActivationPosition;
+        vm.Operations.SpawnFalloutWindstormOnDetonation = true;
+        vm.Operations.HardcoreDestroyGridOnMeltdown = true;
+
+        var built = vm.BuildCurrentProfile().Operations.Evacuation;
+        Assert.Equal(1.0, built.CountdownMinutes.Value);
+        Assert.Equal(65.0, built.MeltdownBlastRadiusMeters);
+        Assert.Equal(MeltdownDetonationPlacement.GroundLevel, built.DetonationPlacement);
+        Assert.Equal(MeltdownCenterMode.PlayerActivationPosition, built.CoreCenterMode);
+        Assert.True(built.SpawnFalloutWindstormOnDetonation);
+
+        await vm.Bridge.StartEvacuationCommand.ExecuteAsync(null);
+        Assert.Single(bridge.InvokedActions);
+        Assert.Equal(BridgeProtocolConstants.Actions.StartEvacuation, bridge.InvokedActions[0].Action);
+        var payload = Assert.IsType<System.Text.Json.JsonElement>(bridge.InvokedActions[0].Parameters);
+        var evac = payload.GetProperty("evacuation");
+        Assert.Equal(65.0, evac.GetProperty("meltdownBlastRadiusMeters").GetDouble());
+        Assert.Equal("GroundLevel", evac.GetProperty("detonationPlacement").GetString());
+    }
+
+    [Fact]
+    public async Task PlayerBattleLoadout_DefaultsAutoBumpConsumablesAndForwardsLivePayload()
+    {
+        var store = new ProfileStore(TimeProvider.System, _tempDir);
+        var bridge = new StubBridgeClient(isReachable: true) { InWorld = true };
+        using var vm = CreateViewModel(store, bridge, new StubLauncherService());
+        await vm.InitializeAsync();
+        await vm.Bridge.ProbeHealthCommand.ExecuteAsync(null);
+
+        Assert.True(vm.PlayerAndLoadout.GrantOnWingmanSpawn);
+        Assert.False(vm.PlayerAndLoadout.AutoGrantStartingGear);
+        Assert.True(vm.PlayerAndLoadout.IncludeRifle);
+        Assert.Equal(5, vm.PlayerAndLoadout.RifleAmmoCount);
+        Assert.True(vm.PlayerAndLoadout.IncludeMedkits);
+        Assert.Equal(1, vm.PlayerAndLoadout.MedkitCount);
+
+        // Uncheck Medkits, set count to 0, then re-check -> auto-bumps to 1.
+        vm.PlayerAndLoadout.IncludeMedkits = false;
+        vm.PlayerAndLoadout.MedkitCount = 0;
+        vm.PlayerAndLoadout.IncludeMedkits = true;
+        Assert.Equal(1, vm.PlayerAndLoadout.MedkitCount);
+
+        vm.PlayerAndLoadout.RifleAmmoCount = 8;
+        vm.PlayerAndLoadout.IncludeRocketLauncher = true;
+        vm.PlayerAndLoadout.RocketAmmoCount = 3;
+        vm.PlayerAndLoadout.FragGrenadeCount = 2;
+
+        await vm.PlayerAndLoadout.GrantPlayerLoadoutCommand!.ExecuteAsync(null);
+        Assert.Single(bridge.InvokedActions);
+        Assert.Equal(BridgeProtocolConstants.Actions.GrantPlayerLoadout, bridge.InvokedActions[0].Action);
+        var payload = Assert.IsType<System.Text.Json.JsonElement>(bridge.InvokedActions[0].Parameters);
+        var loadout = payload.GetProperty("loadout");
+        Assert.Equal(8, loadout.GetProperty("rifleAmmoCount").GetInt32());
+        Assert.True(loadout.GetProperty("includeRocketLauncher").GetBoolean());
+        Assert.Equal(3, loadout.GetProperty("rocketAmmoCount").GetInt32());
+        Assert.Equal(2, loadout.GetProperty("fragGrenadeCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task StartWarDemo_PreservesUserSurroundExplosionInterval()
+    {
+        var store = new ProfileStore(TimeProvider.System, _tempDir);
+        var bridge = new StubBridgeClient(isReachable: true) { InWorld = true };
+        var dialog = new RecordingErrorDialogService { ConfirmResult = true };
+        using var vm = CreateViewModel(store, bridge, new StubLauncherService(), errorDialogService: dialog);
+        await vm.InitializeAsync();
+        await vm.Bridge.ProbeHealthCommand.ExecuteAsync(null);
+
+        vm.SmokeWeatherGrenades.SurroundExplosionTestIntervalSeconds.Min = 1.5;
+        vm.SmokeWeatherGrenades.SurroundExplosionTestIntervalSeconds.Max = 6.0;
+
+        await vm.StartWarDemoCommand.ExecuteAsync(null);
+        Assert.Single(bridge.InvokedActions);
+        Assert.Equal(BridgeProtocolConstants.Actions.StartWarDemo, bridge.InvokedActions[0].Action);
+        var req = Assert.IsType<StartWarDemoActionRequest>(bridge.InvokedActions[0].Parameters);
+        Assert.NotNull(req.Profile);
+        Assert.Equal(1.5, req.Profile.Grenades.SurroundExplosionTestIntervalSeconds.Min);
+        Assert.Equal(6.0, req.Profile.Grenades.SurroundExplosionTestIntervalSeconds.Max);
+    }
+
     private static MainWindowViewModel CreateViewModel(
         IProfileStore store,
         ICombatBridgeClient bridge,
@@ -619,7 +713,7 @@ public sealed class MainWindowViewModelTests : IDisposable
             bridgeVm,
             new EnemiesTabViewModel(),
             new SquadsAndModesTabViewModel(),
-            new PlayerAndLoadoutTabViewModel(),
+            new PlayerAndLoadoutTabViewModel(bridgeVm),
             new LootTabViewModel(bridgeVm),
             new SmokeWeatherGrenadesTabViewModel(bridgeVm),
             new BossTabViewModel(),

@@ -1,7 +1,8 @@
 <UserControl x:Class="SE2CombatDirector.App.Views.PlayerAndLoadoutTabView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:controls="clr-namespace:SE2CombatDirector.App.Controls">
+             xmlns:controls="clr-namespace:SE2CombatDirector.App.Controls"
+             xmlns:validation="clr-namespace:SE2CombatDirector.App.Validation">
     <StackPanel>
         <!-- Co-op Scope Note -->
         <Border Style="{StaticResource InfoBannerBorderStyle}" Margin="0,0,0,14">
@@ -76,6 +77,256 @@
                                       Margin="0,3" />
                         </StackPanel>
                     </StackPanel>
+                </StackPanel>
+            </controls:SectionCardControl>
+
+            <!-- Card 4: Battle Loadout & Starting Gear -->
+            <controls:SectionCardControl Title="Battle Loadout &amp; Starting Gear"
+                                         Subtitle="Top-up-to-minimum combat kit granted when Wingmen spawn, on world load, or on-demand."
+                                         IconKey="IconBoltApply">
+                <StackPanel>
+                    <CheckBox Content="Grant Battle Loadout when SPERA Wingman spawns"
+                              IsChecked="{Binding GrantOnWingmanSpawn, Mode=TwoWay}"
+                              Margin="0,2,0,4" />
+                    <CheckBox Content="Auto-Grant Starting Battle Gear on World Load"
+                              IsChecked="{Binding AutoGrantStartingGear, Mode=TwoWay}"
+                              Margin="0,0,0,10" />
+
+                    <Border Background="{StaticResource InsetStripBgBrush}"
+                            BorderBrush="{StaticResource BorderCardInnerBrush}"
+                            BorderThickness="1"
+                            CornerRadius="5"
+                            Padding="10,8"
+                            Margin="0,0,0,8">
+                        <StackPanel>
+                            <TextBlock Text="Weapons &amp; Ordnance"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                       Margin="0,0,0,6" />
+
+                            <WrapPanel Margin="0,0,0,6">
+                                <CheckBox Content="Rifle"
+                                          IsChecked="{Binding IncludeRifle, Mode=TwoWay}"
+                                          Margin="0,0,16,4" />
+                                <CheckBox Content="Pistol"
+                                          IsChecked="{Binding IncludePistol, Mode=TwoWay}"
+                                          Margin="0,0,16,4" />
+                                <CheckBox Content="Rocket Launcher"
+                                          IsChecked="{Binding IncludeRocketLauncher, Mode=TwoWay}"
+                                          Margin="0,0,0,4" />
+                            </WrapPanel>
+
+                            <!-- Rifle Ammo -->
+                            <Grid Margin="0,2,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="180" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="60" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Rifle Ammo (0–30)" Style="{StaticResource MutedLabelStyle}" VerticalAlignment="Center" />
+                                <Slider Grid.Column="2" Minimum="0" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True" MaxWidth="180" VerticalAlignment="Center"
+                                        Value="{Binding RifleAmmoCount, Mode=TwoWay}" />
+                                <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}">
+                                    <TextBox.Text>
+                                        <Binding Path="RifleAmmoCount" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                            <Binding.ValidationRules>
+                                                <validation:NumericRangeValidationRule Kind="Int32" MinValue="0" MaxValue="30" FieldLabel="Rifle Ammo" />
+                                            </Binding.ValidationRules>
+                                        </Binding>
+                                    </TextBox.Text>
+                                </TextBox>
+                            </Grid>
+
+                            <!-- Pistol Ammo -->
+                            <Grid Margin="0,2,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="180" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="60" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Pistol Ammo (0–30)" Style="{StaticResource MutedLabelStyle}" VerticalAlignment="Center" />
+                                <Slider Grid.Column="2" Minimum="0" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True" MaxWidth="180" VerticalAlignment="Center"
+                                        Value="{Binding PistolAmmoCount, Mode=TwoWay}" />
+                                <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}">
+                                    <TextBox.Text>
+                                        <Binding Path="PistolAmmoCount" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                            <Binding.ValidationRules>
+                                                <validation:NumericRangeValidationRule Kind="Int32" MinValue="0" MaxValue="30" FieldLabel="Pistol Ammo" />
+                                            </Binding.ValidationRules>
+                                        </Binding>
+                                    </TextBox.Text>
+                                </TextBox>
+                            </Grid>
+
+                            <!-- Rocket Ammo -->
+                            <Grid Margin="0,2,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="180" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="60" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Rockets (0–15)" Style="{StaticResource MutedLabelStyle}" VerticalAlignment="Center" />
+                                <Slider Grid.Column="2" Minimum="0" Maximum="15" TickFrequency="1" IsSnapToTickEnabled="True" MaxWidth="180" VerticalAlignment="Center"
+                                        Value="{Binding RocketAmmoCount, Mode=TwoWay}" />
+                                <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}">
+                                    <TextBox.Text>
+                                        <Binding Path="RocketAmmoCount" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                            <Binding.ValidationRules>
+                                                <validation:NumericRangeValidationRule Kind="Int32" MinValue="0" MaxValue="15" FieldLabel="Rockets" />
+                                            </Binding.ValidationRules>
+                                        </Binding>
+                                    </TextBox.Text>
+                                </TextBox>
+                            </Grid>
+
+                            <!-- Frag Grenades -->
+                            <Grid Margin="0,2,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="180" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="60" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Frag Grenades (0–10)" Style="{StaticResource MutedLabelStyle}" VerticalAlignment="Center" />
+                                <Slider Grid.Column="2" Minimum="0" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True" MaxWidth="180" VerticalAlignment="Center"
+                                        Value="{Binding FragGrenadeCount, Mode=TwoWay}" />
+                                <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}">
+                                    <TextBox.Text>
+                                        <Binding Path="FragGrenadeCount" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                            <Binding.ValidationRules>
+                                                <validation:NumericRangeValidationRule Kind="Int32" MinValue="0" MaxValue="10" FieldLabel="Frag Grenades" />
+                                            </Binding.ValidationRules>
+                                        </Binding>
+                                    </TextBox.Text>
+                                </TextBox>
+                            </Grid>
+
+                            <!-- Flashbangs -->
+                            <Grid Margin="0,2,0,2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="180" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="60" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Flashbangs (0–10)" Style="{StaticResource MutedLabelStyle}" VerticalAlignment="Center" />
+                                <Slider Grid.Column="2" Minimum="0" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True" MaxWidth="180" VerticalAlignment="Center"
+                                        Value="{Binding FlashbangCount, Mode=TwoWay}" />
+                                <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}">
+                                    <TextBox.Text>
+                                        <Binding Path="FlashbangCount" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                            <Binding.ValidationRules>
+                                                <validation:NumericRangeValidationRule Kind="Int32" MinValue="0" MaxValue="10" FieldLabel="Flashbangs" />
+                                            </Binding.ValidationRules>
+                                        </Binding>
+                                    </TextBox.Text>
+                                </TextBox>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Background="{StaticResource InsetStripBgBrush}"
+                            BorderBrush="{StaticResource BorderCardInnerBrush}"
+                            BorderThickness="1"
+                            CornerRadius="5"
+                            Padding="10,8"
+                            Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="Consumables (Toggle 1+ Each)"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                       Margin="0,0,0,6" />
+
+                            <!-- Medkits -->
+                            <Grid Margin="0,2,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="180" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="60" />
+                                </Grid.ColumnDefinitions>
+                                <CheckBox Grid.Column="0" Content="Medkit" IsChecked="{Binding IncludeMedkits, Mode=TwoWay}" VerticalAlignment="Center" />
+                                <Slider Grid.Column="2" Minimum="0" Maximum="20" TickFrequency="1" IsSnapToTickEnabled="True" MaxWidth="180" VerticalAlignment="Center"
+                                        IsEnabled="{Binding IncludeMedkits}"
+                                        Value="{Binding MedkitCount, Mode=TwoWay}" />
+                                <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}" IsEnabled="{Binding IncludeMedkits}">
+                                    <TextBox.Text>
+                                        <Binding Path="MedkitCount" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                            <Binding.ValidationRules>
+                                                <validation:NumericRangeValidationRule Kind="Int32" MinValue="0" MaxValue="20" FieldLabel="Medkits" />
+                                            </Binding.ValidationRules>
+                                        </Binding>
+                                    </TextBox.Text>
+                                </TextBox>
+                            </Grid>
+
+                            <!-- Suit Batteries -->
+                            <Grid Margin="0,2,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="180" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="60" />
+                                </Grid.ColumnDefinitions>
+                                <CheckBox Grid.Column="0" Content="Suit Battery" IsChecked="{Binding IncludeSuitBatteries, Mode=TwoWay}" VerticalAlignment="Center" />
+                                <Slider Grid.Column="2" Minimum="0" Maximum="20" TickFrequency="1" IsSnapToTickEnabled="True" MaxWidth="180" VerticalAlignment="Center"
+                                        IsEnabled="{Binding IncludeSuitBatteries}"
+                                        Value="{Binding SuitBatteryCount, Mode=TwoWay}" />
+                                <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}" IsEnabled="{Binding IncludeSuitBatteries}">
+                                    <TextBox.Text>
+                                        <Binding Path="SuitBatteryCount" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                            <Binding.ValidationRules>
+                                                <validation:NumericRangeValidationRule Kind="Int32" MinValue="0" MaxValue="20" FieldLabel="Suit Batteries" />
+                                            </Binding.ValidationRules>
+                                        </Binding>
+                                    </TextBox.Text>
+                                </TextBox>
+                            </Grid>
+
+                            <!-- Jetpack Fuel -->
+                            <Grid Margin="0,2,0,2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="180" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="60" />
+                                </Grid.ColumnDefinitions>
+                                <CheckBox Grid.Column="0" Content="Jetpack Fuel" IsChecked="{Binding IncludeJetpackFuel, Mode=TwoWay}" VerticalAlignment="Center" />
+                                <Slider Grid.Column="2" Minimum="0" Maximum="20" TickFrequency="1" IsSnapToTickEnabled="True" MaxWidth="180" VerticalAlignment="Center"
+                                        IsEnabled="{Binding IncludeJetpackFuel}"
+                                        Value="{Binding JetpackFuelCount, Mode=TwoWay}" />
+                                <TextBox Grid.Column="4" Style="{StaticResource NumericTextBoxStyle}" IsEnabled="{Binding IncludeJetpackFuel}">
+                                    <TextBox.Text>
+                                        <Binding Path="JetpackFuelCount" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                            <Binding.ValidationRules>
+                                                <validation:NumericRangeValidationRule Kind="Int32" MinValue="0" MaxValue="20" FieldLabel="Jetpack Fuel" />
+                                            </Binding.ValidationRules>
+                                        </Binding>
+                                    </TextBox.Text>
+                                </TextBox>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <WrapPanel>
+                        <Button Content="Give Loadout Now"
+                                Command="{Binding GrantPlayerLoadoutCommand}"
+                                ToolTip="{Binding GrantPlayerLoadoutToolTip}"
+                                ToolTipService.ShowOnDisabled="True"
+                                Padding="12,5"
+                                Margin="0,0,8,4" />
+                    </WrapPanel>
                 </StackPanel>
             </controls:SectionCardControl>
         </controls:ResponsiveTwoColumnPanel>

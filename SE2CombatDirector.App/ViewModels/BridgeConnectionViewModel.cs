@@ -8,6 +8,7 @@ using SE2CombatDirector.App.Services;
 using SE2CombatDirector.Contracts;
 using SE2CombatDirector.Contracts.Profiles;
 using SE2CombatDirector.Contracts.Protocol;
+using SE2CombatDirector.Contracts.Serialization;
 using SE2CombatDirector.Core.Bridge;
 using SE2CombatDirector.Core.Launch;
 
@@ -64,6 +65,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [NotifyCanExecuteChangedFor(nameof(CallRequisitionSupportCommand))]
     [NotifyCanExecuteChangedFor(nameof(ClearEncountersCommand))]
     [NotifyCanExecuteChangedFor(nameof(ToggleNightVisionCommand))]
+    [NotifyCanExecuteChangedFor(nameof(GrantPlayerLoadoutCommand))]
     [NotifyPropertyChangedFor(nameof(IsNotBusy))]
     private bool _isBusy;
 
@@ -91,6 +93,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [NotifyCanExecuteChangedFor(nameof(CallRequisitionSupportCommand))]
     [NotifyCanExecuteChangedFor(nameof(ClearEncountersCommand))]
     [NotifyCanExecuteChangedFor(nameof(ToggleNightVisionCommand))]
+    [NotifyCanExecuteChangedFor(nameof(GrantPlayerLoadoutCommand))]
     [NotifyPropertyChangedFor(nameof(CanRunWorldDirectorActions))]
     [NotifyPropertyChangedFor(nameof(CanResetOrClearBridge))]
     [NotifyPropertyChangedFor(nameof(SpawnWaveToolTip))]
@@ -103,6 +106,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [NotifyPropertyChangedFor(nameof(TriggerGrenadeExplosionToolTip))]
     [NotifyPropertyChangedFor(nameof(TriggerSurroundExplosionTestToolTip))]
     [NotifyPropertyChangedFor(nameof(ToggleNightVisionToolTip))]
+    [NotifyPropertyChangedFor(nameof(GrantPlayerLoadoutToolTip))]
     private bool _isConnected;
 
     [ObservableProperty]
@@ -132,6 +136,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [NotifyCanExecuteChangedFor(nameof(CallRequisitionSupportCommand))]
     [NotifyCanExecuteChangedFor(nameof(ClearEncountersCommand))]
     [NotifyCanExecuteChangedFor(nameof(ToggleNightVisionCommand))]
+    [NotifyCanExecuteChangedFor(nameof(GrantPlayerLoadoutCommand))]
     [NotifyPropertyChangedFor(nameof(CanRunWorldDirectorActions))]
     [NotifyPropertyChangedFor(nameof(SpawnWaveToolTip))]
     [NotifyPropertyChangedFor(nameof(SpawnParatroopersToolTip))]
@@ -143,6 +148,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [NotifyPropertyChangedFor(nameof(TriggerGrenadeExplosionToolTip))]
     [NotifyPropertyChangedFor(nameof(TriggerSurroundExplosionTestToolTip))]
     [NotifyPropertyChangedFor(nameof(ToggleNightVisionToolTip))]
+    [NotifyPropertyChangedFor(nameof(GrantPlayerLoadoutToolTip))]
     private bool _isInWorld;
 
     [ObservableProperty]
@@ -156,6 +162,7 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [NotifyPropertyChangedFor(nameof(TriggerGrenadeExplosionToolTip))]
     [NotifyPropertyChangedFor(nameof(TriggerSurroundExplosionTestToolTip))]
     [NotifyPropertyChangedFor(nameof(ToggleNightVisionToolTip))]
+    [NotifyPropertyChangedFor(nameof(GrantPlayerLoadoutToolTip))]
     private bool _isWorldLoading;
 
     [ObservableProperty]
@@ -293,6 +300,8 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     private int? _surroundExplosionTestRemainingSeconds;
 
     private StatSetting _surroundExplosionTestInterval = StatSetting.Random(0.5, 3.0);
+    private PlayerLoadoutSettings _playerLoadout = new();
+    private EmergencyEvacuationSettings _evacuationSettings = new();
 
     public BridgeConnectionViewModel(
         ICombatBridgeClient bridgeClient,
@@ -381,12 +390,25 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
 
     public string ToggleNightVisionToolTip => BuildDirectorActionToolTip("Toggle SE2 4.1.1 Tactical Suit Night Vision via NightVisionSessionComponent.");
 
+    public string GrantPlayerLoadoutToolTip => BuildDirectorActionToolTip(
+        "Immediately grant your configured Battle Loadout (top-up-to-minimum; drops a Battle Loadout Crate 2.5 m ahead if backpack is full).");
+
     public string NightVisionStatusText => IsNightVisionActive ? "NV ON" : "NV OFF";
 
     public void UpdateSurroundExplosionTestInterval(StatSetting? interval)
     {
         _surroundExplosionTestInterval = interval ?? StatSetting.Random(0.5, 3.0);
         OnPropertyChanged(nameof(TriggerSurroundExplosionTestToolTip));
+    }
+
+    public void UpdatePlayerLoadout(PlayerLoadoutSettings? loadout)
+    {
+        _playerLoadout = loadout ?? new PlayerLoadoutSettings();
+    }
+
+    public void UpdateEvacuationSettings(EmergencyEvacuationSettings? evacuation)
+    {
+        _evacuationSettings = evacuation ?? new EmergencyEvacuationSettings();
     }
 
     private (double MinSeconds, double MaxSeconds) ResolveSurroundIntervalBounds()
@@ -795,8 +817,17 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
         RunBridgeActionAsync(BridgeProtocolConstants.Actions.SpawnEnemyBunker, "Constructing Enemy Command Bunker...", cancellationToken);
 
     [RelayCommand(CanExecute = nameof(CanRunWorldDirectorActions))]
-    private Task StartEvacuationAsync(CancellationToken cancellationToken) =>
-        RunBridgeActionAsync(BridgeProtocolConstants.Actions.StartEvacuation, "Initiating Emergency Evacuation countdown...", cancellationToken);
+    private Task StartEvacuationAsync(CancellationToken cancellationToken)
+    {
+        var parameters = JsonSerializer.SerializeToElement(
+            new { evacuation = _evacuationSettings },
+            CombatJsonOptions.Compact);
+        return RunBridgeActionAsync(
+            BridgeProtocolConstants.Actions.StartEvacuation,
+            "Initiating Emergency Evacuation countdown...",
+            cancellationToken,
+            parameters);
+    }
 
     [RelayCommand(CanExecute = nameof(CanRunWorldDirectorActions))]
     private Task CancelEvacuationAsync(CancellationToken cancellationToken) =>
@@ -850,6 +881,19 @@ public sealed partial class BridgeConnectionViewModel : ObservableObject, IDispo
     [RelayCommand(CanExecute = nameof(CanRunWorldDirectorActions))]
     private Task ToggleNightVisionAsync(CancellationToken cancellationToken) =>
         RunBridgeActionAsync(BridgeProtocolConstants.Actions.ToggleNightVision, "Toggling SE2 4.1.1 Tactical Suit Night Vision...", cancellationToken);
+
+    [RelayCommand(CanExecute = nameof(CanRunWorldDirectorActions))]
+    private Task GrantPlayerLoadoutAsync(CancellationToken cancellationToken)
+    {
+        var parameters = JsonSerializer.SerializeToElement(
+            new { loadout = _playerLoadout },
+            CombatJsonOptions.Compact);
+        return RunBridgeActionAsync(
+            BridgeProtocolConstants.Actions.GrantPlayerLoadout,
+            "Granting configured Battle Loadout...",
+            cancellationToken,
+            parameters);
+    }
 
     [RelayCommand]
     private void BrowseSe2InstallDir()

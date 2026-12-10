@@ -73,6 +73,9 @@ internal static class Se2DefinitionHelper
         public static readonly Guid RocketLauncherGunTool = new("4f74a415-652c-4142-90dc-4431e7d821a2");
         public static readonly Guid RocketLauncherAmmoItem = new("248b2687-a9c6-4806-8c55-d0fe4ba65784");
         public static readonly Guid RifleWeaponItem = new("759a8207-9953-4b2d-bd78-8ec3d2e6fe8c");
+        public static readonly Guid PistolWeaponItem = new("054a0637-0129-4009-a223-8fa95a74ddb0");
+        public static readonly Guid PistolAmmoItem = new("00bbce06-a2f3-4ab4-96ed-cb29e76f94ba");
+        public static readonly Guid RocketLauncherWeaponItem = new("081f7c14-9d34-4552-9fae-27600e9311eb");
 
         // Camera Observer & GPS Marker Config
         public static readonly Guid CameraObserverDef = new("60baa8b2-89b4-4e10-a4c4-81d82ecb6fa3");
@@ -122,11 +125,13 @@ internal static class Se2DefinitionHelper
         public static readonly Guid BlockSound25 = new("dce3d51e-32e3-44b1-83d4-404a7811e17b");
         public static readonly Guid BlockSurvivalKit250 = new("5423f352-f93d-4368-8941-f20a07b40358");
 
-        // Particles (smoke, arrival flare, flash spark)
+        // Particles (smoke, arrival flare, flash spark, meltdown explosion & shockwave)
         public static readonly Guid SmokeMediumV3Particle = new("211a8659-ce9a-43df-acf0-b9b7f78cde1e");
         public static readonly Guid SmokeLargeV3Particle = new("00c66317-6b35-4d2b-9dd1-6dedf28b147d");
         public static readonly Guid FireMediumV3Particle = new("75eef969-0ec5-4551-99ca-544fbff5de89");
         public static readonly Guid ConstructionSparkParticle = new("01e8797b-c0a8-4659-9d92-4b9efbf4cf25");
+        public static readonly Guid MassiveExplosionParticle = new("4391c4ae-8536-4f15-99c3-d017433a7fe6");
+        public static readonly Guid ExplosionVoxelV3Particle = new("86376315-5016-4202-9f7b-fddce5b5660a");
 
         // Weather server prefabs, modifier definitions & event definitions
         public static readonly Guid RainWeatherEventServer = new("649948d9-5cde-436f-bda5-a15b5040bf89");

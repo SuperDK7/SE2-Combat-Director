@@ -37,6 +37,8 @@ internal sealed class WarDemoDirector
     private const double ThreatPreviewLeadSeconds = 6.0;
     private const double WeatherRollLeadSeconds = 9.0;
     private const double LaterWaveWeatherChance = 0.50;
+    private const double WaveSurroundExplosionChance = 0.50;
+    private const double SurroundAnnouncementDelaySeconds = 3.2;
     private const float LaterWaveFogMultiplier = 1.28f;
 
     private readonly NpcDefinitionPatcher _npcPatcher;
@@ -57,6 +59,9 @@ internal sealed class WarDemoDirector
     private int _cooldownEnteredAfterWave;
     private double _nextWaveExplosionAtOffsetSec = 10.0;
     private bool _activeWaveHasWeather;
+    private bool _activeWaveHasSurroundExplosions;
+    private bool _anyWaveHadSurroundExplosions;
+    private bool _surroundAnnouncementPending;
     private int? _countdownSecondsRemaining;
     private string? _statusText;
     private Entity? _starterCrateEntity;
@@ -139,6 +144,9 @@ internal sealed class WarDemoDirector
         _cooldownEnteredAfterWave = 0;
         _nextWaveExplosionAtOffsetSec = 10.0;
         _activeWaveHasWeather = false;
+        _activeWaveHasSurroundExplosions = false;
+        _anyWaveHadSurroundExplosions = false;
+        _surroundAnnouncementPending = false;
         _countdownSecondsRemaining = clampedCountdown;
         _statusText = $"WAR DEMO T-{clampedCountdown}s — Rifle & Medkits ready! Equip weapon!";
 
@@ -158,6 +166,7 @@ internal sealed class WarDemoDirector
             return (true, "No active WAR DEMO sequence running.");
         }
 
+        _grenadeSupport.StopSurroundExplosionTest();
         _smokeAndWeather.ClearWeather(serverSession);
         _smokeAndWeather.RemoveAllSmokeAndEffects(serverSession);
         _supplyDropController.ClearActiveDrops(serverSession);
@@ -178,6 +187,9 @@ internal sealed class WarDemoDirector
         _cooldownEnteredAfterWave = 0;
         _nextWaveExplosionAtOffsetSec = 16.0;
         _activeWaveHasWeather = false;
+        _activeWaveHasSurroundExplosions = false;
+        _anyWaveHadSurroundExplosions = false;
+        _surroundAnnouncementPending = false;
         _countdownSecondsRemaining = null;
         _statusText = null;
         _starterCrateEntity = null;
@@ -244,17 +256,29 @@ internal sealed class WarDemoDirector
                 LaunchShowcaseWave(currentWave, serverSession, clientSession, player, activeProfile, rng);
             }
 
-            // Fire periodic downward rocket strikes every ~11-16s throughout each active wave
-            // so battles feel explosive and cinematic without damaging terrain or player grids.
-            if (offsetInCycle >= _nextWaveExplosionAtOffsetSec && offsetInCycle <= WaveActiveDurationSeconds - 6.0)
+            if (_surroundAnnouncementPending && offsetInCycle >= SurroundAnnouncementDelaySeconds)
+            {
+                _surroundAnnouncementPending = false;
+                _wingmanController.SuppressGenericChatterForSeconds(3.5);
+                RaiseDemoCue(
+                    TacticalVocalCatalog.CueKeys.WarDemoAnnounceSurroundExplosions,
+                    TacticalVoicePersona.WarAnnouncerMale);
+            }
+
+            // Fire periodic downward rocket strikes every ~11-16s throughout active waves that do NOT have
+            // 360-degree surround explosions enabled (avoids RocketExplosion singleton override contention).
+            if (!_activeWaveHasSurroundExplosions &&
+                offsetInCycle >= _nextWaveExplosionAtOffsetSec &&
+                offsetInCycle <= WaveActiveDurationSeconds - 6.0)
             {
                 _nextWaveExplosionAtOffsetSec = offsetInCycle + 11.0 + (rng.NextDouble() * 5.0);
                 _grenadeSupport.TriggerDownwardRocketExplosionAction(serverSession, clientSession, player, activeProfile, rng, announceInbound: false);
             }
 
             var waveSecLeft = Math.Max(1, (int)Math.Ceiling(WaveActiveDurationSeconds - offsetInCycle));
-            var weatherTag = _activeWaveHasWeather ? " · Storm/Fog Active" : string.Empty;
-            _statusText = $"Wave {currentWave}/{TotalStages} ({FormatMmSs(waveSecLeft)} left) — {GetWaveLabel(currentWave)}{weatherTag}";
+            var weatherTag = _activeWaveHasWeather ? " · Storm/Fog" : string.Empty;
+            var surroundTag = _activeWaveHasSurroundExplosions ? " · 360° Blasts" : string.Empty;
+            _statusText = $"Wave {currentWave}/{TotalStages} ({FormatMmSs(waveSecLeft)} left) — {GetWaveLabel(currentWave)}{weatherTag}{surroundTag}";
             return;
         }
 
@@ -311,6 +335,14 @@ internal sealed class WarDemoDirector
         };
         RaiseDemoCue(announceCue, TacticalVoicePersona.WarAnnouncerMale);
 
+        // Randomly enable zero-crater, grid-safe 360-degree surround explosions on showcase waves
+        // (50% chance per wave, guaranteed at least once by Wave 4 so players always experience it).
+        _grenadeSupport.StopSurroundExplosionTest();
+        var rollSurround = rng.NextDouble() < WaveSurroundExplosionChance ||
+                           (waveNumber == 4 && !_anyWaveHadSurroundExplosions);
+        _activeWaveHasSurroundExplosions = false;
+        _surroundAnnouncementPending = false;
+
         switch (waveNumber)
         {
             case 1:
@@ -327,7 +359,10 @@ internal sealed class WarDemoDirector
                 });
                 _waveDirector.TriggerWaveNow(serverSession, clientSession, player, activeProfile, waveArgs, rng);
                 var snipersQueued = EnqueueDedicatedStandoffGhostSnipers(serverSession, player, sniperCount: 3, minDistanceMeters: 82.0, maxDistanceMeters: 102.0, rng);
-                _grenadeSupport.TriggerDownwardRocketExplosionAction(serverSession, clientSession, player, activeProfile, rng, announceInbound: false);
+                if (!rollSurround)
+                {
+                    _grenadeSupport.TriggerDownwardRocketExplosionAction(serverSession, clientSession, player, activeProfile, rng, announceInbound: false);
+                }
                 BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 1/5 (60s, clear skies): Launched 7 Pincer Riflemen (32..50m) + {snipersQueued} Standoff Semi-Auto Ghost Snipers (82..102m).");
                 break;
             }
@@ -362,7 +397,10 @@ internal sealed class WarDemoDirector
                     allowGhostSnipers = false
                 });
                 _waveDirector.TriggerWaveNow(serverSession, clientSession, player, activeProfile, waveArgs, rng);
-                _grenadeSupport.TriggerDownwardRocketExplosionAction(serverSession, clientSession, player, activeProfile, rng, announceInbound: false);
+                if (!rollSurround)
+                {
+                    _grenadeSupport.TriggerDownwardRocketExplosionAction(serverSession, clientSession, player, activeProfile, rng, announceInbound: false);
+                }
                 BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 3/5 (60s, weather={_activeWaveHasWeather}): Launched Contested Supply Air-Drop (22..32m) + 10 Raiders (34..52m).");
                 break;
             }
@@ -370,7 +408,10 @@ internal sealed class WarDemoDirector
             {
                 // Wave 4 (Later wave, random storm/fog, 10 NPCs total): 5 Ground Boatmen + 5 Jetpack Boatmen (30..48m) + Downward Rockets (no black smoke ring)
                 var boatmenQueued = EnqueueMixedBoatmenSquad(serverSession, player, groundCount: 5, jetpackCount: 5, minRadiusMeters: 30.0, maxRadiusMeters: 48.0, rng);
-                _grenadeSupport.TriggerDownwardRocketExplosionAction(serverSession, clientSession, player, activeProfile, rng, announceInbound: false);
+                if (!rollSurround)
+                {
+                    _grenadeSupport.TriggerDownwardRocketExplosionAction(serverSession, clientSession, player, activeProfile, rng, announceInbound: false);
+                }
                 BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 4/5 (60s, weather={_activeWaveHasWeather}): Launched {boatmenQueued} Armored Boatmen (5 Ground + 5 Jetpack, 30..48m) + downward rocket strike.");
                 break;
             }
@@ -379,9 +420,24 @@ internal sealed class WarDemoDirector
                 // Wave 5 Finale (Later wave, random storm/fog, 7 NPCs total): Heavy Boatman Vanguard Boss + 6 Escorts at ~46m
                 var bossArgs = BuildJsonArgs(new { escorts = 6, spawnDistanceMeters = 46.0 });
                 _bossController.UnleashRamboNow(serverSession, player, activeProfile, bossArgs, rng);
-                _grenadeSupport.TriggerDownwardRocketExplosionAction(serverSession, clientSession, player, activeProfile, rng, announceInbound: false);
+                if (!rollSurround)
+                {
+                    _grenadeSupport.TriggerDownwardRocketExplosionAction(serverSession, clientSession, player, activeProfile, rng, announceInbound: false);
+                }
                 BridgeDiagnosticsLogger.Info("WarDemo", $"Wave 5/5 (60s, weather={_activeWaveHasWeather}): Launched Heavy Boatman Commander + 6 Jetpack Escorts (~46m).");
                 break;
+            }
+        }
+
+        if (rollSurround)
+        {
+            var (ok, surroundMsg) = _grenadeSupport.TriggerSurroundExplosionTestAction(serverSession, clientSession, player, rng);
+            if (ok)
+            {
+                _activeWaveHasSurroundExplosions = true;
+                _anyWaveHadSurroundExplosions = true;
+                _surroundAnnouncementPending = true;
+                BridgeDiagnosticsLogger.Info("WarDemo", $"Wave {waveNumber}/5 random 360-degree explosions ACTIVATED: {surroundMsg}");
             }
         }
     }
@@ -392,10 +448,13 @@ internal sealed class WarDemoDirector
         Se2WorldContextScanner.PlayerContextInfo player)
     {
         var clearedNpcs = _npcPatcher.DespawnPluginNpcs(serverSession);
+        _grenadeSupport.StopSurroundExplosionTest();
         _supplyDropController.ClearActiveDrops(serverSession);
         _smokeAndWeather.ClearWeather(serverSession);
         _smokeAndWeather.RemoveAllSmokeAndEffects(serverSession);
         _activeWaveHasWeather = false;
+        _activeWaveHasSurroundExplosions = false;
+        _surroundAnnouncementPending = false;
 
         var serverPlayerChar = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, player.PlayerPosition)
                                ?? player.CharacterEntity;
@@ -458,12 +517,15 @@ internal sealed class WarDemoDirector
     private void CompleteDemo(Session serverSession)
     {
         var clearedNpcs = _npcPatcher.DespawnPluginNpcs(serverSession);
+        _grenadeSupport.StopSurroundExplosionTest();
         _supplyDropController.ClearActiveDrops(serverSession);
         _smokeAndWeather.ClearWeather(serverSession);
         _smokeAndWeather.RemoveAllSmokeAndEffects(serverSession);
         CloseStarterCrate(serverSession);
 
         _activeWaveHasWeather = false;
+        _activeWaveHasSurroundExplosions = false;
+        _surroundAnnouncementPending = false;
         _isInCooldown = false;
         _countdownSecondsRemaining = null;
         _statusText = "WAR DEMO Complete — Sector Secured!";

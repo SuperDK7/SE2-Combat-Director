@@ -311,4 +311,73 @@ public sealed class CombatProfileSanitizerTests
         Assert.InRange(sanitized.Value, 0.5, 15.0);
         Assert.NotEmpty(result.Warnings);
     }
+
+    [Fact]
+    public void Sanitize_ClampsMeltdownSettingsAndPlayerBattleLoadoutCounts()
+    {
+        var defaults = new CombatDirectorProfile();
+        Assert.Equal(45.0, defaults.Operations.Evacuation.MeltdownBlastRadiusMeters);
+        Assert.Equal(MeltdownDetonationPlacement.BelowGround, defaults.Operations.Evacuation.DetonationPlacement);
+        Assert.Equal(4.0, defaults.Operations.Evacuation.SubsurfaceDepthMeters);
+        Assert.Equal(MeltdownCenterMode.PlayerActivationPosition, defaults.Operations.Evacuation.CoreCenterMode);
+        Assert.True(defaults.Operations.Evacuation.SpawnFalloutWindstormOnDetonation);
+
+        var defaultLoadout = defaults.Player.Loadout;
+        Assert.True(defaultLoadout.GrantOnWingmanSpawn);
+        Assert.False(defaultLoadout.AutoGrantStartingGear);
+        Assert.True(defaultLoadout.IncludeRifle);
+        Assert.Equal(5, defaultLoadout.RifleAmmoCount);
+        Assert.True(defaultLoadout.IncludeMedkits);
+        Assert.Equal(1, defaultLoadout.MedkitCount);
+        Assert.True(defaultLoadout.IncludeSuitBatteries);
+        Assert.Equal(1, defaultLoadout.SuitBatteryCount);
+        Assert.True(defaultLoadout.IncludeJetpackFuel);
+        Assert.Equal(1, defaultLoadout.JetpackFuelCount);
+
+        var dirty = new CombatDirectorProfile
+        {
+            Player = new PlayerCombatSettings
+            {
+                Loadout = new PlayerLoadoutSettings
+                {
+                    RifleAmmoCount = 999,
+                    PistolAmmoCount = -5,
+                    RocketAmmoCount = 50,
+                    FragGrenadeCount = 40,
+                    FlashbangCount = -2,
+                    MedkitCount = 100,
+                    SuitBatteryCount = -1,
+                    JetpackFuelCount = 99
+                }
+            },
+            Operations = new WorldOperationsSettings
+            {
+                Evacuation = new EmergencyEvacuationSettings
+                {
+                    MeltdownBlastRadiusMeters = 500.0,
+                    SubsurfaceDepthMeters = 0.1,
+                    DetonationPlacement = (MeltdownDetonationPlacement)99,
+                    CoreCenterMode = (MeltdownCenterMode)99
+                }
+            }
+        };
+
+        var result = CombatProfileSanitizer.SanitizeWithReport(dirty);
+        var l = result.Profile.Player.Loadout;
+        Assert.Equal(30, l.RifleAmmoCount);
+        Assert.Equal(0, l.PistolAmmoCount);
+        Assert.Equal(15, l.RocketAmmoCount);
+        Assert.Equal(10, l.FragGrenadeCount);
+        Assert.Equal(0, l.FlashbangCount);
+        Assert.Equal(20, l.MedkitCount);
+        Assert.Equal(0, l.SuitBatteryCount);
+        Assert.Equal(20, l.JetpackFuelCount);
+
+        var e = result.Profile.Operations.Evacuation;
+        Assert.Equal(80.0, e.MeltdownBlastRadiusMeters);
+        Assert.Equal(1.0, e.SubsurfaceDepthMeters);
+        Assert.Equal(MeltdownDetonationPlacement.BelowGround, e.DetonationPlacement);
+        Assert.Equal(MeltdownCenterMode.PlayerActivationPosition, e.CoreCenterMode);
+        Assert.NotEmpty(result.Warnings);
+    }
 }

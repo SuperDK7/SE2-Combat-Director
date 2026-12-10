@@ -171,6 +171,13 @@ Many SE2 definitions inherit mutable properties/fields from abstract base classe
 - **Floating Loot Visibility (`P0-6`):** `FloatingObjectSpawnerSessionComponent.SpawnItem` works live, but small loose items disappear in tall grass — prefer body/backpack loot or `TrySpawnContainer` crates as primary.
 - **Active Burst Caching:** `ShootAtTargetNode` caches weapon stats per active burst; mid-burst rifle edits take effect on the next burst.
 - **Co-op Scope:** Shared vanilla definitions (`Health.def`, consumables, `ProjectileRifle`, `Rifle_GunToolDefinition`) affect all connected players when mutated.
+- **Meltdown Crater Hardness, Shockwave VFX, Fallout Weather & FMOD Audio Cap (`4.1.1.90`):**
+  - `VoxelHitReceiverComponent.CalculateFalloffRadius` scales crater radius by `1 - (avgHardness / maxHardness)^2`. Against planetary Stone (`8`), vanilla `Reactor750` (`maxHardness = 8`) carves `0 m` and `Warhead250` (`maxHardness = 9`) carves only `21%`. Temporarily snapshot & raise `MaximumVoxelHardnessAffected = 18` via `VanillaDefinitionSnapshotStore` during Hardcore meltdowns (and restore immediately after the blast chain / on cancel / reset / unload) for true deep craters.
+  - Separate **physics blast depth** (`0 m` Ground Level or `-SubsurfaceDepthMeters`, clamped `<= 65%` radius with alternating `+0.5 m` surface shear ring charges) from **VFX anchor height** (`+0.5 m` above surface) so buried blasts never occlude fireballs.
+  - `ExplosionEffectsSessionComponent.PlayExplosionEffect` hardcodes `EmitterScaleMultiplier = 1.0f`; spawn `MassiveExplosion_ParticleEffect` (`4391c4ae…`) and expanding `ExplosionVoxelV3Particle` (`86376315…`) rings directly via `ParticleEffectsSessionComponent` with `distanceCull: false` and `UseExtendedLightRadius = true`.
+  - `WeatherEventComponent.BoundingSphere`, `Duration`, and `Transition` have **private setters** — mutate via `BridgeReflectionHelpers.SetMemberValue` on both `serverSession` and `clientSession` `WeatherEventComponent` instances to expand a Ground-Zero `SandStormWeatherEvent` outward at `~300 m/s`, and always restore `WeatherEventDefinition` (`RadiusMin/Max`, `DurationMin/Max`, `TransitionMin/Max`) in `ClearWeather()`.
+  - Cap heavy `ExplosionWarhead250` FMOD audio calls to 2 spaced climax pulses (`>= 5 s` apart) during meltdown sequences to avoid tripping SE2's vanilla FMOD SFX-bus ducking / voice-saturation bug.
+  - Player Battle Loadout provisioning (`PlayerLoadoutProvisioner`) uses `Se2DefinitionHelper.EnsureMinimumInventoryItemCount` (top-up-to-minimum, multi-inventory whitelist aware) for Rifle (`759a8207…`), Pistol (`054a0637…`), Pistol Ammo (`00bbce06…`), Rocket Launcher (`081f7c14…`), Rocket Ammo (`248b2687…`), Grenades, and Consumables, with a `"Battle Loadout Crate"` fallback 2.5 m ahead when backpack slots are full.
 
 ---
 
@@ -198,10 +205,12 @@ Many SE2 definitions inherit mutable properties/fields from abstract base classe
 | | `JetpackPatrolandRest` / `NPC_JetpackMovement` / `NPCBackpackMalfunction` / `JetpackExplosion` | `86318270-8bb3-4edc-b320-a2a3c401437b` / `b560bb8b-f7e3-47cd-9925-d6ae46ce18b8` / `4536cb4d-4c97-43f4-8a93-8bbf3ed798a2` / `8e9bf7be-a145-43b2-b006-b437b26c9e6a` |
 | | `GrenadeThrowSubtree` / `GrenadeThrowWardenSubtree` | `1b16438e-10e1-47c2-a3a7-061f013be5a8` / `6d0c7f0e-4b1a-4e55-9a3e-2f5b8c1d7a90` |
 | **Consumables & Loot** | `MedikitSmall` / `JetpackFuelTank` / `SuitBattery` / `RifleAmmo` | `3042ad6b-e888-4ee0-9e04-bf7cf77afd4a` / `e5554fdd-3bd3-4489-99a7-3fdbaeea3e8b` / `20e40fb1-92ba-47d5-9e15-4cc4353aa6c9` / `64ceb520-d2f0-433f-88fa-5ddc900b5f60` |
+| | `Rifle_Item` / `Pistol_Item` / `PistolMagazine` / `RocketLauncher_Item` / `RocketAmmo` | `759a8207-9953-4b2d-bd78-8ec3d2e6fe8c` / `054a0637-0129-4009-a223-8fa95a74ddb0` / `00bbce06-a2f3-4ab4-96ed-cb29e76f94ba` / `081f7c14-9d34-4552-9fae-27600e9311eb` / `248b2687-a9c6-4806-8c55-d0fe4ba65784` |
 | | `NPC_InventoryLootTable` (`"Inventory"`) / `NPC_AmmoLootTier` | `43c8c11a-1ea1-4291-8cc6-c328c7a4dca5` / `c0729674-361a-428a-ad9f-3f1a9cd1ec4a` |
 | | `NPC_InventoryLootTableConsumable` (`"ConsumableInventory"`) / `Consumable_LootTier` | `6db9434e-bbe4-4d69-b59b-1644c75ffa46` / `940393d9-de8c-4cbc-9296-5266dc640971` |
 | **Grids & Visuals** | `FighterCockpit300_Server` / `Cockpit150_Server` / `NightVisionDefinition` | `e8be08f9-dd84-48a9-b66f-98691e0c014c` / `e3b5f8ef-2446-4504-83ad-8c4091ffdf2f` / `1c8387f8-5176-45f5-854d-637bbddacc45` |
 | | `Warhead250_ExplosionDefinition` / `Warhead250_ServerComposition` / `Reactor750_ExplosionDefinition` | `e17de747-821c-419d-913f-d396302c2a12` / `369adcdc-cae9-4910-9deb-db895f7c550c` / `c055a0d5-f32b-4b57-a838-117b01e7ca3d` |
 | | `SmokeMedium_V3` / `SmokeLarge_V3` / `FireMedium_V3` / `ConstructionSpark` | `211a8659-ce9a-43df-acf0-b9b7f78cde1e` / `00c66317-6b35-4d2b-9dd1-6dedf28b147d` / `75eef969-0ec5-4551-99ca-544fbff5de89` / `01e8797b-c0a8-4659-9d92-4b9efbf4cf25` |
+| | `MassiveExplosion_ParticleEffect` / `ExplosionVoxelV3Particle` | `4391c4ae-8536-4f15-99c3-d017433a7fe6` / `86376315-5016-4202-9f7b-fddce5b5660a` |
 
 *(Full spawn table, behavior tree, and weather GUID tables live in [Se2DefinitionHelper.cs](Se2DefinitionHelper.cs).)*

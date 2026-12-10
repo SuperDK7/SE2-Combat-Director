@@ -68,4 +68,56 @@ public sealed class CombatDirectorProfileSerializationTests
         Assert.False(sanitized.Grenades.DisableVoxelCraterDamage);
         Assert.Equal(10, sanitized.Grenades.MaxRocketVoxelHardness);
     }
+
+    [Fact]
+    public void MeltdownAndPlayerLoadoutSettings_RoundTripThroughJsonIdentically()
+    {
+        var custom = new CombatDirectorProfile
+        {
+            PresetId = "meltdown-loadout",
+            ProfileName = "Meltdown & Loadout Test",
+            Player = new PlayerCombatSettings
+            {
+                Loadout = new PlayerLoadoutSettings
+                {
+                    GrantOnWingmanSpawn = true,
+                    AutoGrantStartingGear = true,
+                    IncludeRifle = true,
+                    RifleAmmoCount = 12,
+                    IncludePistol = true,
+                    PistolAmmoCount = 6,
+                    IncludeRocketLauncher = true,
+                    RocketAmmoCount = 4,
+                    FragGrenadeCount = 3,
+                    FlashbangCount = 2,
+                    IncludeMedkits = true,
+                    MedkitCount = 4,
+                    IncludeSuitBatteries = true,
+                    SuitBatteryCount = 2,
+                    IncludeJetpackFuel = false,
+                    JetpackFuelCount = 0
+                }
+            },
+            Operations = new WorldOperationsSettings
+            {
+                Evacuation = new EmergencyEvacuationSettings
+                {
+                    Enabled = true,
+                    CountdownMinutes = StatSetting.Fixed(1.0),
+                    MeltdownBlastRadiusMeters = 70.0,
+                    DetonationPlacement = MeltdownDetonationPlacement.GroundLevel,
+                    SubsurfaceDepthMeters = 8.5,
+                    CoreCenterMode = MeltdownCenterMode.NearestPlayerBase,
+                    SpawnFalloutWindstormOnDetonation = false,
+                    HardcoreDestroyGridOnMeltdown = true
+                }
+            }
+        };
+
+        var json = CombatJsonOptions.SerializeProfile(custom);
+        var roundTripped = CombatJsonOptions.DeserializeProfile(json);
+        Assert.NotNull(roundTripped);
+        Assert.Equal(custom.Player.Loadout, roundTripped.Player.Loadout);
+        Assert.Equal(custom.Operations.Evacuation, roundTripped.Operations.Evacuation);
+    }
 }

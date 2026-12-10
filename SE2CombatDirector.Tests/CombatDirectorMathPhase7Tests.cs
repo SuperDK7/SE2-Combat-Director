@@ -1,4 +1,5 @@
 using SE2CombatDirector.Contracts.Calculations;
+using SE2CombatDirector.Contracts.Profiles;
 using Xunit;
 
 namespace SE2CombatDirector.Tests;
@@ -202,5 +203,50 @@ public sealed class CombatDirectorMathPhase7Tests
         Assert.Equal(6, safePlan.Count);
         Assert.Equal(0.0, safePlan[0].DelaySeconds);
         Assert.All(safePlan, burst => Assert.Equal(0.0f, burst.DamageScalar));
+    }
+
+    [Fact]
+    public void BuildMeltdownDetonationPlan_RespectsRadiusPlacementDepthAndTwoPulseAudioCap()
+    {
+        var smallGround = CombatDirectorMath.BuildMeltdownDetonationPlan(
+            hardcoreDestructive: true,
+            random: new Random(42),
+            blastRadiusMeters: 20.0,
+            placement: MeltdownDetonationPlacement.GroundLevel,
+            subsurfaceDepthMeters: 8.0);
+        Assert.Equal(8, smallGround.Count);
+        Assert.All(smallGround, b => Assert.Equal(0.0, b.HeightOffsetMeters));
+        Assert.Equal(2, smallGround.Count(b => b.PlayHeavyWarheadAudio));
+        Assert.True(smallGround[0].PlayHeavyWarheadAudio);
+        Assert.True(smallGround[^1].PlayHeavyWarheadAudio);
+
+        var megaSubsurface = CombatDirectorMath.BuildMeltdownDetonationPlan(
+            hardcoreDestructive: true,
+            random: new Random(42),
+            blastRadiusMeters: 80.0,
+            placement: MeltdownDetonationPlacement.BelowGround,
+            subsurfaceDepthMeters: 10.0);
+        Assert.Equal(8, megaSubsurface.Count);
+        Assert.Equal(2, megaSubsurface.Count(b => b.PlayHeavyWarheadAudio));
+        Assert.True(megaSubsurface[0].HeightOffsetMeters < 0.0);
+        Assert.True(megaSubsurface[^1].HeightOffsetMeters < 0.0);
+        // Alternating ring charges include surface shear blasts (+0.5 m) alongside buried charges (< 0.0).
+        Assert.Contains(megaSubsurface.Skip(1).Take(6), b => b.HeightOffsetMeters < 0.0);
+        Assert.Contains(megaSubsurface.Skip(1).Take(6), b => b.HeightOffsetMeters > 0.0);
+
+        // Larger blast radius scales ring footprint and blast radius scalar cleanly beyond small radius.
+        var smallMaxRing = smallGround.Skip(1).Take(6).Max(b => Math.Sqrt((b.OffsetX * b.OffsetX) + (b.OffsetZ * b.OffsetZ)));
+        var megaMaxRing = megaSubsurface.Skip(1).Take(6).Max(b => Math.Sqrt((b.OffsetX * b.OffsetX) + (b.OffsetZ * b.OffsetZ)));
+        Assert.True(megaMaxRing > smallMaxRing * 2.5);
+        Assert.True(megaSubsurface[^1].RadiusScalar > smallGround[^1].RadiusScalar);
+
+        // Safe mode also enforces the 2-pulse FMOD heavy audio cap.
+        var safeSub = CombatDirectorMath.BuildMeltdownDetonationPlan(
+            hardcoreDestructive: false,
+            random: new Random(42),
+            blastRadiusMeters: 60.0,
+            placement: MeltdownDetonationPlacement.BelowGround,
+            subsurfaceDepthMeters: 5.0);
+        Assert.Equal(2, safeSub.Count(b => b.PlayHeavyWarheadAudio));
     }
 }

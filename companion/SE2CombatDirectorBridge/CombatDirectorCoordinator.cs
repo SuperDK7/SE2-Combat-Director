@@ -68,6 +68,7 @@ internal sealed class CombatDirectorCoordinator
     private readonly WingmanCompanionController _wingmanController;
     private readonly CombatAudioAndVoiceController _audioController;
     private readonly WarDemoDirector _warDemoDirector;
+    private readonly PlayerLoadoutProvisioner _loadoutProvisioner;
     private readonly Func<Action, TimeSpan, bool> _tryEnqueueDelayed;
     private readonly Random _rng = new();
 
@@ -77,6 +78,7 @@ internal sealed class CombatDirectorCoordinator
     private bool _hasPendingApply;
     private bool _runtimeTickScheduled;
     private Session? _lastServerSession;
+    private Session? _autoGrantedLoadoutServerSession;
     private DateTime? _worldReadyCandidateSinceUtc;
     private bool _isWorldFullyReady;
     private bool _isWorldLoading;
@@ -92,7 +94,7 @@ internal sealed class CombatDirectorCoordinator
         _playerPatcher = new PlayerDefinitionPatcher(_snapshots, _virtualHp);
         _npcPatcher = new NpcDefinitionPatcher(_snapshots, _virtualHp, tryEnqueueDelayed);
         _lootPatcher = new LootDropPatcher(_snapshots);
-        _smokeAndWeatherDirector = new SmokeAndWeatherDirector(_snapshots, _npcPatcher);
+        _smokeAndWeatherDirector = new SmokeAndWeatherDirector(_snapshots, _npcPatcher, tryEnqueueDelayed);
         _grenadeSupport = new GrenadeSupport(_snapshots, _npcPatcher, _smokeAndWeatherDirector, tryEnqueueDelayed);
         _waveDirector = new WaveDirector(_npcPatcher, _smokeAndWeatherDirector);
         _ambushDirector = new AmbushDirector(_npcPatcher);
@@ -101,12 +103,13 @@ internal sealed class CombatDirectorCoordinator
         _gridFactory = new ProceduralEncounterGridFactory();
         _supplyDropController = new SupplyDropController(_npcPatcher, _smokeAndWeatherDirector, _virtualHp, _gridFactory, tryEnqueueDelayed);
         _gridCaptureController = new GridCaptureController(_gridFactory);
-        _worldOperationsDirector = new WorldOperationsDirector(_gridFactory, _gridCaptureController, _npcPatcher, _smokeAndWeatherDirector, _virtualHp, tryEnqueueDelayed);
+        _worldOperationsDirector = new WorldOperationsDirector(_snapshots, _gridFactory, _gridCaptureController, _npcPatcher, _smokeAndWeatherDirector, _virtualHp, tryEnqueueDelayed);
         _baseEscalationDirector = new BaseEscalationAndSabotageDirector(_npcPatcher, _smokeAndWeatherDirector, _worldOperationsDirector, tryEnqueueDelayed);
         _nightStealthController = new NightStealthAndCoverController(_npcPatcher);
         _nemesisController = new NemesisAndRequisitionController(_virtualHp, _npcPatcher, _smokeAndWeatherDirector, tryEnqueueDelayed);
         _wingmanController = new WingmanCompanionController(_virtualHp, _npcPatcher, _smokeAndWeatherDirector, tryEnqueueDelayed);
         _audioController = new CombatAudioAndVoiceController(_snapshots);
+        _loadoutProvisioner = new PlayerLoadoutProvisioner();
         _warDemoDirector = new WarDemoDirector(
             _npcPatcher,
             _smokeAndWeatherDirector,
@@ -130,6 +133,13 @@ internal sealed class CombatDirectorCoordinator
         _nemesisController.NemesisCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
         _wingmanController.WingmanTacticalCueRaised += (cue, persona, pan) => _audioController.PublishCue(cue, preferredPersona: persona, stereoPan: pan, isPilotingGrid: _lastPlayerPilotingGrid);
         _wingmanController.WingmanSpatialBarkRequested += wt => _audioController.PlaySpatialWingmanCombatBark(wt, _rng);
+        _wingmanController.WingmanDeployedForLoadout += (srvSession, playerCtx) =>
+        {
+            if (_activeProfile.Player.Loadout.GrantOnWingmanSpawn && !_warDemoDirector.IsActive)
+            {
+                _loadoutProvisioner.ProvisionLoadout(srvSession, playerCtx, _activeProfile.Player.Loadout, "WingmanSpawn");
+            }
+        };
         _warDemoDirector.DemoCueRaised += (cue, persona, spokenText) =>
             _audioController.PublishCue(
                 cue,
@@ -562,7 +572,7 @@ internal sealed class CombatDirectorCoordinator
 
         if (string.Equals(actionName, BridgeProtocolConstants.Actions.StartEvacuation, StringComparison.OrdinalIgnoreCase))
         {
-            var (ok, message) = _worldOperationsDirector.StartEvacuationNow(server, client, player, _rng);
+            var (ok, message) = _worldOperationsDirector.StartEvacuationNow(server, client, player, _rng, parameters);
             return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
         }
 
@@ -581,6 +591,13 @@ internal sealed class CombatDirectorCoordinator
         if (string.Equals(actionName, BridgeProtocolConstants.Actions.SpawnLandingPod, StringComparison.OrdinalIgnoreCase))
         {
             var (ok, message) = _worldOperationsDirector.SpawnLandingPodNow(server, client, player, _rng);
+            return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.GrantPlayerLoadout, StringComparison.OrdinalIgnoreCase))
+        {
+            var effectiveLoadout = PlayerLoadoutProvisioner.ResolveFromActionParameters(parameters, _activeProfile.Player.Loadout);
+            var (ok, message) = _loadoutProvisioner.ProvisionLoadout(server, player, effectiveLoadout, "ManualAction");
             return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
         }
 
@@ -650,7 +667,20 @@ internal sealed class CombatDirectorCoordinator
                 }
             }
 
-            var demoProfile = CombatProfileSanitizer.Sanitize(requestedDemoProfile ?? BuiltInCombatPresets.CreateWarDemoProfile());
+            var baseDemoProfile = requestedDemoProfile ?? BuiltInCombatPresets.CreateWarDemoProfile();
+            if (requestedDemoProfile is null)
+            {
+                // Preserve the user's configured 360-degree explosion interval when launching War Demo.
+                baseDemoProfile = baseDemoProfile with
+                {
+                    Grenades = baseDemoProfile.Grenades with
+                    {
+                        SurroundExplosionTestIntervalSeconds = _activeProfile.Grenades.SurroundExplosionTestIntervalSeconds
+                    }
+                };
+            }
+
+            var demoProfile = CombatProfileSanitizer.Sanitize(baseDemoProfile);
             _warDemoDirector.Reset();
             _grenadeSupport.StopSurroundExplosionTest();
             _npcPatcher.DespawnPluginNpcs(server);
@@ -925,7 +955,9 @@ internal sealed class CombatDirectorCoordinator
             _nemesisController.Reset(serverSession);
             _wingmanController.Reset(serverSession);
             _warDemoDirector.Reset();
+            _loadoutProvisioner.Reset(serverSession);
             _audioController.Reset(clientSession);
+            _autoGrantedLoadoutServerSession = null;
         }
 
         return result;
@@ -976,8 +1008,10 @@ internal sealed class CombatDirectorCoordinator
                 _nemesisController.Reset(_lastServerSession);
                 _wingmanController.Reset(_lastServerSession);
                 _warDemoDirector.Reset();
+                _loadoutProvisioner.Reset(_lastServerSession);
                 _audioController.Reset(clientSession);
                 _lastServerSession = null;
+                _autoGrantedLoadoutServerSession = null;
                 _worldReadyCandidateSinceUtc = null;
                 _isWorldFullyReady = false;
                 _isWorldLoading = false;
@@ -1000,6 +1034,17 @@ internal sealed class CombatDirectorCoordinator
                 if (_hasPendingApply)
                 {
                     TryApplyPendingOnGameThread();
+                }
+
+                if (_activeProfile.Player.Loadout.AutoGrantStartingGear &&
+                    !_warDemoDirector.IsActive &&
+                    !ReferenceEquals(_autoGrantedLoadoutServerSession, serverSession))
+                {
+                    var (granted, _) = _loadoutProvisioner.ProvisionLoadout(serverSession, player, _activeProfile.Player.Loadout, "WorldStart");
+                    if (granted)
+                    {
+                        _autoGrantedLoadoutServerSession = serverSession;
+                    }
                 }
 
                 _lastPlayerPilotingGrid = player.PilotedGrid is not null;

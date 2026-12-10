@@ -148,6 +148,8 @@ internal sealed class WingmanCompanionController
 
     public event Action<WorldTransform>? WingmanSpatialBarkRequested;
 
+    public event Action<Session, Se2WorldContextScanner.PlayerContextInfo>? WingmanDeployedForLoadout;
+
     public bool IsFriendlyWingman(Entity? entity)
     {
         if (entity is null) return false;
@@ -369,6 +371,7 @@ internal sealed class WingmanCompanionController
             {
                 var leadFemale = _wingmen.Count == 0 || _wingmen[0].IsFemale;
                 RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanDeployed, leadFemale, stereoPan: 0.0);
+                WingmanDeployedForLoadout?.Invoke(serverSession, player);
             }
         }
 

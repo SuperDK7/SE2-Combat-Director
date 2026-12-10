@@ -70,6 +70,7 @@ public static class CombatProfileSanitizer
             }
         };
 
+        var loadoutSrc = playerSrc.Loadout ?? defaults.Player.Loadout;
         var player = playerSrc with
         {
             MaxHealth = SanitizeStat(playerSrc.MaxHealth, 100.0, 1.0, null, "Player.MaxHealth", warnings),
@@ -83,7 +84,18 @@ public static class CombatProfileSanitizer
             OxygenCapacityMultiplier = SanitizeStat(playerSrc.OxygenCapacityMultiplier, 1.0, 0.1, null, "Player.OxygenCapacityMultiplier", warnings),
             SuitEnergyCapacityMultiplier = SanitizeStat(playerSrc.SuitEnergyCapacityMultiplier, 1.0, 0.1, null, "Player.SuitEnergyCapacityMultiplier", warnings),
             HealthRegenPerSecond = SanitizeStat(playerSrc.HealthRegenPerSecond, 0.0, 0.0, null, "Player.HealthRegenPerSecond", warnings),
-            MoveSpeedMultiplier = SanitizeStat(playerSrc.MoveSpeedMultiplier, 1.0, 0.1, null, "Player.MoveSpeedMultiplier", warnings)
+            MoveSpeedMultiplier = SanitizeStat(playerSrc.MoveSpeedMultiplier, 1.0, 0.1, null, "Player.MoveSpeedMultiplier", warnings),
+            Loadout = loadoutSrc with
+            {
+                RifleAmmoCount = SanitizeInt(loadoutSrc.RifleAmmoCount, 0, 30, "Player.Loadout.RifleAmmoCount", warnings),
+                PistolAmmoCount = SanitizeInt(loadoutSrc.PistolAmmoCount, 0, 30, "Player.Loadout.PistolAmmoCount", warnings),
+                RocketAmmoCount = SanitizeInt(loadoutSrc.RocketAmmoCount, 0, 15, "Player.Loadout.RocketAmmoCount", warnings),
+                FragGrenadeCount = SanitizeInt(loadoutSrc.FragGrenadeCount, 0, 10, "Player.Loadout.FragGrenadeCount", warnings),
+                FlashbangCount = SanitizeInt(loadoutSrc.FlashbangCount, 0, 10, "Player.Loadout.FlashbangCount", warnings),
+                MedkitCount = SanitizeInt(loadoutSrc.MedkitCount, 0, 20, "Player.Loadout.MedkitCount", warnings),
+                SuitBatteryCount = SanitizeInt(loadoutSrc.SuitBatteryCount, 0, 20, "Player.Loadout.SuitBatteryCount", warnings),
+                JetpackFuelCount = SanitizeInt(loadoutSrc.JetpackFuelCount, 0, 20, "Player.Loadout.JetpackFuelCount", warnings)
+            }
         };
 
         var rifle = rifleSrc with
@@ -320,7 +332,15 @@ public static class CombatProfileSanitizer
             Evacuation = evacSrc with
             {
                 CountdownMinutes = SanitizeStat(evacSrc.CountdownMinutes, 10.0, 1.0, 60.0, "Operations.Evacuation.CountdownMinutes", warnings),
-                ExtractionDistanceKilometers = SanitizeStat(evacSrc.ExtractionDistanceKilometers, 2.5, 0.3, 15.0, "Operations.Evacuation.ExtractionDistanceKilometers", warnings)
+                ExtractionDistanceKilometers = SanitizeStat(evacSrc.ExtractionDistanceKilometers, 2.5, 0.3, 15.0, "Operations.Evacuation.ExtractionDistanceKilometers", warnings),
+                MeltdownBlastRadiusMeters = SanitizeDouble(evacSrc.MeltdownBlastRadiusMeters, 45.0, 15.0, 80.0, "Operations.Evacuation.MeltdownBlastRadiusMeters", warnings),
+                DetonationPlacement = Enum.IsDefined(evacSrc.DetonationPlacement)
+                    ? evacSrc.DetonationPlacement
+                    : MeltdownDetonationPlacement.BelowGround,
+                SubsurfaceDepthMeters = SanitizeDouble(evacSrc.SubsurfaceDepthMeters, 4.0, 1.0, 15.0, "Operations.Evacuation.SubsurfaceDepthMeters", warnings),
+                CoreCenterMode = Enum.IsDefined(evacSrc.CoreCenterMode)
+                    ? evacSrc.CoreCenterMode
+                    : MeltdownCenterMode.PlayerActivationPosition
             },
             VipRescue = vipSrc with
             {

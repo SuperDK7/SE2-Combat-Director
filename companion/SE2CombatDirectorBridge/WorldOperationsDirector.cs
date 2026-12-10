@@ -31,6 +31,7 @@ using SE2CombatDirector.Contracts;
 using SE2CombatDirector.Contracts.Audio;
 using SE2CombatDirector.Contracts.Calculations;
 using SE2CombatDirector.Contracts.Profiles;
+using SE2CombatDirector.Contracts.Serialization;
 
 /// <summary>
 /// Orchestrates Phase 7 planetary operations (Decisions D7-1, D7-3, D7-5, D7-7, D7-9, D7-10):
@@ -45,6 +46,7 @@ internal sealed class WorldOperationsDirector
 {
     private static readonly TimeSpan MotionTickInterval = TimeSpan.FromMilliseconds(33);
 
+    private readonly VanillaDefinitionSnapshotStore _snapshots;
     private readonly ProceduralEncounterGridFactory _gridFactory;
     private readonly GridCaptureController _captureController;
     private readonly NpcDefinitionPatcher _npcPatcher;
@@ -76,6 +78,7 @@ internal sealed class WorldOperationsDirector
     private DateTime? _nextLandingPodAtUtc;
 
     public WorldOperationsDirector(
+        VanillaDefinitionSnapshotStore snapshots,
         ProceduralEncounterGridFactory gridFactory,
         GridCaptureController captureController,
         NpcDefinitionPatcher npcPatcher,
@@ -83,6 +86,7 @@ internal sealed class WorldOperationsDirector
         VirtualEffectiveHpController virtualHp,
         Func<Action, TimeSpan, bool> tryEnqueueDelayed)
     {
+        _snapshots = snapshots ?? throw new ArgumentNullException(nameof(snapshots));
         _gridFactory = gridFactory ?? throw new ArgumentNullException(nameof(gridFactory));
         _captureController = captureController ?? throw new ArgumentNullException(nameof(captureController));
         _npcPatcher = npcPatcher ?? throw new ArgumentNullException(nameof(npcPatcher));
@@ -540,7 +544,8 @@ internal sealed class WorldOperationsDirector
         Session? serverSession,
         Session? clientSession,
         Se2WorldContextScanner.PlayerContextInfo player,
-        Random rng)
+        Random rng,
+        JsonElement? parameters = null)
     {
         if (serverSession is null || serverSession.IsUnloading || !player.PlayerPosition.HasValue)
         {
@@ -552,29 +557,49 @@ internal sealed class WorldOperationsDirector
             return (true, "Emergency Evacuation is already underway!");
         }
 
+        if (parameters is { ValueKind: JsonValueKind.Object } root &&
+            root.TryGetProperty("evacuation", out var evacProp) &&
+            evacProp.ValueKind == JsonValueKind.Object)
+        {
+            try
+            {
+                var parsedEvac = JsonSerializer.Deserialize<EmergencyEvacuationSettings>(evacProp.GetRawText(), CombatJsonOptions.Default);
+                if (parsedEvac is not null)
+                {
+                    _settings = _settings with
+                    {
+                        Evacuation = parsedEvac with
+                        {
+                            MeltdownBlastRadiusMeters = Math.Clamp(parsedEvac.MeltdownBlastRadiusMeters, 15.0, 80.0),
+                            SubsurfaceDepthMeters = Math.Clamp(parsedEvac.SubsurfaceDepthMeters, 1.0, 15.0)
+                        }
+                    };
+                }
+            }
+            catch
+            {
+            }
+        }
+
         // Clean up any lingering post-evacuation core marker or active blackout before starting a new sequence.
         Se2GpsHelper.TryRemoveMarker(_postEvacuationCoreMarker);
         _postEvacuationCoreMarker = null;
         RestoreBlackoutBlocksNow(serverSession);
+        RestoreMeltdownExplosionHardnessOverrides();
         _evacuationGeneration++;
 
         var playerPos = player.PlayerPosition.Value;
         var coreLocalUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, playerPos, player);
+        var snappedPlayerPos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, playerPos, playerPos, coreLocalUp, 12.0, out var snappedCore)
+            ? snappedCore
+            : playerPos;
 
-        // Lock the meltdown epicenter ONCE at activation: use the player's base center if currently near base (<= 90 m),
-        // otherwise use the exact location where Evacuation was activated (snapped cleanly to terrain if on a planet).
-        Vector3D meltdownCorePos;
-        if (_npcPatcher.ResolvedBaseCenterPosition is { } basePos &&
-            Se2DefinitionHelper.DistanceBetween(playerPos, basePos) <= 90.0)
-        {
-            meltdownCorePos = basePos;
-        }
-        else
-        {
-            meltdownCorePos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, playerPos, playerPos, coreLocalUp, 12.0, out var snappedCore)
-                ? snappedCore
-                : playerPos;
-        }
+        // Lock the meltdown epicenter ONCE at activation: default to exact player activation position;
+        // only target nearest base center when explicitly selected via CoreCenterMode.NearestPlayerBase.
+        var meltdownCorePos = _settings.Evacuation.CoreCenterMode == MeltdownCenterMode.NearestPlayerBase &&
+                              _npcPatcher.ResolvedBaseCenterPosition is { } basePos
+            ? basePos
+            : snappedPlayerPos;
 
         var distMeters = Math.Clamp(_settings.Evacuation.ExtractionDistanceKilometers.Resolve(rng) * 1000.0, 300.0, 15000.0);
         var angle = rng.NextDouble() * Math.PI * 2.0;
@@ -589,6 +614,9 @@ internal sealed class WorldOperationsDirector
 
         var minutes = Math.Clamp(_settings.Evacuation.CountdownMinutes.Resolve(rng), 1.0, 60.0);
         var totalSeconds = minutes * 60.0;
+        var blastRadius = Math.Clamp(_settings.Evacuation.MeltdownBlastRadiusMeters, 15.0, 80.0);
+        var placement = _settings.Evacuation.DetonationPlacement;
+        var subsurfaceDepth = Math.Clamp(_settings.Evacuation.SubsurfaceDepthMeters, 1.0, 15.0);
         var safeZoneMarker = Se2GpsHelper.TryCreateMarker(
             serverSession,
             "EXTRACTION SAFE ZONE",
@@ -598,9 +626,12 @@ internal sealed class WorldOperationsDirector
             removeWithEntity: false);
 
         var hardcoreMode = _settings.Evacuation.HardcoreDestroyGridOnMeltdown;
+        var depthSummary = placement == MeltdownDetonationPlacement.BelowGround
+            ? $"-{subsurfaceDepth:0.#} m subsurface"
+            : "ground level";
         var coreDescription = hardcoreMode
-            ? "HARDCORE REACTOR MELTDOWN EPICENTER — ~40–50 m blast radius will destroy grids & terrain at T-0!"
-            : "REACTOR MELTDOWN EPICENTER — shockwave, 45 s base blackout & Omega pursuit wave at T-0!";
+            ? $"HARDCORE REACTOR MELTDOWN EPICENTER — {blastRadius:0} m blast radius ({depthSummary}) will destroy grids & terrain at T-0!"
+            : $"REACTOR MELTDOWN EPICENTER — {blastRadius:0} m shockwave, fallout storm, 45 s base blackout & Omega wave at T-0!";
         var meltdownCoreMarker = Se2GpsHelper.TryCreateMarker(
             serverSession,
             "MELTDOWN CORE",
@@ -619,6 +650,7 @@ internal sealed class WorldOperationsDirector
         _evacuation = new EvacuationState(
             meltdownCorePos: meltdownCorePos,
             safeZonePos: zoneWt.Position,
+            extractionDistanceMeters: distMeters,
             deadlineUtc: now.AddMinutes(minutes),
             nextTremorAtUtc: now.AddSeconds(Math.Min(12.0, Math.Max(4.0, totalSeconds * 0.15))),
             safeZoneMarker: safeZoneMarker,
@@ -630,10 +662,10 @@ internal sealed class WorldOperationsDirector
 
         BridgeDiagnosticsLogger.Info(
             "Evacuation",
-            $"Started Emergency Evacuation: core=({meltdownCorePos.X:0.0},{meltdownCorePos.Y:0.0},{meltdownCorePos.Z:0.0}), safeZoneDist={distMeters:0}m, countdown={minutes:0.#}m, hardcore={hardcoreMode}.");
+            $"Started Emergency Evacuation: core=({meltdownCorePos.X:0.0},{meltdownCorePos.Y:0.0},{meltdownCorePos.Z:0.0}) [mode={_settings.Evacuation.CoreCenterMode}], radius={blastRadius:0}m, depth={depthSummary}, safeZoneDist={distMeters:0}m, countdown={minutes:0.#}m, hardcore={hardcoreMode}.");
 
         TacticalCueRaised?.Invoke(TacticalVocalCatalog.CueKeys.EvacuationStarted);
-        var modeLabel = hardcoreMode ? "HARDCORE destructive meltdown (~40–50 m)" : "Shockwave + 45s EMP blackout + Omega wave";
+        var modeLabel = hardcoreMode ? $"HARDCORE {blastRadius:0} m meltdown ({depthSummary})" : $"{blastRadius:0} m shockwave + fallout storm + 45 s blackout + Omega wave";
         return (true, $"EMERGENCY EVACUATION STARTED ({modeLabel}): Clear MELTDOWN CORE and reach Safe Zone ({Math.Round(distMeters / 1000.0, 2)} km away) in {minutes:0.#} min!");
     }
 
@@ -836,6 +868,7 @@ internal sealed class WorldOperationsDirector
         }
 
         RestoreBlackoutBlocksNow(serverSession);
+        RestoreMeltdownExplosionHardnessOverrides();
 
         _gridFactory.DespawnAllUnclaimedGrids(serverSession);
         _lootSettings = new LootDropSettings();
@@ -1144,6 +1177,7 @@ internal sealed class WorldOperationsDirector
             Se2GpsHelper.TryRemoveMarker(ev.SafeZoneMarker);
             var corePos = ev.MeltdownCorePos;
             var coreMarker = ev.MeltdownCoreMarker;
+            var extractionDist = ev.ExtractionDistanceMeters;
             var hardcore = _settings.Evacuation.HardcoreDestroyGridOnMeltdown;
             _evacuation = null;
             _postEvacuationCoreMarker = coreMarker;
@@ -1167,6 +1201,7 @@ internal sealed class WorldOperationsDirector
                     player,
                     profile,
                     corePos,
+                    extractionDist,
                     hardcoreDestructive: hardcore,
                     spawnOmegaPursuitWave: false,
                     rng);
@@ -1182,6 +1217,7 @@ internal sealed class WorldOperationsDirector
             Se2GpsHelper.TryRemoveMarker(ev.SafeZoneMarker);
             var corePos = ev.MeltdownCorePos;
             var coreMarker = ev.MeltdownCoreMarker;
+            var extractionDist = ev.ExtractionDistanceMeters;
             var hardcore = _settings.Evacuation.HardcoreDestroyGridOnMeltdown;
             _evacuation = null;
             _postEvacuationCoreMarker = coreMarker;
@@ -1198,6 +1234,7 @@ internal sealed class WorldOperationsDirector
                 player,
                 profile,
                 corePos,
+                extractionDist,
                 hardcoreDestructive: hardcore,
                 spawnOmegaPursuitWave: !hardcore,
                 rng);
@@ -1526,11 +1563,13 @@ internal sealed class WorldOperationsDirector
 
         TriggerMeltdownExplosionOnServerThread(
             serverSession,
-            blastPos,
-            up,
+            physicsBlastPos: blastPos,
+            effectPos: blastPos,
+            localUp: up,
             applyDamage: false,
             useWarhead250Def: true,
-            useWarhead250SpecificEffect: intenseCameraShake,
+            playHeavyWarheadAudio: false,
+            playLightAudio: true,
             radiusScalar: intenseCameraShake ? 0.9f : 0.6f,
             damageScalar: 0.0f,
             label: intenseCameraShake ? "MeltdownFinalTremor" : "MeltdownWarningTremor");
@@ -1542,6 +1581,7 @@ internal sealed class WorldOperationsDirector
         Se2WorldContextScanner.PlayerContextInfo player,
         CombatDirectorProfile profile,
         Vector3D corePos,
+        double extractionDistanceMeters,
         bool hardcoreDestructive,
         bool spawnOmegaPursuitWave,
         Random rng)
@@ -1549,13 +1589,46 @@ internal sealed class WorldOperationsDirector
         if (serverSession.IsUnloading) return;
 
         var capturedGen = _evacuationGeneration;
+        var blastRadius = Math.Clamp(_settings.Evacuation.MeltdownBlastRadiusMeters, 15.0, 80.0);
+        var placement = _settings.Evacuation.DetonationPlacement;
+        var subsurfaceDepth = Math.Clamp(_settings.Evacuation.SubsurfaceDepthMeters, 1.0, 15.0);
+        var fireballScale = Math.Clamp((float)(blastRadius / 11.0), 2.5f, 7.5f);
+
         var up = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, corePos, player);
         var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(up, player.CameraForward);
-        var plan = CombatDirectorMath.BuildMeltdownDetonationPlan(hardcoreDestructive, rng);
+        var plan = CombatDirectorMath.BuildMeltdownDetonationPlan(hardcoreDestructive, rng, blastRadius, placement, subsurfaceDepth);
+
+        if (hardcoreDestructive)
+        {
+            ApplyMeltdownExplosionHardnessOverrides();
+            _ = _tryEnqueueDelayed(() =>
+            {
+                if (capturedGen == _evacuationGeneration)
+                {
+                    RestoreMeltdownExplosionHardnessOverrides();
+                }
+            }, TimeSpan.FromSeconds(7.5));
+        }
 
         BridgeDiagnosticsLogger.Info(
             "Evacuation",
-            $"Executing meltdown detonation plan: {plan.Count} staggered blasts around ({corePos.X:0.0},{corePos.Y:0.0},{corePos.Z:0.0}), hardcoreDestructive={hardcoreDestructive}, omegaWave={spawnOmegaPursuitWave}.");
+            $"Executing meltdown detonation plan: {plan.Count} staggered blasts around ({corePos.X:0.0},{corePos.Y:0.0},{corePos.Z:0.0}), radius={blastRadius:0}m, placement={placement}, depth={subsurfaceDepth:0.#}m, hardcoreDestructive={hardcoreDestructive}, omegaWave={spawnOmegaPursuitWave}.");
+
+        // Launch expanding 4-stage horizontal ground shockwave ring immediately from Ground Zero.
+        ScheduleExpandingShockwaveRings(serverSession, clientSession, corePos, up, fwd, right, blastRadius, capturedGen);
+
+        // Spawn instant speed-of-sound Ground-Zero Fallout Windstorm spreading out to the Extraction Safe Zone radius.
+        if (_settings.Evacuation.SpawnFalloutWindstormOnDetonation)
+        {
+            var stormTargetRadius = Math.Max(blastRadius * 3.0, extractionDistanceMeters * 1.15);
+            _ = _smokeAndWeather.TriggerMeltdownFalloutStorm(
+                serverSession,
+                corePos,
+                targetRadiusMeters: stormTargetRadius,
+                initialRadiusMeters: Math.Max(35.0, blastRadius),
+                durationSeconds: 75.0,
+                rng);
+        }
 
         foreach (var spec in plan)
         {
@@ -1565,28 +1638,45 @@ internal sealed class WorldOperationsDirector
                 if (capturedGen != _evacuationGeneration || serverSession.IsUnloading) return;
 
                 var candidate = corePos + (fwd * capturedSpec.OffsetX) + (right * capturedSpec.OffsetZ);
-                var blastPos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, corePos, up, 22.0, out var snapped)
-                    ? snapped + (up * capturedSpec.HeightOffsetMeters)
-                    : candidate + (up * capturedSpec.HeightOffsetMeters);
+                var surfacePos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, corePos, up, 24.0, out var snapped)
+                    ? snapped
+                    : candidate;
 
-                var orient = Se2DefinitionHelper.CreateOrientedTransform(blastPos, blastPos + fwd, up).Orientation;
-                _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, blastPos, orient);
+                // Physics vs. VFX Depth Split: place physics ExplosionHit at Ground Level (0 m) or Below Ground (-depth)
+                // for deep cratering, while anchoring visual fireballs & smoke columns at surface (+0.5 m) so terrain never hides them.
+                var physicsBlastPos = surfacePos + (up * capturedSpec.HeightOffsetMeters);
+                var vfxSurfacePos = surfacePos + (up * 0.5);
+
+                var orient = Se2DefinitionHelper.CreateOrientedTransform(vfxSurfacePos, vfxSurfacePos + fwd, up).Orientation;
+                var localFireballScale = capturedSpec.PlayHeavyWarheadAudio
+                    ? fireballScale
+                    : Math.Clamp(fireballScale * 0.65f, 1.8f, 5.5f);
+                _smokeAndWeather.SpawnScaledExplosionBurst(
+                    clientSession,
+                    vfxSurfacePos,
+                    orient,
+                    scale: localFireballScale,
+                    massiveFireball: true,
+                    lifetimeSeconds: 8.0);
+                _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, vfxSurfacePos, orient);
                 _smokeAndWeather.SpawnSmokeCloud(
                     clientSession,
-                    blastPos + (up * 3.0),
+                    vfxSurfacePos + (up * 3.5),
                     orient,
-                    durationSeconds: 32.0,
-                    radiusMeters: 18.0,
-                    particleScale: 4.0f,
+                    durationSeconds: 36.0,
+                    radiusMeters: Math.Min(35.0, blastRadius * 0.5),
+                    particleScale: Math.Clamp(fireballScale * 1.1f, 3.0f, 8.0f),
                     debugTag: "CD_MeltdownPlume");
 
                 TriggerMeltdownExplosionOnServerThread(
                     serverSession,
-                    blastPos,
-                    up,
+                    physicsBlastPos: physicsBlastPos,
+                    effectPos: vfxSurfacePos,
+                    localUp: up,
                     applyDamage: hardcoreDestructive,
                     useWarhead250Def: capturedSpec.UseWarhead250,
-                    useWarhead250SpecificEffect: true,
+                    playHeavyWarheadAudio: capturedSpec.PlayHeavyWarheadAudio,
+                    playLightAudio: false,
                     radiusScalar: capturedSpec.RadiusScalar,
                     damageScalar: capturedSpec.DamageScalar,
                     label: hardcoreDestructive ? "MeltdownHardcoreBlast" : "MeltdownShockwaveBurst");
@@ -1612,13 +1702,120 @@ internal sealed class WorldOperationsDirector
         }
     }
 
+    private void ScheduleExpandingShockwaveRings(
+        Session serverSession,
+        Session? clientSession,
+        Vector3D corePos,
+        Vector3D up,
+        Vector3D fwd,
+        Vector3D right,
+        double blastRadius,
+        int capturedGen)
+    {
+        if (clientSession is null) return;
+
+        // 4 concentric expanding terrain-hugging rings (25% -> 65% -> 115% -> 160% of blastRadius) over 1.2 s.
+        (double DelaySec, double RadiusFrac, int Count, float Scale, bool Massive)[] stages =
+        [
+            (0.00, 0.25, 10, Math.Clamp((float)(blastRadius / 15.0), 1.8f, 4.5f), true),
+            (0.35, 0.65, 12, Math.Clamp((float)(blastRadius / 14.0), 2.0f, 5.0f), false),
+            (0.75, 1.15, 14, Math.Clamp((float)(blastRadius / 13.0), 2.2f, 5.5f), false),
+            (1.20, 1.60, 16, Math.Clamp((float)(blastRadius / 12.0), 2.5f, 6.0f), false)
+        ];
+
+        foreach (var stage in stages)
+        {
+            var captured = stage;
+            void SpawnRing()
+            {
+                if (capturedGen != _evacuationGeneration || serverSession.IsUnloading || clientSession.IsUnloading)
+                {
+                    return;
+                }
+
+                var ringDist = Math.Max(8.0, blastRadius * captured.RadiusFrac);
+                for (var i = 0; i < captured.Count; i++)
+                {
+                    var angle = i * (Math.PI * 2.0 / captured.Count);
+                    var dir = (fwd * Math.Cos(angle)) + (right * Math.Sin(angle));
+                    var candidate = corePos + (dir * ringDist);
+                    var surfacePos = Se2DefinitionHelper.TrySnapToPlanetSurface(serverSession, candidate, corePos, up, 28.0, out var snapped)
+                        ? snapped + (up * 0.6)
+                        : candidate + (up * 0.6);
+                    var orient = Se2DefinitionHelper.CreateOrientedTransform(surfacePos, surfacePos + dir, up).Orientation;
+                    _smokeAndWeather.SpawnScaledExplosionBurst(
+                        clientSession,
+                        surfacePos,
+                        orient,
+                        scale: captured.Scale,
+                        massiveFireball: captured.Massive,
+                        lifetimeSeconds: 5.5);
+                }
+            }
+
+            if (captured.DelaySec <= 0.01)
+            {
+                SpawnRing();
+            }
+            else
+            {
+                _ = _tryEnqueueDelayed(SpawnRing, TimeSpan.FromSeconds(captured.DelaySec));
+            }
+        }
+    }
+
+    private void ApplyMeltdownExplosionHardnessOverrides()
+    {
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (dm is null) return;
+
+        // SE2 VoxelHitReceiverComponent.CalculateFalloffRadius scales crater radius by 1 - (avgHardness / maxHardness)^2.
+        // Temporarily raising MaximumVoxelHardnessAffected to 18 lets Hardcore meltdown blasts carve ~80% full craters even in Stone (8).
+        Guid[] expGuids =
+        [
+            Se2DefinitionHelper.VanillaGuids.Warhead250Explosion,
+            Se2DefinitionHelper.VanillaGuids.Reactor750Explosion
+        ];
+        foreach (var guid in expGuids)
+        {
+            var def = Se2DefinitionHelper.TryGetDef<ExplosionDefinition>(dm, guid);
+            if (def is not null)
+            {
+                _snapshots.SnapshotAndSet(def, nameof(ExplosionDefinition.MaximumVoxelHardnessAffected), 18);
+            }
+        }
+    }
+
+    private void RestoreMeltdownExplosionHardnessOverrides()
+    {
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (dm is null) return;
+
+        Guid[] expGuids =
+        [
+            Se2DefinitionHelper.VanillaGuids.Warhead250Explosion,
+            Se2DefinitionHelper.VanillaGuids.Reactor750Explosion
+        ];
+        foreach (var guid in expGuids)
+        {
+            var def = Se2DefinitionHelper.TryGetDef<ExplosionDefinition>(dm, guid);
+            if (def is not null)
+            {
+                var origHardness = _snapshots.GetOriginalOrCurrent<int>(def, nameof(ExplosionDefinition.MaximumVoxelHardnessAffected));
+                _snapshots.SnapshotAndSet(def, nameof(ExplosionDefinition.MaximumVoxelHardnessAffected), origHardness);
+            }
+        }
+    }
+
     private static void TriggerMeltdownExplosionOnServerThread(
         Session serverSession,
-        Vector3D blastPos,
+        Vector3D physicsBlastPos,
+        Vector3D effectPos,
         Vector3D localUp,
         bool applyDamage,
         bool useWarhead250Def,
-        bool useWarhead250SpecificEffect,
+        bool playHeavyWarheadAudio,
+        bool playLightAudio,
         float radiusScalar,
         float damageScalar,
         string label)
@@ -1660,7 +1857,7 @@ internal sealed class WorldOperationsDirector
                     {
                         var hit = new ExplosionHit(
                             definition: damageExpDef,
-                            center: blastPos,
+                            center: physicsBlastPos,
                             fromProjectile: false,
                             damageScalar: Math.Max(0.1f, damageScalar),
                             radiusScalar: Math.Max(0.25f, radiusScalar),
@@ -1669,7 +1866,7 @@ internal sealed class WorldOperationsDirector
                         effectRadius = hit.Radius;
 
                         // Warhead250 & Reactor750 have CollisionMaterial == null, so CreateExplosionAsync applies
-                        // full grid/block/voxel/player damage & blast wave cleanly without duplicating VFX.
+                        // full grid/block/voxel/player damage & blast wave cleanly without duplicating FMOD explosion sounds.
                         _ = explosionsServer.CreateExplosionAsync(
                             hit,
                             materialHit: rocketExp?.CollisionMaterial!,
@@ -1677,24 +1874,24 @@ internal sealed class WorldOperationsDirector
                             useExtendedLightRadius: true);
                     }
 
+                    // Gate heavy ExplosionWarhead250 FMOD audio + camera shake to spaced climax pulses (>= 5 s apart)
+                    // so overlapping Warhead250 sound instances never saturate/duck SE2's FMOD SFX bus.
                     if (effectsServer is not null)
                     {
-                        if (useWarhead250SpecificEffect && warheadComposite is not null)
+                        if (playHeavyWarheadAudio && warheadComposite is not null)
                         {
-                            // Triggers native SE2 Warhead250 mushroom fireball VFX, ExplosionWarhead250 3D audio,
-                            // native CameraShake, and scorch decals!
                             effectsServer.CreateExplosionEffect(
-                                blastPos,
+                                effectPos,
                                 normal,
                                 effectRadius,
                                 warheadComposite,
                                 audioParameter: null,
                                 useExtendedLightRadius: true);
                         }
-                        else if (rocketExp?.CollisionMaterial is not null)
+                        else if ((playHeavyWarheadAudio || playLightAudio) && rocketExp?.CollisionMaterial is not null)
                         {
                             effectsServer.CreateExplosionEffect(
-                                blastPos,
+                                effectPos,
                                 normal,
                                 rocketExp.CollisionMaterial,
                                 rocketExp.CollisionMaterial,
@@ -1705,7 +1902,7 @@ internal sealed class WorldOperationsDirector
 
                     BridgeDiagnosticsLogger.Info(
                         "Explosions",
-                        $"{label} detonated at ({blastPos.X:0.0},{blastPos.Y:0.0},{blastPos.Z:0.0}) [applyDamage={applyDamage}, radius~{effectRadius:0.0}m].");
+                        $"{label} detonated at ({physicsBlastPos.X:0.0},{physicsBlastPos.Y:0.0},{physicsBlastPos.Z:0.0}) [applyDamage={applyDamage}, heavyAudio={playHeavyWarheadAudio}, radius~{effectRadius:0.0}m].");
                 }
                 catch (Exception ex)
                 {
@@ -1840,6 +2037,7 @@ internal sealed class WorldOperationsDirector
         if (restoreAt.HasValue && now >= restoreAt.Value)
         {
             RestoreBlackoutBlocksNow(serverSession);
+        RestoreMeltdownExplosionHardnessOverrides();
         }
     }
 
@@ -2016,6 +2214,7 @@ internal sealed class WorldOperationsDirector
     private sealed class EvacuationState(
         Vector3D meltdownCorePos,
         Vector3D safeZonePos,
+        double extractionDistanceMeters,
         DateTime deadlineUtc,
         DateTime nextTremorAtUtc,
         Se2GpsHelper.MarkerHandle? safeZoneMarker,
@@ -2027,6 +2226,7 @@ internal sealed class WorldOperationsDirector
     {
         public Vector3D MeltdownCorePos { get; } = meltdownCorePos;
         public Vector3D SafeZonePos { get; } = safeZonePos;
+        public double ExtractionDistanceMeters { get; } = extractionDistanceMeters;
         public DateTime DeadlineUtc { get; } = deadlineUtc;
         public DateTime NextTremorAtUtc { get; set; } = nextTremorAtUtc;
         public Se2GpsHelper.MarkerHandle? SafeZoneMarker { get; } = safeZoneMarker;

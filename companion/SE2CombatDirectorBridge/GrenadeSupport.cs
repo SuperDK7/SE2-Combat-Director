@@ -727,11 +727,17 @@ internal sealed class GrenadeSupport
                 continue;
             }
 
-            // Keep every test explosion >= 8.5 m outside the outer bounding box of all nearby grids (rovers, ships, buildings).
+            // Keep every test explosion >= 8.5 m outside the outer bounding box of real nearby grids (rovers, ships, buildings),
+            // ignoring tiny broken wreckage/debris fragments (< 5 blocks) so post-meltdown scrap doesn't block terrain rockets.
             var grids = Se2WorldContextScanner.CollectWorldGridCandidates(coreScene, serverSession, snappedPos, ownership, player.LocalOwnerId);
             var tooCloseToGrid = false;
             foreach (var g in grids)
             {
+                if (g.BlockCount < 5)
+                {
+                    continue;
+                }
+
                 if ((g.DistanceMeters ?? double.PositiveInfinity) <= 8.5)
                 {
                     tooCloseToGrid = true;
