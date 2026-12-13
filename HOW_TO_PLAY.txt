@@ -1,5 +1,5 @@
 ================================================================
-  SE2 COMBAT DIRECTOR v1.2.1 — HOW TO INSTALL & PLAY (60 SECONDS)
+  SE2 COMBAT DIRECTOR v1.3.0 — HOW TO INSTALL & PLAY (60 SECONDS)
   For Space Engineers 2 (Verified on 4.1.1 "Grenades, Grids & Jetpacks")
 ================================================================
 
@@ -30,34 +30,52 @@
    - Load any Survival or Creative world in Space Engineers 2.
      The status dot on the left sidebar turns green ("Connected · In World").
 
-4. TRY "WAR DEMO" FOR INSTANT SHOCK & AWE!
-   - Once you are loaded into your world, click the "WAR DEMO" button
-     at the top of the Control Panel, click Yes, and Alt+Tab straight
-     back into Space Engineers 2!
-   - A Rifle, 10x Rifle Ammo mags, and 5x Medkits are placed straight
-     into your inventory — equip your Rifle during the 15-second prep!
-   - Your talkative SPERA Buddy Companion (Valkyrie-1) deploys beside you
-     immediately with emergency Medkit support, your health is boosted to
-     650 HP with 78% armor + fast regen + Auto Suit Night Vision if dark
-     (and terrain craters are turned OFF to protect your base).
-   - Valkyrie-1 announces each incoming threat right before it arrives across
-     5 guided 2-minute showcase waves (capped at 10 NPCs max, with a full
-     1-minute clear & resupply breather between waves, and random storms/fog
-     rolling in during later waves)!
+4. IN-GAME TACTICAL MENU & QUICK HOTKEYS (NEW IN v1.3.0!)
+   - Once loaded into a Survival world, your Battle Loadout and Valkyrie-1
+     auto-deploy with a 12-second anti-ambush grace window, and leftover
+     plugin battles/unclaimed encounter grids auto-clear while resetting
+     the combat preset back to Vanilla Standard (Clean Slate).
+   - Press F3 inside Space Engineers 2 to open the native
+     In-Game Tactical Command Menu (Esc or X closes):
+       * Pinned Top Bar : Preset Picker, WAR DEMO Launch/Cancel, Clear All
+                          Previous, and Reset Vanilla.
+       * Tab 1 (Player & Loadout): No/More/Max Extra Health tiers, Scoped
+                          Sniper, Zero Craters, Clean-Slate toggle, and full
+                          Battle Loadout + "Give Loadout Now".
+       * Tab 2 ("Do This Now"): 360-Degree Surround Explosions toggle plus
+                          every live action button (Waves, Paratroopers,
+                          Supply Drops, Rambo Boss, Convoy, Bunker, VIP
+                          Rescue, Reactor Meltdown, Valkyrie-1, Requisition).
+       * Tab 3 (NPC Spawn Counts): Squad Size, Max Active NPC Cap, Boatman %,
+                          Jetpack %, Enemy HP multiplier, and Periodic Waves.
+   - Quick In-Game Hotkeys (work even without the desktop app open):
+       F3                : Open / Close In-Game Tactical Menu
+       Ctrl + Alt + F8   : Start / Stop WAR DEMO (5 guided waves + supply drops)
+       Ctrl + Alt + F9   : Cycle through all 12 Built-In Combat Presets
+       Ctrl + Alt + F10  : Deploy / Dismiss Valkyrie-1 Wingman
+       Ctrl + Alt + F12  : Reset all settings back to Vanilla Standard
 
-5. CUSTOMIZE LIVE WHILE PLAYING
-   - Pick any of the 12 built-in presets or tweak sliders across all 8 tabs,
-     then click "Apply Live" (use the countdown timer next to Apply Live
-     to give yourself time to Alt+Tab back into the game).
+5. TRY "WAR DEMO" FOR INSTANT SHOCK & AWE!
+   - Press Ctrl + Alt + F8 in-game (or click "Launch WAR DEMO" in the
+     F3 menu or desktop Control Panel)!
+   - A Rifle, Rifle Ammo, and Medkits are placed straight into your
+     inventory, a Supply Air-Drop arrives before Wave 1 and between waves,
+     and Valkyrie-1 announces each incoming threat across 5 guided waves!
 
-6. STANDALONE MODE (WITHOUT RUNNING THE CONTROL PANEL)
-   - Once you click "Apply Live", your settings are saved automatically to:
+6. CUSTOMIZE LIVE (IN-GAME OR FULL 8-TAB DESKTOP APP)
+   - Use F3 inside SE2 for fast mid-battle controls, or use
+     SE2CombatDirector.App.exe for the full 8-tab min/max laboratory.
+   - Changes sync automatically through:
      %LocalAppData%\SE2 Combat Director\active-profile.json
-   - If you ever want to launch straight from Steam without opening the app,
-     paste this into Steam -> Space Engineers 2 -> Properties -> Launch Options:
-       -plugins:"C:\Full\Path\To\SE2CombatDirectorBridge.dll"
 
-7. HOW TO RETURN TO 100% VANILLA SE2 (OR UNINSTALL)
+7. STANDALONE MODE & SE2 PLUGIN LOADER (se2pl.dev)
+   - You can run SE2CombatDirectorBridge.dll completely standalone via
+     SE2 Plugin Loader (https://se2pl.dev/) or Steam Launch Options:
+       -plugins:"C:\Full\Path\To\SE2CombatDirectorBridge.dll"
+   - Every feature of the in-game menu, hotkeys, and announcer voices works
+     even when SE2CombatDirector.App.exe is not running.
+
+8. HOW TO RETURN TO 100% VANILLA SE2 (OR UNINSTALL)
    - World-Save Safe: Zero GameData files are ever modified on disk, and
      your world saves remain 100% vanilla-compatible.
    - In-game reset: Click "Reset Standard" at the top of the Control Panel.

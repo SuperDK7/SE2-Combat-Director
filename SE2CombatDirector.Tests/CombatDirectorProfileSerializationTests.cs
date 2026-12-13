@@ -120,4 +120,55 @@ public sealed class CombatDirectorProfileSerializationTests
         Assert.Equal(custom.Player.Loadout, roundTripped.Player.Loadout);
         Assert.Equal(custom.Operations.Evacuation, roundTripped.Operations.Evacuation);
     }
+
+    [Fact]
+    public void CleanSlateAndAutoSupportSafetyFlags_DefaultTrueAndRoundTripWhenToggledOff()
+    {
+        var defaults = new CombatDirectorProfile();
+        Assert.True(defaults.Safety.AutoClearPreviousOnWorldLoad);
+        Assert.True(defaults.Safety.AutoDeploySupportOnWorldStart);
+        Assert.Equal("clear-all-previous", SE2CombatDirector.Contracts.BridgeProtocolConstants.Actions.ClearAllPrevious);
+
+        // Older JSON files that omit the v1.3.0 Safety flags default to true.
+        const string legacyJson = """{"presetId":"legacy","profileName":"Legacy","safety":{"allowInCreativeWorlds":false}}""";
+        var parsedLegacy = CombatJsonOptions.DeserializeProfile(legacyJson);
+        Assert.NotNull(parsedLegacy);
+        Assert.True(parsedLegacy.Safety.AutoClearPreviousOnWorldLoad);
+        Assert.True(parsedLegacy.Safety.AutoDeploySupportOnWorldStart);
+
+        // Toggling both flags off round-trips cleanly through JSON and sanitization.
+        var disabled = defaults with
+        {
+            Safety = defaults.Safety with
+            {
+                AutoClearPreviousOnWorldLoad = false,
+                AutoDeploySupportOnWorldStart = false
+            }
+        };
+        var roundTripped = CombatProfileSanitizer.Sanitize(
+            CombatJsonOptions.DeserializeProfile(CombatJsonOptions.SerializeProfile(disabled))!);
+        Assert.False(roundTripped.Safety.AutoClearPreviousOnWorldLoad);
+        Assert.False(roundTripped.Safety.AutoDeploySupportOnWorldStart);
+    }
+
+    [Fact]
+    public void BuiltInPresetsAndWarDemo_DefaultToVanillaPlayerHealthAndZeroRegen()
+    {
+        foreach (var preset in BuiltInCombatPresets.All)
+        {
+            Assert.Equal(100.0, preset.Player.MaxHealth.RepresentativeValue);
+            Assert.Equal(1.0, preset.Player.DamageTakenMultiplier.RepresentativeValue);
+            Assert.Equal(0.0, preset.Player.HealthRegenPerSecond.RepresentativeValue);
+        }
+
+        var warDemo = BuiltInCombatPresets.CreateWarDemoProfile();
+        Assert.Equal(100.0, warDemo.Player.MaxHealth.RepresentativeValue);
+        Assert.Equal(1.0, warDemo.Player.DamageTakenMultiplier.RepresentativeValue);
+        Assert.Equal(0.0, warDemo.Player.HealthRegenPerSecond.RepresentativeValue);
+
+        var rolledChaos = BuiltInCombatPresets.RollChaosEncounter(new Random(42));
+        Assert.Equal(100.0, rolledChaos.Player.MaxHealth.RepresentativeValue);
+        Assert.Equal(1.0, rolledChaos.Player.DamageTakenMultiplier.RepresentativeValue);
+        Assert.Equal(0.0, rolledChaos.Player.HealthRegenPerSecond.RepresentativeValue);
+    }
 }

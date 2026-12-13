@@ -10,7 +10,7 @@
 
 ## Companion Source Kit (`SE2CombatDirectorBridge`)
 
-- **SE2-ProtoBridge-Core** (`https://github.com/SuperDK7/SE2-ProtoBridge-Core`) — Licensed under the MIT License (`Copyright (c) John Jacques`). Compiled from source into `SE2CombatDirectorBridge.dll`.
+- **SE2-ProtoBridge-Core** (`https://github.com/SuperDK7/SE2-ProtoBridge-Core`, vendored at `companion/SE2ProtoBridgeCore/` with its MIT [`LICENSE`](companion/SE2ProtoBridgeCore/LICENSE)) — Licensed under the MIT License (`Copyright (c) John Jacques`). Compiled from source into `SE2CombatDirectorBridge.dll`.
 
 ## Trademark Notice
 

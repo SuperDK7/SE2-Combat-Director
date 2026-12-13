@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.2.1",
+    [string]$Version = "1.3.0",
     [string]$SE2InstallDir = "C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers2",
     [string]$OutputDir = "",
     [switch]$SkipTests,
@@ -27,8 +27,9 @@ $bridgeProjPath = Join-Path $repoRoot "companion\SE2CombatDirectorBridge\SE2Comb
 $testDllPath = Join-Path $repoRoot "SE2CombatDirector.Tests\bin\Release\net10.0-windows\SE2CombatDirector.Tests.dll"
 
 $buildCommonArgs = @("--disable-build-servers", "-m:1", "/nr:false")
+$localNuGetCache = Join-Path $env:USERPROFILE ".nuget\packages"
 if ($NoRestore) {
-    $buildCommonArgs += "--no-restore"
+    $buildCommonArgs += @("--no-restore", "-p:NuGetAudit=false")
 }
 
 Write-Host "1/6 Building SE2CombatDirector.slnx (Release, zero warnings)..." -ForegroundColor Cyan
@@ -77,13 +78,20 @@ $publishArgs = @(
     "-p:SatelliteResourceLanguages=en",
     "--disable-build-servers", "-m:1", "/nr:false"
 )
+if ($NoRestore -and (Test-Path $localNuGetCache)) {
+    $publishArgs += @("--source", $localNuGetCache, "-p:NuGetAudit=false")
+}
 & dotnet @publishArgs
 if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish SE2CombatDirector.App (self-contained win-x64) failed (exit code $LASTEXITCODE)."
 }
 
 # Re-restore RID-less solution assets so Visual Studio MSBuild (Ctrl+Shift+B / F5) never hits NETSDK1047 after win-x64 publish
-& dotnet restore $slnxPath --verbosity quiet | Out-Null
+$restoreArgs = @("restore", $slnxPath, "--verbosity", "quiet")
+if ($NoRestore -and (Test-Path $localNuGetCache)) {
+    $restoreArgs += @("--source", $localNuGetCache, "-p:NuGetAudit=false")
+}
+& dotnet @restoreArgs | Out-Null
 
 # Remove any leftover .pdb or xml docs emitted into stageDir
 Get-ChildItem -Path $stageDir -Recurse -File -Include "*.pdb","*.xml" | Remove-Item -Force
@@ -97,7 +105,7 @@ Copy-Item -Path (Join-Path $repoRoot "LICENSE") -Destination $stageDir -Force
 
 # Clean-room & AV hygiene compliance checks
 $forbiddenKeen = Get-ChildItem -Path $stageDir -Recurse -File | Where-Object {
-    $_.Name -match '^(VRage|Game2|SpaceEngineers2)'
+    $_.Name -match '^(VRage|Game2|SpaceEngineers2|Avalonia)'
 }
 if ($forbiddenKeen) {
     $names = ($forbiddenKeen | Select-Object -ExpandProperty Name) -join ", "
@@ -135,8 +143,17 @@ if ($RefreshScreenshots) {
 Write-Host "6/6 Creating release archive '$zipPath' and SHA256SUMS.txt..." -ForegroundColor Cyan
 $stampNow = Get-Date
 Get-ChildItem -Path $stageDir -Recurse -File | ForEach-Object {
-    $_.CreationTime = $stampNow
-    $_.LastWriteTime = $stampNow
+    $file = $_
+    for ($attempt = 1; $attempt -le 10; $attempt++) {
+        try {
+            $file.CreationTime = $stampNow
+            $file.LastWriteTime = $stampNow
+            break
+        } catch [System.IO.IOException] {
+            if ($attempt -eq 10) { throw }
+            Start-Sleep -Milliseconds 350
+        }
+    }
 }
 if (Test-Path $zipPath) {
     Remove-Item -Path $zipPath -Force

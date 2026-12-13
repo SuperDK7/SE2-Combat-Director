@@ -192,6 +192,70 @@ internal static class Se2GpsHelper
         return (attachedEntities, removedMarkers);
     }
 
+    /// <summary>
+    /// Removes orphaned non-wingman Combat Director GPS markers (<c>Identifier</c> starting with <c>CD_</c>,
+    /// such as saved Supply Drops, Convoys, Bunkers, VIP Rescue, Nemesis, or Meltdown zones) after encounter
+    /// controllers have reset. Never touches player-created GPS markers or active allied wingman markers.
+    /// </summary>
+    public static int RemoveOrphanedEncounterMarkers(Session? serverSession)
+    {
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return 0;
+        }
+
+        var removed = 0;
+        try
+        {
+            var gpsComp = Se2WorldContextScanner.TryFindComponent<GPSSessionComponent>(serverSession);
+            var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
+            if (gpsComp is null || ownership is null)
+            {
+                return 0;
+            }
+
+            var perPlayerData = GpsDataField?.GetValue(gpsComp);
+            if (perPlayerData is null)
+            {
+                return 0;
+            }
+
+            var serverData = TryResolvePlayerGpsData(perPlayerData, ownership.GetDefaultOwner());
+            if (serverData is null)
+            {
+                return 0;
+            }
+
+            if (serverData is GPSMarkersServerData srvGps)
+            {
+                for (var i = srvGps.GPSEntityList.Count - 1; i >= 0; i--)
+                {
+                    var marker = srvGps.GPSEntityList[i]?.Marker;
+                    if (marker is not null && IsNonWingmanCombatDirectorMarker(marker))
+                    {
+                        srvGps.GPSEntityList.RemoveAt(i);
+                    }
+                }
+            }
+
+            for (var i = serverData.GPSMarkers.Count - 1; i >= 0; i--)
+            {
+                var marker = serverData.GPSMarkers[i];
+                if (marker is not null && IsNonWingmanCombatDirectorMarker(marker))
+                {
+                    serverData.GPSMarkers.RemoveAt(i);
+                    removed++;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("GPS", "Could not sweep orphaned encounter GPS markers.", ex);
+        }
+
+        return removed;
+    }
+
     private static bool IsMarkerTracked(GPSMarker candidate, IReadOnlySet<GPSMarker> activeMarkers)
     {
         if (activeMarkers.Contains(candidate))
@@ -228,6 +292,14 @@ internal static class Se2GpsHelper
         var name = marker.Name ?? string.Empty;
         return desc.StartsWith("Allied SPERA Wingman", StringComparison.OrdinalIgnoreCase) ||
                name.StartsWith("★ ", StringComparison.Ordinal);
+    }
+
+    private static bool IsNonWingmanCombatDirectorMarker(GPSMarker marker)
+    {
+        var id = marker.Identifier;
+        return !string.IsNullOrEmpty(id) &&
+               id.StartsWith("CD_", StringComparison.OrdinalIgnoreCase) &&
+               !IsWingmanCombatDirectorMarker(marker);
     }
 
     private static GPSMarkersData? TryResolvePlayerGpsData(object perPlayerData, object playerIdentity)

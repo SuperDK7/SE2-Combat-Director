@@ -18,6 +18,7 @@ using Keen.VRage.Game.Client.Effects.Components;
 using Keen.VRage.Library.Definitions;
 using Keen.VRage.Library.Mathematics;
 using Keen.VRage.Library.Utils;
+using Keen.VRage.Physics.Data;
 using SE2CombatDirector.Contracts.Profiles;
 
 /// <summary>
@@ -213,6 +214,7 @@ internal sealed class SupplyDropController
         }
 
         _activeDrops.Clear();
+        SweepOrphanedSupplyDropRemnants(serverSession);
     }
 
     public void Reset(Session? serverSession)
@@ -277,7 +279,12 @@ internal sealed class SupplyDropController
                 isDescending = _tryEnqueueDelayed is not null;
                 if (isDescending)
                 {
+                    _gridFactory.SetAirborneSplitProtection(dropEntity, true);
                     _smokeAndWeather.SpawnFlashBurst(clientSession, airPos, dropTransform.Orientation);
+                }
+                else
+                {
+                    ProceduralEncounterGridFactory.SetGridMotionType(dropEntity, BodyArgs.Motion.Static);
                 }
             }
         }
@@ -465,6 +472,12 @@ internal sealed class SupplyDropController
 
             if (agl > 0.45)
             {
+                if (drop.IsGridPod)
+                {
+                    ProceduralEncounterGridFactory.RepairAllBlockFractures(serverSession, drop.DropEntity);
+                    _gridFactory?.DespawnSplitChildren(serverSession, drop.DropEntity);
+                }
+
                 var speed = agl <= 18.0 ? RetroDescentSpeedMetersPerSec : CruiseDescentSpeedMetersPerSec;
                 var nextPos = curPos - (drop.LocalUp * Math.Min(agl - 0.40, speed * dt));
                 wtComp.WorldTransform = new WorldTransform(nextPos, wtComp.WorldTransform.Orientation);
@@ -472,10 +485,18 @@ internal sealed class SupplyDropController
                 continue;
             }
 
-            // Touchdown! Snap cleanly onto landing pad height, re-verify or re-seed pod cargo (with ground crate fallback),
-            // and ignite the single-burn supply flare & scaled beacon smoke.
+            // Touchdown! Snap cleanly onto landing pad height, lock pod as Static on the ground (releasing airborne
+            // split protection), re-verify or re-seed pod cargo (with ground crate fallback), and ignite beacon.
             var landedPos = drop.GroundPos + (drop.LocalUp * 0.45);
             wtComp.WorldTransform = new WorldTransform(landedPos, wtComp.WorldTransform.Orientation);
+            if (drop.IsGridPod)
+            {
+                ProceduralEncounterGridFactory.RepairAllBlockFractures(serverSession, drop.DropEntity);
+                _gridFactory?.DespawnSplitChildren(serverSession, drop.DropEntity);
+                _gridFactory?.SetAirborneSplitProtection(drop.DropEntity, false);
+                ProceduralEncounterGridFactory.SetGridMotionType(drop.DropEntity, BodyArgs.Motion.Static);
+            }
+
             drop.GroundPos = landedPos;
             drop.IsDescending = false;
             drop.TouchdownUtc ??= now;
@@ -717,6 +738,12 @@ internal sealed class SupplyDropController
 
         try
         {
+            if (drop.IsGridPod && _gridFactory is not null)
+            {
+                _gridFactory.SetAirborneSplitProtection(drop.DropEntity, false);
+                _gridFactory.DespawnSplitChildren(serverSession, drop.DropEntity);
+            }
+
             if (Se2DefinitionHelper.IsEntityActive(drop.DropEntity))
             {
                 if (clearInventory && serverSession is not null)
@@ -774,6 +801,47 @@ internal sealed class SupplyDropController
         if (Se2DefinitionHelper.TryGetDef<ItemDefinition>(dm, itemGuid) is { } def)
         {
             target.Add(new ItemStack(def, FixedPoint.MultiplySafe(FixedPoint.One, count)));
+        }
+    }
+
+    private static void SweepOrphanedSupplyDropRemnants(Session? serverSession)
+    {
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return;
+        }
+
+        try
+        {
+            var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+            var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
+            var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
+            var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
+            var grids = Se2WorldContextScanner.CollectWorldGridCandidates(
+                coreScene,
+                serverSession,
+                player.PlayerPosition,
+                ownership,
+                player.LocalOwnerId);
+            foreach (var grid in grids)
+            {
+                if (grid.IsOwnedByLocalPlayer || grid.Entity is null)
+                {
+                    continue;
+                }
+
+                var debugName = grid.Entity.DebugName ?? string.Empty;
+                var displayName = grid.DisplayName ?? string.Empty;
+                if (debugName.StartsWith("CD_Supply Air-Drop", StringComparison.OrdinalIgnoreCase) ||
+                    displayName.StartsWith("Supply Air-Drop", StringComparison.OrdinalIgnoreCase) ||
+                    ProceduralEncounterGridFactory.IsOrphanedKinematicSplitDebris(grid.Entity))
+                {
+                    Se2DefinitionHelper.SafeCloseServerEntity(serverSession, grid.Entity);
+                }
+            }
+        }
+        catch
+        {
         }
     }
 

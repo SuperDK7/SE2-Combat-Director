@@ -374,7 +374,7 @@ internal sealed class NightStealthAndCoverController
                 }
 
                 aiMove.WalkSpeedMultiplier = Math.Max(0.15f, _originalWalkSpeeds[entity] * stalkSpeed);
-                aiMove.MoveTo(playerPos, true, true, MoveSpeed.Walk, 0f, (float)holdFireDist * 0.8f);
+                Se2DefinitionHelper.TryMoveNpcTo(aiMove, playerPos, true, true, MoveSpeed.Walk, 0f, (float)holdFireDist * 0.8f);
             }
         }
     }

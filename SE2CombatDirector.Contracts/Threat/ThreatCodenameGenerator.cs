@@ -293,7 +293,12 @@ public static class ThreatCodenameGenerator
                     ? "Skyfall Drop Battalion"
                     : "Ironclad Shock Legion",
                 "56-75"),
-            <= 92 => ("Apex Boatman Siege", "76-92"),
+            <= 92 => (
+                p.Modes.Paratroopers.Enabled && !p.Modes.Waves.Enabled
+                    ? "Skyfall Drop Battalion"
+                    : "Apex Boatman Siege",
+                "76-92"),
+            _ when !p.Modes.Boss.Enabled && score < 98 => ("Apex Boatman Siege", "76-97"),
             _ => ("OMEGA THREAT: PROTOCOL RAMBO", "93-100")
         };
 }

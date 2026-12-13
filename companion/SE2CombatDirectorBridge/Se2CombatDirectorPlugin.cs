@@ -41,7 +41,9 @@ public sealed class Se2CombatDirectorPlugin : IPlugin, IDisposable
 
     private Se2PluginLifecycleHost? _host;
     private CombatDirectorCoordinator? _coordinator;
+#if DEBUG || INCLUDE_PHASE0_SPIKE
     private Phase0SpikeRunner? _spikeRunner;
+#endif
     private int _disposed;
 
     public Se2CombatDirectorPlugin()
@@ -59,9 +61,11 @@ public sealed class Se2CombatDirectorPlugin : IPlugin, IDisposable
 
             _coordinator = new CombatDirectorCoordinator(Se2PluginLifecycleHost.TryEnqueueOnGameThreadDelayed);
             _coordinator.Initialize();
+#if DEBUG || INCLUDE_PHASE0_SPIKE
             _spikeRunner = new Phase0SpikeRunner(
                 Se2PluginLifecycleHost.TryEnqueueOnGameThread,
                 Se2PluginLifecycleHost.TryEnqueueOnGameThreadDelayed);
+#endif
 
             var router = new CombatBridgeRouter(
                 getHealth: () => _coordinator.BuildHealthResponse(
@@ -136,9 +140,13 @@ public sealed class Se2CombatDirectorPlugin : IPlugin, IDisposable
             {
                 if (_coordinator is not null)
                 {
+#if DEBUG || INCLUDE_PHASE0_SPIKE
                     return _coordinator.BuildTelemetryOnGameThread(
                         _spikeRunner?.TrackedSpikeNpcCount,
                         _spikeRunner?.ActiveSmokeCount ?? 0);
+#else
+                    return _coordinator.BuildTelemetryOnGameThread(null, 0);
+#endif
                 }
 
                 return new CombatTelemetrySnapshot { Ok = false, Error = "Coordinator unavailable." };
@@ -161,6 +169,7 @@ public sealed class Se2CombatDirectorPlugin : IPlugin, IDisposable
                     return actionResult;
                 }
 
+#if DEBUG || INCLUDE_PHASE0_SPIKE
 #if !DEBUG
                 var spikeFlag = Environment.GetEnvironmentVariable("SE2_COMBAT_DIRECTOR_ENABLE_SPIKE");
                 var spikeEnabled = string.Equals(spikeFlag, "1", StringComparison.OrdinalIgnoreCase) ||
@@ -178,6 +187,14 @@ public sealed class Se2CombatDirectorPlugin : IPlugin, IDisposable
 
                 return _spikeRunner?.RunSpikeTestOnGameThread(id, args)
                        ?? new { ok = false, error = "Spike runner unavailable." };
+#else
+                return new BridgeActionResponse
+                {
+                    Ok = false,
+                    Action = id,
+                    Error = $"Unknown Combat Director action '{id}'."
+                };
+#endif
             },
             ct);
 
@@ -191,6 +208,7 @@ public sealed class Se2CombatDirectorPlugin : IPlugin, IDisposable
         var spikeSmokeRemoved = 0;
         var spikeRestored = 0;
 
+#if DEBUG || INCLUDE_PHASE0_SPIKE
         if (_spikeRunner is not null)
         {
             var spikeObj = _spikeRunner.ResetAllOnGameThread();
@@ -199,6 +217,7 @@ public sealed class Se2CombatDirectorPlugin : IPlugin, IDisposable
             if (spikeType.GetProperty("removedSmoke")?.GetValue(spikeObj) is int ss) spikeSmokeRemoved = ss;
             if (spikeType.GetProperty("restoredFields")?.GetValue(spikeObj) is int sr) spikeRestored = sr;
         }
+#endif
 
         return coordReset is null
             ? new BridgeOperationResponse { Ok = true, RestoredFields = spikeRestored, DespawnedNpcs = spikeDespawned, RemovedSmoke = spikeSmokeRemoved }
@@ -232,7 +251,9 @@ public sealed class Se2CombatDirectorPlugin : IPlugin, IDisposable
             // Restore in-memory definitions without wiping %LocalAppData%\SE2 Combat Director\active-profile.json
             // (preserving the user's active profile across Steam's automatic relaunch and normal game exits).
             _coordinator?.ResetAllOnGameThread(clearActiveProfileToVanilla: false);
+#if DEBUG || INCLUDE_PHASE0_SPIKE
             _spikeRunner?.ResetAllOnGameThread();
+#endif
         }
         catch (Exception ex)
         {

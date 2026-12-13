@@ -2,9 +2,9 @@
 
 **Turn Space Engineers 2 into a live, customizable planetary & zero-G warzone — 100% vanilla save-safe, zero game files modified.**
 
-[![Download Latest Release](https://img.shields.io/badge/Download-v1.2.1%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows)](https://github.com/SuperDK7/SE2-Combat-Director/releases/latest)
+[![Download Latest Release](https://img.shields.io/badge/Download-v1.3.0%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows)](https://github.com/SuperDK7/SE2-Combat-Director/releases/latest)
 
-> **Verified for Space Engineers 2 `4.1.1` ("Grenades, Grids & Jetpacks")** — features **1-Button `WAR DEMO`**, **Zero-Gravity 3D Jetpack Troopers**, **Native Frag & Flashbang Throwables**, **Configurable Player Battle Loadout**, **Tactical Suit Night Vision**, **Meltdown Fireball & 360° FMOD Spatial Explosions**, a talkative SPERA Buddy Companion (**`Valkyrie-1`**), and **ProtoBridge Multi-Plugin Co-Launch**!
+> **Verified for Space Engineers 2 `4.1.1` ("Grenades, Grids & Jetpacks")** — now with a **Native In-Game Tactical Command Menu (`F3`)**, **Clean-Slate World Reset**, **1-Button `WAR DEMO`** with **Pre-Wave Supply Air-Drops**, **Cave & Indoor CQB Awareness**, **Standalone Male Wave Announcer + Female `Valkyrie-1` SWAT Vocals**, **Zero-Gravity 3D Jetpack Troopers**, **Native Frag & Flashbang Throwables**, **Configurable Player Battle Loadout**, **Tactical Suit Night Vision**, **Meltdown Fireball & 360° FMOD Spatial Explosions**, and **SE2 Plugin Loader (`se2pl.dev`) Standalone Support**!
 
 ![SE2 Combat Director Control Panel — Enemies & Live Director Drawer](docs/images/control-panel-hero.png)
 
@@ -12,7 +12,7 @@
 
 ## Download & Play (60 Seconds — No Coding or .NET Install Needed)
 
-1. **[Download `SE2-Combat-Director-v1.2.1-win-x64.zip` from GitHub Releases](https://github.com/SuperDK7/SE2-Combat-Director/releases/latest)** *(self-contained — includes everything you need; zero PowerShell scripts, zero `.NET` installation required)*.
+1. **[Download `SE2-Combat-Director-v1.3.0-win-x64.zip` from GitHub Releases](https://github.com/SuperDK7/SE2-Combat-Director/releases/latest)** *(self-contained — includes everything you need; zero PowerShell scripts, zero `.NET` installation required)*.
 2. **Right-click the `.zip` → Extract All...** into any folder (for example `Documents\SE2 Combat Director`).  
    *(Important: always extract the whole ZIP so `SE2CombatDirectorBridge.dll` stays next to the app.)*
 3. **Double-click `SE2CombatDirector.App.exe`** *(optional: click **`? Guide` → Create Desktop Shortcut** in the top-right bar to pin an icon to your Desktop)*.  
@@ -20,8 +20,9 @@
 4. **Click the green `Launch Proto SE2` button** on the left sidebar *(auto-discovers Steam libraries across `C:`, `D:`, `E:`, etc., and seamlessly co-launches alongside any other installed SE2 ProtoBridge plugins)*:
    - If Steam pops up **"Allow game launch?"** showing `-plugins:"...\SE2CombatDirectorBridge.dll"`, click **OK / Allow** — that is normal for SE2 plugins.
    - Load any Survival or Creative world. When the sidebar dot turns green (**`Connected · In World`**):
-     - **Want a guided tour of everything?** Click **`WAR DEMO`** at the top, click **Yes**, **Alt+Tab back into Space Engineers 2**, and equip the **Rifle, Ammo & Medkits** automatically stocked in your inventory during the 15-second prep! Your talkative `Valkyrie-1` buddy deploys immediately (with `650 HP` hero armor, Auto Suit Night Vision when dark, and terrain crater protection) and announces each incoming threat across **5 guided 2-minute showcase waves** (`<= 12` NPCs max, separated by a **1-minute clear & resupply breather**, with random storms/fog in later waves).
-     - **Or customize your own rules:** Pick any of the **12 built-in presets** or tune sliders across all 8 tabs, then click **Apply Live**.
+     - **Control right inside Space Engineers 2:** Press **`F3`** in-game at any time to open the native **In-Game Tactical Command Menu** (Player Health/Armor Buff Tiers, Battle Loadout, **`WAR DEMO`** Launch/Cancel, **`Clear All Previous`**, every **`"Do This Now"`** live action & `360° Explosions` toggle, and **NPC Spawn Count** sliders) — changes stay synced with the Windows Control Panel!
+     - **Want a guided tour of everything?** Click **`WAR DEMO`** in-game (or press **`Ctrl + Alt + F8`**) to start 5 guided showcase waves with **pre-Wave-1 & between-wave Supply Air-Drops**, vanilla `100 HP` combat by default (or your chosen `F3` Health Buff Tier), `Valkyrie-1` wingman with `30 s` SWAT check-ins & `25 s` auto-respawn, and cave-smart spawns!
+     - **Or customize every detail in the Desktop Control Panel:** Pick any of the **12 built-in presets** or tune sliders across all 8 tabs, then click **Apply Live**.
 
 ### Quick FAQ
 - **Will this break or corrupt my Space Engineers 2 saves?** **No.** All tweaks happen strictly in memory (`VanillaDefinitionSnapshotStore`). Zero `GameData` files are ever modified on disk, Harmony is **OFF**, and worlds saved during combat load 100% cleanly in normal vanilla SE2.
@@ -44,7 +45,7 @@
 ## Features
 
 ### 1-Button **`WAR DEMO`** — Operation: Shock & Awe
-- **Guided 5-Wave Live Showcase:** Stocks a **Rifle, 10× Rifle Ammo & 5× Medkits** directly in your inventory, buffs player survivability (`650 HP`, `78%` damage reduction, `20 HP/s` regen, `260 m` scoped Sniper Rifle, **Auto Suit Night Vision** when dark, planet terrain craters OFF), deploys your **talkative SPERA Wingman (`Valkyrie-1`)** immediately with real SE2 Medkit emergency support, and counts down **15 seconds** so you can equip your weapon. Then runs **5 guided 2-minute showcase waves** with a **full 1-minute clear & resupply cooldown** between waves—announcing each incoming threat via studio radio announcer & buddy callouts (Ghost Snipers & Pincer Squad → Airborne Paratroopers & Jetpack Troopers → Contested Supply Air-Drop & Raiders → Orbital Smoke Screen & Armored Boatmen → Heavy Boatman Commander Finale).
+- **Guided 5-Wave Live Showcase:** Stocks a **Rifle, 10× Rifle Ammo & 5× Medkits** directly in your inventory, keeps **vanilla `100 HP` / `1.0×` damage / `0` passive regen** by default (or honors your chosen `F3` Health Buff Tier, restoring your previous preset when `WAR DEMO` ends), equips a `260 m` scoped Sniper Rifle with **Auto Suit Night Vision** when dark and planet terrain craters OFF, deploys your **talkative SPERA Wingman (`Valkyrie-1`)** immediately with real SE2 Medkit emergency support, and counts down **15 seconds** so you can equip your weapon. Then runs **5 guided showcase waves** with a **30-second clear & resupply cooldown** between waves—announcing each incoming threat via studio radio announcer & buddy callouts (Ghost Snipers & Pincer Squad → Airborne Paratroopers & Jetpack Troopers → Contested Supply Air-Drop & Raiders → Orbital Smoke Screen & Armored Boatmen → Heavy Boatman Commander Finale).
 
 ### 8 Control Panel Tabs
 1. **Enemies** — Separate **Sight Range** vs. **Engagement Range**, FOV, Hearing, Reaction time, Accuracy, per-NPC **Health Multiplier** (Virtual Effective-HP), Move Speed, Squad Alert Radius, Squad Size, **Boatman Mix Ratio**, **Native `4.1.1` Jetpack Troopers** (ratio, thrust, backpack weak-spot scaling + ECS safety), **Zero-Gravity 3D Jetpack Combat** (active 3D orbiting & strafing in vacuum), Smarter Tactics, Grid-Size Scaling (`1.0×–2.25×`), and **Ghost Snipers**.
@@ -63,16 +64,21 @@
 
 ---
 
-## Standalone Mode & Multi-Plugin Co-Launch
+## Standalone Mode, SE2 Plugin Loader (`se2pl.dev`) & Multi-Plugin Co-Launch
 
-- **Co-Launches Automatically With Other SE2 ProtoBridge Tools:** Clicking **Launch Proto SE2** reads `%LocalAppData%\SE2-ProtoBridge\plugins.json` and launches Space Engineers 2 with all registered companion plugins together (and warns cleanly if SE2 is already running).
-- **100% Standalone Mode (Without Keeping the Control Panel Open):**
-  1. Configure a profile once in the Control Panel and click **Apply Live** (saved to `%LocalAppData%\SE2 Combat Director\active-profile.json`).
-  2. Add this to **Steam → Space Engineers 2 → Properties → Launch Options**:
-     ```text
-     -plugins:"C:\Full\Path\To\SE2CombatDirectorBridge.dll"
-     ```
-  3. Launch Space Engineers 2 directly from Steam! *(Remove the Launch Option anytime to return to 100% vanilla SE2.)*
+- **100% Standalone In-Game Play (No External `.exe` Required):**
+  Install `SE2CombatDirectorBridge` through **SE2 Plugin Loader (`https://se2pl.dev/`)** or via Steam Launch Options (`-plugins:"C:\Full\Path\To\SE2CombatDirectorBridge.dll"`). Once loaded into a Survival world (or Creative world if `AllowInCreativeWorlds` is enabled), your Battle Loadout and `Valkyrie-1` auto-deploy on world start with a 12-second anti-ambush grace window (togglable in-game), leftover plugin battles/unclaimed encounter grids auto-clear and the active combat preset resets to `Vanilla Standard` (**Clean Slate**), and you have both the full **In-Game Tactical Menu** and quick hotkeys:
+  - **`F3`** — Open / Close the **Native In-Game Tactical Menu** (`Esc` or `×` also closes):
+    - **Pinned Header:** Preset picker + `Apply Preset`, 1-click **`WAR DEMO` Launch / Cancel**, **`Clear All Previous`**, `Reset Vanilla`, and live Threat/Hostiles status.
+    - **Tab 1 — `Player & Loadout`:** 3-way Player Health/Armor Buff Tier (`No Extra Health` / `More Extra Health` / `Max Extra Health`), Scoped Sniper Rifle, Zero Terrain Craters, Creative Mode unlock, Clean-Slate on World Load, Auto-Deploy Support, and full Battle Loadout + **`Give Loadout Now`**.
+    - **Tab 2 — `"Do This Now" Actions`:** Live **`360° Surround Explosions`** toggle + every live action button (Waves, Paratroopers, Supply Drops, Rambo Boss, Flashbang, Night Vision, Chaos Roll, Convoy, Enemy Bunker, Expedition Drop, VIP Rescue, Landing Pod, Reactor Meltdown Start/Cancel, `Valkyrie-1` + Orders, Nemesis, and Requisition Support).
+    - **Tab 3 — `NPC Spawn Counts`:** Squad Size, Max Active NPC Cap, Boatman %, Jetpack %, Enemy HP ×, Periodic Waves + Interval, and Voice Announcer / SWAT vocals toggle.
+  - **`Ctrl + Alt + F8`** — Start / Stop **`WAR DEMO`** (5 guided showcase waves + pre-wave & between-wave Supply Air-Drops + `Valkyrie-1`)
+  - **`Ctrl + Alt + F9`** — Cycle through all **12 Built-In Combat Presets** (automatically saved to `active-profile.json`)
+  - **`Ctrl + Alt + F10`** — Deploy / Dismiss friendly SPERA Wingman (**`Valkyrie-1`**)
+  - **`Ctrl + Alt + F12`** — Reset all in-memory mutations & despawn plugin NPCs back to **`Vanilla Standard`**
+  - **JSON Preset Tuning:** On first boot, all 12 built-in presets + `war-demo.json` are written to `%LocalAppData%\SE2 Combat Director\presets\`. Copy any preset to `%LocalAppData%\SE2 Combat Director\active-profile.json` (or save via `F3`; uncheck Clean-Slate on World Load if you want a non-vanilla preset to stay armed across world restarts). Set `SE2_COMBAT_DIRECTOR_DISABLE_HOTKEYS=1` to disable hotkeys or `SE2_COMBAT_DIRECTOR_NO_AUTO_START_SUPPORT=1` to disable world-start auto-support.
+- **Co-Launches Automatically With Other SE2 ProtoBridge Tools:** Clicking **Launch Proto SE2** in the optional Windows Control Panel reads `%LocalAppData%\SE2-ProtoBridge\plugins.json` and launches Space Engineers 2 with all registered companion plugins together (and stays in safe `Vanilla Standby` whenever `active-profile.json` is absent or set to `Vanilla Standard`).
 
 ---
 
@@ -89,12 +95,12 @@
 
 ### Prerequisites
 - Windows 10/11 (x64) with [.NET 10 SDK](https://dotnet.microsoft.com/) and `.NET 9` SDK/Runtime
-- Local Steam installation of **Space Engineers 2** (only required to build `companion/SE2CombatDirectorBridge`; the main `.slnx` desktop solution & all 223 tests build standalone without SE2)
-- Sibling checkout of [SE2-ProtoBridge-Core](https://github.com/SuperDK7/SE2-ProtoBridge-Core) (source-only MSBuild kit compiled into `SE2CombatDirectorBridge.dll`):
+- Local Steam installation of **Space Engineers 2** (only required to build `companion/SE2CombatDirectorBridge`; the main `.slnx` desktop solution & all tests build standalone without SE2)
+- **Self-contained single-repo checkout:** The `SE2-ProtoBridge-Core` source-only runtime kit is bundled in [`companion/SE2ProtoBridgeCore/`](companion/SE2ProtoBridgeCore/) — no separate repository clone is required:
   ```powershell
-  git clone https://github.com/SuperDK7/SE2-ProtoBridge-Core.git
   git clone https://github.com/SuperDK7/SE2-Combat-Director.git
   ```
+  *(Pass `-p:Game2Dir="<path-to-Game2>"` or `-p:SE2InstallDir="<path-to-SpaceEngineers2>"` if Space Engineers 2 is installed in a custom directory.)*
 
 ### Build, Test & Package
 ```powershell
@@ -106,7 +112,7 @@ dotnet test SE2CombatDirector.slnx -c Release
 dotnet build companion/SE2CombatDirectorBridge/SE2CombatDirectorBridge.csproj -c Release -warnaserror
 
 # Build self-contained 5-file player release zip + SHA256SUMS.txt (+ optional live screenshot refresh)
-.\Package-CombatDirector.ps1 -Version 1.2.1 -RefreshScreenshots
+.\Package-CombatDirector.ps1 -Version 1.3.0 -RefreshScreenshots
 ```
 
 ---

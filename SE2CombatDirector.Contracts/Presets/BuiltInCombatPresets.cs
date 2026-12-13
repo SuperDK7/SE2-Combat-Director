@@ -98,7 +98,7 @@ public static class BuiltInCombatPresets
     {
         PresetId = RifleParityMaxId,
         ProfileName = "Rifle Parity Max",
-        Description = "150 m sight & engagement matching 150 m rifle parity, 2-5 grid-scaled squads, 1 Boatman per 5, 1-2x HP, 150 player HP, ambush mode.",
+        Description = "150 m sight & engagement matching 150 m rifle parity, 2-5 grid-scaled squads, 1 Boatman per 5, 1-2x enemy HP, ambush mode.",
         Npc = new NpcCombatSettings
         {
             SightRangeMeters = StatSetting.Fixed(150.0),
@@ -111,10 +111,6 @@ public static class BuiltInCombatPresets
             SmarterTactics = true,
             CoverWaitMultiplier = StatSetting.Fixed(0.7),
             SquadAlertRadiusMeters = StatSetting.Fixed(65.0)
-        },
-        Player = new PlayerCombatSettings
-        {
-            MaxHealth = StatSetting.Fixed(150.0)
         },
         SniperRifle = new SniperRifleSettings
         {
@@ -186,7 +182,7 @@ public static class BuiltInCombatPresets
     {
         PresetId = BoatmanShockBattalionId,
         ProfileName = "Boatman Shock Battalion",
-        Description = "Heavy orbital assault: 150 m sight, 100 m engage, 4-12 grid-scaled squads, 50% Boatmen, 1.5-3x HP, paratroopers, 200 player HP & 0.75x damage taken.",
+        Description = "Heavy orbital assault: 150 m sight, 100 m engage, 4-12 grid-scaled squads, 50% Boatmen, 1.5-3x enemy HP, and jetpack paratroopers.",
         Npc = new NpcCombatSettings
         {
             SightRangeMeters = StatSetting.Fixed(150.0),
@@ -200,11 +196,6 @@ public static class BuiltInCombatPresets
             SmarterTactics = true,
             CoverWaitMultiplier = StatSetting.Fixed(0.6),
             SquadAlertRadiusMeters = StatSetting.Fixed(75.0)
-        },
-        Player = new PlayerCombatSettings
-        {
-            MaxHealth = StatSetting.Fixed(200.0),
-            DamageTakenMultiplier = StatSetting.Fixed(0.75)
         },
         Loot = CreateLootPreset(LootPresetMode.SupplyLine),
         Grenades = CreateProtectedCombatGrenades(enableNpcGrenades: true, enableFlashbangSub: true, frequencySeconds: 20.0),
@@ -231,7 +222,7 @@ public static class BuiltInCombatPresets
     {
         PresetId = VerdureSiegeProtocolId,
         ProfileName = "Verdure Siege Protocol",
-        Description = "Escalating 5-minute siege waves: random 120-250 m sight, 60-120 m engage + snipers, 5-16 squads, 1-4x HP, 200 player HP & 5 s medkit cooldown.",
+        Description = "Escalating 5-minute siege waves: random 120-250 m sight, 60-120 m engage + snipers, 5-16 squads, 1-4x enemy HP & 5 s medkit cooldown.",
         Npc = new NpcCombatSettings
         {
             SightRangeMeters = StatSetting.Random(120.0, 250.0),
@@ -257,7 +248,6 @@ public static class BuiltInCombatPresets
         },
         Player = new PlayerCombatSettings
         {
-            MaxHealth = StatSetting.Fixed(200.0),
             MedkitCooldownSeconds = StatSetting.Fixed(5.0)
         },
         Loot = CreateLootPreset(LootPresetMode.SupplyLine),
@@ -283,7 +273,7 @@ public static class BuiltInCombatPresets
     {
         PresetId = ProtocolRamboId,
         ProfileName = "Protocol: RAMBO",
-        Description = "Boss hunt: 3,300 HP Rambo Boatman (120 m sight, Heavy Rifle LMG default) with 0-4 guards, 250 player HP, 250 m Sniper Rifle, Supply Line loot.",
+        Description = "Boss hunt: 3,300 HP Rambo Boatman (120 m sight, Heavy Rifle LMG default) with 0-4 guards, 250 m Sniper Rifle, Supply Line loot.",
         Npc = new NpcCombatSettings
         {
             SightRangeMeters = StatSetting.Fixed(120.0),
@@ -294,10 +284,6 @@ public static class BuiltInCombatPresets
             EnableExtraSpawns = true,
             SmarterTactics = true,
             SquadAlertRadiusMeters = StatSetting.Fixed(100.0)
-        },
-        Player = new PlayerCombatSettings
-        {
-            MaxHealth = StatSetting.Fixed(250.0)
         },
         SniperRifle = new SniperRifleSettings
         {
@@ -338,7 +324,7 @@ public static class BuiltInCombatPresets
     {
         PresetId = CompleteChaosId,
         ProfileName = "Complete Chaos",
-        Description = "Randomized encounter doctrine: random NPC sight/HP/Boatmen, 1 sniper to 20-man swarm, random player buffs, smoke/weather, and surprise bosses.",
+        Description = "Randomized encounter doctrine: random NPC sight/HP/Boatmen, 1 sniper to 20-man swarm, smoke/weather storms, and surprise bosses.",
         Npc = new NpcCombatSettings
         {
             SightRangeMeters = StatSetting.Random(80.0, 280.0),
@@ -368,13 +354,8 @@ public static class BuiltInCombatPresets
         },
         Player = new PlayerCombatSettings
         {
-            MaxHealth = StatSetting.Random(100.0, 280.0),
-            DamageTakenMultiplier = StatSetting.Random(0.5, 1.25),
-            BulletDamageVsNpcMultiplier = StatSetting.Random(1.0, 2.5),
-            MedkitHealAmount = StatSetting.Random(100.0, 200.0),
-            MedkitCooldownSeconds = StatSetting.Random(3.0, 10.0),
-            JetpackFuelCapacity = StatSetting.Random(100.0, 220.0),
-            HealthRegenPerSecond = StatSetting.Random(0.0, 2.5)
+            BulletDamageVsNpcMultiplier = StatSetting.Random(1.0, 2.0),
+            JetpackFuelCapacity = StatSetting.Random(100.0, 180.0)
         },
         SniperRifle = new SniperRifleSettings
         {
@@ -519,7 +500,6 @@ public static class BuiltInCombatPresets
         Npc = VerdureSiegeProtocol.Npc,
         Player = new PlayerCombatSettings
         {
-            MaxHealth = StatSetting.Fixed(150.0),
             MoveSpeedMultiplier = StatSetting.Fixed(1.1)
         },
         Loot = CreateLootPreset(LootPresetMode.SupplyLine),
@@ -570,7 +550,6 @@ public static class BuiltInCombatPresets
         },
         Player = new PlayerCombatSettings
         {
-            MaxHealth = StatSetting.Fixed(175.0),
             JetpackFuelCapacity = StatSetting.Fixed(150.0)
         },
         Loot = CreateLootPreset(LootPresetMode.SupplyLine),
@@ -610,15 +589,15 @@ public static class BuiltInCombatPresets
 
     /// <summary>
     /// Builds the 1-button "WAR DEMO — Operation: Shock &amp; Awe" live showcase profile (<c>F-01</c>):
-    /// heavily buffed player survivability (650 HP, 78% damage reduction, fast regen/medkits, scoped sniper rifle),
-    /// talkative SPERA Wingman buddy (Valkyrie-1), randomized hostile squads + Ghost Snipers + Jetpack troopers,
-    /// storms/fog, smoke, grenades, paratroopers, supply air-drops, and voxel-safe explosions.
+    /// vanilla 100 HP / 1.0x incoming damage / 0 passive regen by default (honoring optional Health Buff Tiers if selected),
+    /// starter Rifle + Ammo + Medkits, scoped sniper rifle, talkative SPERA Wingman buddy (Valkyrie-1), randomized hostile
+    /// squads + Ghost Snipers + Jetpack troopers, storms/fog, smoke, grenades, paratroopers, supply air-drops, and voxel-safe explosions.
     /// </summary>
     public static CombatDirectorProfile CreateWarDemoProfile() => CombatProfileSanitizer.Sanitize(new CombatDirectorProfile
     {
         PresetId = WarDemoId,
         ProfileName = "WAR DEMO — Shock & Awe",
-        Description = "Guided 5-wave battlefield showcase (1-min waves, 12 NPC max, 30s cooldown between waves, Male Wave Announcer, downward rocket bombardment): starter Rifle/Ammo/Medkit loadout, 650 HP hero survivability, talkative Valkyrie-1 buddy, auto Night Vision when dark, and random storms/fog.",
+        Description = "Guided 5-wave battlefield showcase (1-min waves, 12 NPC max, 30s cooldown between waves, Male Wave Announcer, downward rocket bombardment): starter Rifle/Ammo/Medkit loadout, vanilla 100 HP combat (or your chosen Health Tier), talkative Valkyrie-1 buddy, auto Night Vision when dark, and random storms/fog.",
         Npc = new NpcCombatSettings
         {
             SightRangeMeters = StatSetting.Random(95.0, 135.0),
@@ -649,18 +628,18 @@ public static class BuiltInCombatPresets
         },
         Player = new PlayerCombatSettings
         {
-            MaxHealth = StatSetting.Fixed(650.0),
-            DamageTakenMultiplier = StatSetting.Fixed(0.22),
-            BulletDamageVsNpcMultiplier = StatSetting.Fixed(1.65),
-            MedkitHealAmount = StatSetting.Fixed(400.0),
-            MedkitCooldownSeconds = StatSetting.Fixed(2.0),
-            MedkitDurationSeconds = StatSetting.Fixed(1.5),
-            JetpackFuelCapacity = StatSetting.Fixed(250.0),
-            JetpackFuelRestoreAmount = StatSetting.Fixed(200.0),
-            OxygenCapacityMultiplier = StatSetting.Fixed(2.5),
-            SuitEnergyCapacityMultiplier = StatSetting.Fixed(2.5),
-            HealthRegenPerSecond = StatSetting.Fixed(20.0),
-            MoveSpeedMultiplier = StatSetting.Fixed(1.18)
+            MaxHealth = StatSetting.Fixed(100.0),
+            DamageTakenMultiplier = StatSetting.Fixed(1.0),
+            BulletDamageVsNpcMultiplier = StatSetting.Fixed(1.35),
+            MedkitHealAmount = StatSetting.Fixed(100.0),
+            MedkitCooldownSeconds = StatSetting.Fixed(4.0),
+            MedkitDurationSeconds = StatSetting.Fixed(2.0),
+            JetpackFuelCapacity = StatSetting.Fixed(200.0),
+            JetpackFuelRestoreAmount = StatSetting.Fixed(150.0),
+            OxygenCapacityMultiplier = StatSetting.Fixed(2.0),
+            SuitEnergyCapacityMultiplier = StatSetting.Fixed(2.0),
+            HealthRegenPerSecond = StatSetting.Fixed(0.0),
+            MoveSpeedMultiplier = StatSetting.Fixed(1.10)
         },
         SniperRifle = new SniperRifleSettings
         {

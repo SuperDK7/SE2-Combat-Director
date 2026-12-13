@@ -420,10 +420,11 @@ internal sealed class WorldOperationsDirector
             if (pilotPrefab is not null && riflePrefab is not null && bt is not null)
             {
                 var pilotWt = startTransform;
-                var spawned = spawner.SpawnNPC(pilotPrefab, in pilotWt, !isFriendly, bt, "ConvoyCommander", riflePrefab);
+                var spawned = spawner.SpawnNPC(pilotPrefab, in pilotWt, !isFriendly, bt, "CD_ConvoyCommander", riflePrefab);
                 if (Se2DefinitionHelper.IsEntityActive(spawned.Character))
                 {
                     commander = spawned.Character;
+                    Se2DefinitionHelper.SuppressFtueBarkOnNpc(commander);
                     var seats = ProceduralEncounterGridFactory.FindComponentsOnGrid<SeatComponent>(serverSession, grid);
                     foreach (var seat in seats)
                     {
@@ -764,6 +765,8 @@ internal sealed class WorldOperationsDirector
             return (false, "Failed to spawn VIP Pilot NPC.");
         }
 
+        Se2DefinitionHelper.SuppressFtueBarkOnNpc(spawnedVip.Character);
+        Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(spawnedVip.Character)?.ClearPatrol();
         _virtualHp.RegisterOrUpdateNpc(spawnedVip.Character, 3.5f);
 
         // Spawn 3 hostile attackers harassing the crash site
@@ -818,6 +821,7 @@ internal sealed class WorldOperationsDirector
 
         var pod = _gridFactory.BuildOrbitalDropPod(serverSession, airWt, Se2DefinitionHelper.ResolveNpcIdentity(identities, hostile: true));
         if (pod is null) return (false, "Failed to construct orbital drop-pod.");
+        _gridFactory.SetAirborneSplitProtection(pod, true);
 
         var squadSize = Math.Clamp((int)Math.Round(_settings.LandingEncounters.SquadSize.Resolve(rng)), 1, 12);
         var marker = Se2GpsHelper.TryCreateMarker(
@@ -1136,7 +1140,7 @@ internal sealed class WorldOperationsDirector
             if (!vip.VipBoarded && Se2DefinitionHelper.DistanceBetween(playerPos, vipWt.Position) <= 35.0)
             {
                 var aiMove = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(vip.VipEntity);
-                aiMove?.MoveTo(playerPos, true, true, MoveSpeed.Sprint, 0f, 4.0f);
+                Se2DefinitionHelper.TryMoveNpcTo(aiMove, playerPos, true, true, MoveSpeed.Sprint, 0f, 4.0f);
             }
 
             // Extraction complete when player brings VIP within 45 m of Base (or 250 m from crash site on foot/rover)
@@ -1467,6 +1471,8 @@ internal sealed class WorldOperationsDirector
             var agl = Vector3D.Dot(curPos - pod.GroundPos, pod.LocalUp);
             if (agl > 0.5)
             {
+                ProceduralEncounterGridFactory.RepairAllBlockFractures(serverSession, pod.GridEntity);
+                _gridFactory.DespawnSplitChildren(serverSession, pod.GridEntity);
                 var speed = agl <= 18.0 ? 8.0 : 28.0;
                 var nextPos = curPos - pod.LocalUp * Math.Min(agl, speed * dt);
                 wtComp.WorldTransform = new WorldTransform(nextPos, wtComp.WorldTransform.Orientation);
@@ -1474,6 +1480,10 @@ internal sealed class WorldOperationsDirector
             }
 
             // Touchdown!
+            ProceduralEncounterGridFactory.RepairAllBlockFractures(serverSession, pod.GridEntity);
+            _gridFactory.DespawnSplitChildren(serverSession, pod.GridEntity);
+            _gridFactory.SetAirborneSplitProtection(pod.GridEntity, false);
+            ProceduralEncounterGridFactory.SetGridMotionType(pod.GridEntity, Keen.VRage.Physics.Data.BodyArgs.Motion.Static);
             _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, pod.GroundPos + pod.LocalUp * 1.2, wtComp.WorldTransform.Orientation);
             if (_settings.LandingEncounters.EnableExplosiveDropPodTouchdown)
             {

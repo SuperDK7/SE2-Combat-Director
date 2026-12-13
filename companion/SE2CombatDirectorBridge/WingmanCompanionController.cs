@@ -305,9 +305,13 @@ internal sealed class WingmanCompanionController
         }
 
         var riflePrefab = Se2DefinitionHelper.TryGetDef<PrefabDefinition>(dm, Se2DefinitionHelper.VanillaGuids.RifleServerPrefab);
-        // Prefer StandardFightBt over PatrolAndRestBt so idle patrol nodes never pull the Wingman away from player formation.
-        var bt = Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.StandardFightBt)
-                 ?? Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.PatrolAndRestBt);
+        // CRITICAL (SE2 4.1.1.32+): Never use StandardFightBt here — Keen repurposed StandardFight.def as
+        // "First FTUE NPC only" with nerfed no-cover combat and a 16-second male FTUE Grinder voice bark
+        // (FTUENPC_Bark.def / event:/Dialog/NPCBarks/FTUENPCBark) whenever the player is within 20 m.
+        // PatrolAndRestBt with ClearPatrol() gives Valkyrie-1 full tactical cover, grenade-dodge, and female
+        // combat barks while failing AcquirePatrolPathNode cleanly when idle so she never leaves formation.
+        var bt = Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.PatrolAndRestBt)
+                 ?? Se2DefinitionHelper.TryGetDef<BehaviorTreeDefinition>(dm, Se2DefinitionHelper.VanillaGuids.StaticGuardBt);
         if (riflePrefab is null || bt is null)
         {
             return (false, "Wingman behavior tree or weapon prefab unavailable.");
@@ -351,12 +355,12 @@ internal sealed class WingmanCompanionController
             };
             ConfigureWingmanStatsAndCombat(wingman, serverSession, rng);
 
-            // Connect to follow player immediately on spawn.
+            // Clear any ambient patrol path regardless of initial order mode, then connect to follow player if applicable.
+            var aiMove = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(spawned.Character);
+            aiMove?.ClearPatrol();
             if (settings.Order is WingmanOrderMode.FollowAndAssist or WingmanOrderMode.FieldMedic)
             {
-                var aiMove = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(spawned.Character);
-                aiMove?.ClearPatrol();
-                aiMove?.MoveTo(wt.Position, true, true, MoveSpeed.Walk, 0f, 1.8f);
+                Se2DefinitionHelper.TryMoveNpcTo(aiMove, wt.Position, true, true, MoveSpeed.Walk, 0f, 1.8f);
             }
 
             _wingmen.Add(wingman);
@@ -371,6 +375,7 @@ internal sealed class WingmanCompanionController
             {
                 var leadFemale = _wingmen.Count == 0 || _wingmen[0].IsFemale;
                 RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanDeployed, leadFemale, stereoPan: 0.0);
+                _nextSixCheckAtUtc = DateTime.UtcNow.AddSeconds(30.0);
                 WingmanDeployedForLoadout?.Invoke(serverSession, player);
             }
         }
@@ -445,6 +450,7 @@ internal sealed class WingmanCompanionController
         }
 
         _reconciledServerSession = null;
+        _lastServerSession = null;
         _respawnAllowedAtUtc = null;
         _previousEngagedHostileCount = 0;
     }
@@ -588,6 +594,8 @@ internal sealed class WingmanCompanionController
     private void ConfigureWingmanStatsAndCombat(ActiveWingman w, Session? serverSession, Random rng)
     {
         if (!Se2DefinitionHelper.IsEntityActive(w.Entity)) return;
+
+        Se2DefinitionHelper.SuppressFtueBarkOnNpc(w.Entity);
 
         // 1. Virtual HP (re-applied cleanly even after Coordinator RestorePreviousMutationsInternal).
         var hpMult = (float)Math.Clamp(_settings.HealthMultiplier.Resolve(rng), 0.5, 50.0);
@@ -1018,7 +1026,7 @@ internal sealed class WingmanCompanionController
                 }
                 else if (nearbyHostilesCount == 0 && _settings.Order == WingmanOrderMode.FollowAndAssist && now >= _nextSixCheckAtUtc)
                 {
-                    _nextSixCheckAtUtc = now.AddSeconds(talkative ? 35.0 : 85.0);
+                    _nextSixCheckAtUtc = now.AddSeconds(30.0);
                     RaiseSwatCue(TacticalVocalCatalog.CueKeys.WingmanSixCheck, w.IsFemale, pan);
                 }
 
@@ -1067,7 +1075,7 @@ internal sealed class WingmanCompanionController
                 var holdDist = Se2DefinitionHelper.DistanceBetween(curWt.Position, anchor);
                 if (holdDist > 4.5)
                 {
-                    aiMove?.MoveTo(anchor, true, true, MoveSpeed.Sprint, 0f, 2.0f);
+                    Se2DefinitionHelper.TryMoveNpcTo(aiMove, anchor, true, true, MoveSpeed.Sprint, 0f, 2.0f);
                 }
 
                 w.LastSamplePos = curWt.Position;
@@ -1083,9 +1091,13 @@ internal sealed class WingmanCompanionController
             var distToSlot = Se2DefinitionHelper.DistanceBetween(curWt.Position, desiredSlot.Position);
             var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, anchor, player);
             var verticalDelta = Vector3D.Dot(anchor - curWt.Position, localUp);
+            var escortingVehicle = player.PilotedGrid is not null;
+            var isIndoorsOrCave = !escortingVehicle &&
+                                  Se2DefinitionHelper.HasOverheadCover(serverSession, anchor, localUp, maxCeilingMeters: 16.0);
 
-            // Detect navmesh / terrain stall when trying to reach player
-            if (distToSlot > 10.0)
+            // Detect navmesh / terrain / doorway stall when trying to reach player
+            var stallDistanceThreshold = isIndoorsOrCave ? 5.0 : 10.0;
+            if (distToSlot > stallDistanceThreshold)
             {
                 var movedSinceLastTick = w.LastSamplePos.HasValue
                     ? Se2DefinitionHelper.DistanceBetween(curWt.Position, w.LastSamplePos.Value)
@@ -1099,57 +1111,94 @@ internal sealed class WingmanCompanionController
 
             w.LastSamplePos = curWt.Position;
 
-            // Check Jetpack Catch-Up / Orbital Regroup for FollowAndAssist & FieldMedic
-            // Reserve aerial boost for genuinely long distances, tall vertical climbs, or true stalls
-            // so the Wingman runs naturally on foot instead of feeling like an invisible leash.
+            // Check Jetpack Catch-Up / Indoor CQB Regroup for FollowAndAssist & FieldMedic
+            // Outdoors: reserve aerial boost for genuinely long distances, tall climbs, or true stalls.
+            // Indoors / caves: keep her close on your hip and NEVER launch high sky arcs into ceilings/roofs.
             if (_settings.Order is WingmanOrderMode.FollowAndAssist or WingmanOrderMode.FieldMedic)
             {
-                // Long-range anti-strand regroup before AISleepSessionComponent can freeze the companion
-                if (distToAnchor > 85.0)
+                if (isIndoorsOrCave)
                 {
-                    var dropStart = desiredSlot.Position + (localUp * 16.0);
-                    LaunchWingmanJetpackArc(w, i, dropStart, desiredSlot.Position, localUp, durationSeconds: 0.95, arcApexMeters: 2.0, clientSession, now);
-                    continue;
+                    var needsIndoorRegroup =
+                        now >= w.NextJetpackAllowedUtc &&
+                        (distToAnchor > 14.0 ||
+                         (distToSlot > 5.5 && w.StalledTicks >= 4));
+
+                    if (needsIndoorRegroup)
+                    {
+                        var pathBlocked = Se2DefinitionHelper.TryRaycastPhysics(
+                            serverSession,
+                            curWt.Position + (localUp * 1.2),
+                            desiredSlot.Position + (localUp * 1.2),
+                            out _,
+                            out _);
+
+                        if (pathBlocked || distToAnchor > 24.0)
+                        {
+                            // Doorway/wall/cave corner blocked navmesh: crisp floor-snapped CQB reposition into player's room/tunnel.
+                            RepositionWingmanIndoors(w, desiredSlot, localUp, clientSession, now);
+                        }
+                        else
+                        {
+                            // Clear indoor corridor: low-ceiling glide (0.35 m apex) so she stays well below cave/building roofs.
+                            var duration = Math.Clamp(0.40 + (distToSlot * 0.025), 0.40, 0.75);
+                            LaunchWingmanJetpackArc(w, i, curWt.Position, desiredSlot.Position, localUp, duration, arcApexMeters: 0.35, clientSession, now, postArcCooldownSeconds: 3.0);
+                        }
+
+                        continue;
+                    }
                 }
-
-                var escortingVehicle = player.PilotedGrid is not null;
-                var jetpackCatchUpThreshold = escortingVehicle ? 26.0 : 42.0;
-                var stallThresholdTicks = escortingVehicle ? 4 : 8;
-                var needsJetpackBoost =
-                    now >= w.NextJetpackAllowedUtc &&
-                    ((verticalDelta > 4.5 && distToAnchor > 10.0) ||
-                     distToAnchor > jetpackCatchUpThreshold ||
-                     (distToSlot > 12.0 && w.StalledTicks >= stallThresholdTicks));
-
-                if (needsJetpackBoost)
+                else
                 {
-                    var duration = Math.Clamp(0.85 + (distToSlot * 0.022), 0.90, 1.70);
-                    var apex = Math.Clamp(4.5 + Math.Max(0.0, verticalDelta * 0.35) + (distToSlot * 0.14), 4.5, 16.0);
-                    var cooldownAfter = escortingVehicle ? 2.75 : 6.0;
-                    LaunchWingmanJetpackArc(w, i, curWt.Position, desiredSlot.Position, localUp, duration, apex, clientSession, now, cooldownAfter);
-                    continue;
+                    // Long-range anti-strand regroup before AISleepSessionComponent can freeze the companion
+                    if (distToAnchor > 85.0)
+                    {
+                        var dropStart = desiredSlot.Position + (localUp * 16.0);
+                        LaunchWingmanJetpackArc(w, i, dropStart, desiredSlot.Position, localUp, durationSeconds: 0.95, arcApexMeters: 2.0, clientSession, now);
+                        continue;
+                    }
+
+                    var jetpackCatchUpThreshold = escortingVehicle ? 26.0 : 42.0;
+                    var stallThresholdTicks = escortingVehicle ? 4 : 8;
+                    var needsJetpackBoost =
+                        now >= w.NextJetpackAllowedUtc &&
+                        ((verticalDelta > 4.5 && distToAnchor > 10.0) ||
+                         distToAnchor > jetpackCatchUpThreshold ||
+                         (distToSlot > 12.0 && w.StalledTicks >= stallThresholdTicks));
+
+                    if (needsJetpackBoost)
+                    {
+                        var duration = Math.Clamp(0.85 + (distToSlot * 0.022), 0.90, 1.70);
+                        var apex = Math.Clamp(4.5 + Math.Max(0.0, verticalDelta * 0.35) + (distToSlot * 0.14), 4.5, 16.0);
+                        var cooldownAfter = escortingVehicle ? 2.75 : 6.0;
+                        LaunchWingmanJetpackArc(w, i, curWt.Position, desiredSlot.Position, localUp, duration, apex, clientSession, now, cooldownAfter);
+                        continue;
+                    }
                 }
             }
 
-            // Ground locomotion with hysteresis: stand calmly in formation near the player instead of pacing
-            // or wandering back toward old smoke/explosion sites; sprint naturally on foot to catch up.
+            // Ground locomotion with hysteresis: tighter CQB follow indoors/caves, natural open spacing outdoors.
+            var moveSlotThreshold = isIndoorsOrCave ? 2.6 : 5.0;
+            var moveAnchorThreshold = isIndoorsOrCave ? 3.6 : 6.5;
+            var stopSlotThreshold = isIndoorsOrCave ? 2.0 : 4.0;
+            var combatTetherDistance = isIndoorsOrCave ? 12.0 : 28.0;
+
             if (nearestHostile is null)
             {
-                if (distToSlot > 5.0 || distToAnchor > 6.5)
+                if (distToSlot > moveSlotThreshold || distToAnchor > moveAnchorThreshold)
                 {
-                    var speed = distToSlot > 12.0 ? MoveSpeed.Sprint : MoveSpeed.Walk;
-                    aiMove?.MoveTo(desiredSlot.Position, true, true, speed, 0f, 2.5f);
+                    var speed = distToSlot > (isIndoorsOrCave ? 6.0 : 12.0) ? MoveSpeed.Sprint : MoveSpeed.Walk;
+                    Se2DefinitionHelper.TryMoveNpcTo(aiMove, desiredSlot.Position, true, true, speed, 0f, isIndoorsOrCave ? 1.5f : 2.5f);
                 }
-                else if (distToSlot <= 4.0)
+                else if (distToSlot <= stopSlotThreshold)
                 {
                     aiMove?.ClearPatrol();
                     aiMove?.Stop();
                 }
             }
-            else if (distToAnchor > 28.0)
+            else if (distToAnchor > combatTetherDistance)
             {
                 // Pull companion back toward player's flank if combat pulls them too far away
-                aiMove?.MoveTo(desiredSlot.Position, true, true, MoveSpeed.Sprint, 0f, 4.0f);
+                Se2DefinitionHelper.TryMoveNpcTo(aiMove, desiredSlot.Position, true, true, MoveSpeed.Sprint, 0f, isIndoorsOrCave ? 2.2f : 4.0f);
             }
         }
     }
@@ -1389,20 +1438,64 @@ internal sealed class WingmanCompanionController
     {
         var sideSign = (slotIndex % 2 == 0) ? 1.0 : -1.0;
         var escortingVehicle = player.PilotedGrid is not null;
+        var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, anchorPos, player);
+        var isIndoorsOrCave = !escortingVehicle &&
+                              Se2DefinitionHelper.HasOverheadCover(serverSession, anchorPos, localUp, maxCeilingMeters: 16.0);
+
         var lateralMeters = escortingVehicle
             ? sideSign * (6.5 + ((slotIndex / 2) * 2.2))
-            : sideSign * (3.2 + ((slotIndex / 2) * 1.8));
+            : isIndoorsOrCave
+                ? sideSign * (1.6 + ((slotIndex / 2) * 0.9))
+                : sideSign * (3.2 + ((slotIndex / 2) * 1.8));
         var foreAftMeters = escortingVehicle
             ? -5.5 - ((slotIndex / 2) * 2.0)
-            : -1.6 - ((slotIndex / 2) * 1.5);
-        var localUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, anchorPos, player);
+            : isIndoorsOrCave
+                ? -1.4 - ((slotIndex / 2) * 1.0)
+                : -1.6 - ((slotIndex / 2) * 1.5);
         var (fwd, right) = Se2DefinitionHelper.BuildTangentFrame(localUp, player.CameraForward);
         var candidatePos = anchorPos + (fwd * foreAftMeters) + (right * lateralMeters);
 
-        // Only snap to planet surface if the player is near the ground (within 4.5 m of terrain);
-        // if the player is standing on an elevated roof/deck or flying with a jetpack, keep the slot at player elevation!
+        // Indoors / caves: keep the formation slot inside the room/tunnel instead of placing it behind a wall.
+        if (isIndoorsOrCave)
+        {
+            var rayOrigin = anchorPos + (localUp * 1.2);
+            if (Se2DefinitionHelper.TryRaycastPhysics(serverSession, rayOrigin, candidatePos + (localUp * 1.2), out var wallHit, out _))
+            {
+                var hitDist = Se2DefinitionHelper.DistanceBetween(rayOrigin, wallHit);
+                var dir = wallHit - rayOrigin;
+                if (hitDist >= 1.5 && dir.Normalize() > 1e-4)
+                {
+                    candidatePos = rayOrigin + (dir * Math.Max(0.9, hitDist - 0.7)) - (localUp * 1.2);
+                }
+                else
+                {
+                    // Side wall is right next to player: tuck directly behind or slightly ahead in the open corridor.
+                    var altBack = anchorPos - (fwd * 1.7);
+                    var altFront = anchorPos + (fwd * 1.8);
+                    candidatePos = !Se2DefinitionHelper.TryRaycastPhysics(serverSession, rayOrigin, altBack + (localUp * 1.2), out _, out _)
+                        ? altBack
+                        : (!Se2DefinitionHelper.TryRaycastPhysics(serverSession, rayOrigin, altFront + (localUp * 1.2), out _, out _)
+                            ? altFront
+                            : anchorPos);
+                }
+            }
+        }
+
+        // Indoors / caves: snap to the actual local floor/grid deck via short downward physics ray.
+        // Outdoors: preserve exact existing terrain snapping so open-world behavior stays unchanged.
         var finalPos = candidatePos;
-        if (Se2DefinitionHelper.TrySnapToPlanetSurface(
+        if (isIndoorsOrCave &&
+            Se2DefinitionHelper.TryRaycastPhysics(
+                serverSession,
+                candidatePos + (localUp * 2.0),
+                candidatePos - (localUp * 4.5),
+                out var indoorFloor,
+                out _))
+        {
+            finalPos = indoorFloor + (localUp * 0.25);
+        }
+        else if (!isIndoorsOrCave &&
+            Se2DefinitionHelper.TrySnapToPlanetSurface(
                 serverSession,
                 candidatePos,
                 anchorPos,
@@ -1414,6 +1507,30 @@ internal sealed class WingmanCompanionController
         }
 
         return Se2DefinitionHelper.CreateOrientedTransform(finalPos, finalPos + fwd * 5.0, localUp);
+    }
+
+    private void RepositionWingmanIndoors(
+        ActiveWingman w,
+        WorldTransform targetSlot,
+        Vector3D localUp,
+        Session? clientSession,
+        DateTime now)
+    {
+        w.NextJetpackAllowedUtc = now.AddSeconds(3.5);
+        w.StalledTicks = 0;
+
+        var aiMove = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(w.Entity);
+        aiMove?.Stop();
+
+        var wtComp = Se2DefinitionHelper.FindComponentOnEntity<WorldTransformComponent>(w.Entity);
+        if (wtComp is not null)
+        {
+            wtComp.WorldTransform = targetSlot;
+            w.LastSamplePos = targetSlot.Position;
+        }
+
+        _smokeAndWeather.SpawnFlashBurst(clientSession, targetSlot.Position + (localUp * 0.6), Quaternion.Identity);
+        Se2DefinitionHelper.TryMoveNpcTo(aiMove, targetSlot.Position, true, true, MoveSpeed.Walk, 0f, 1.5f);
     }
 
     private void CancelJetpackArcFor(Entity wingmanEntity)
@@ -1530,7 +1647,7 @@ internal sealed class WingmanCompanionController
             {
                 arc.Wingman.LastSamplePos = arc.TargetPos;
                 var aiMove = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(arc.Wingman.Entity);
-                aiMove?.MoveTo(arc.TargetPos, true, true, MoveSpeed.Walk, 0f, 1.8f);
+                Se2DefinitionHelper.TryMoveNpcTo(aiMove, arc.TargetPos, true, true, MoveSpeed.Walk, 0f, 1.8f);
                 _activeJetpackArcs.RemoveAt(i);
             }
         }
@@ -1569,6 +1686,7 @@ internal sealed class WingmanCompanionController
         {
             var cd = Math.Clamp(_settings.RespawnCooldownSeconds.Resolve(rng ?? Random.Shared), 5.0, 600.0);
             _respawnAllowedAtUtc = DateTime.UtcNow.AddSeconds(cd);
+            BridgeDiagnosticsLogger.Info("Wingman", $"Wingman downed; auto-respawning in {cd:F0}s.");
         }
     }
 

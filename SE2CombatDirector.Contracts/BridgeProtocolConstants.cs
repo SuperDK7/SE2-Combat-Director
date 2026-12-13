@@ -94,5 +94,6 @@ public static class BridgeProtocolConstants
         public const string StartWarDemo = "start-war-demo";
         public const string StopWarDemo = "stop-war-demo";
         public const string GrantPlayerLoadout = "grant-player-loadout";
+        public const string ClearAllPrevious = "clear-all-previous";
     }
 }

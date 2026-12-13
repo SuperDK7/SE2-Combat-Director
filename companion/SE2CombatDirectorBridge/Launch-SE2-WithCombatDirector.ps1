@@ -16,7 +16,7 @@ if (!(Test-Path $rootLauncher)) {
 }
 
 & $rootLauncher `
-    -Mode "PluginOnly" `
+    -Mode "Direct" `
     -SE2InstallDir $SE2InstallDir `
     -Configuration $Configuration `
     -NoBuild:$NoBuild `

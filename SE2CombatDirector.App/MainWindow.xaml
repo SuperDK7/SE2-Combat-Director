@@ -521,11 +521,11 @@
                                            Style="{StaticResource SecondaryLabelStyle}"
                                            TextWrapping="Wrap"
                                            Margin="0,0,0,4" />
-                                <TextBlock Text="3. Load a Survival world (or enable Creative worlds in Squads &amp; Modes). SE2 always starts in Vanilla Standby — click Apply Live or WAR DEMO when you want Combat Director active!"
+                                <TextBlock Text="3. Load a Survival world (or enable Creative worlds). Press F3 inside SE2 anytime for the native In-Game Tactical Menu (Buffs, Loadout, WAR DEMO, Clean Slate, Actions &amp; NPC Counts), or use Ctrl+Alt+F8..F12 hotkeys!"
                                            Style="{StaticResource SecondaryLabelStyle}"
                                            TextWrapping="Wrap"
                                            Margin="0,0,0,4" />
-                                <TextBlock Text="4. 100% Save-Safe: Want vanilla SE2 back? Click Reset Standard, or simply close SE2 and launch it normally from Steam."
+                                <TextBlock Text="4. 100% Save-Safe: Changes sync live between the in-game menu and this Control Panel. Want vanilla SE2 back? Click Reset Standard (or press Ctrl+Alt+F12), or close SE2 and launch normally from Steam."
                                            Style="{StaticResource MutedLabelStyle}"
                                            TextWrapping="Wrap"
                                            Margin="0,0,0,10" />

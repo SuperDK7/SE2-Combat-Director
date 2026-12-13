@@ -54,6 +54,7 @@ internal sealed class SmokeAndWeatherDirector
     private readonly List<TrackedSmokeCloud> _activeSmokeClouds = new();
     private readonly List<TrackedEffect> _activeAuxiliaryEffects = new();
     private readonly List<ParticleEffectHandle> _activeMeltdownAftermathEffects = new();
+    private readonly List<ParticleEffectHandle> _dyingHandles = new();
     private readonly HashSet<Entity> _smokeOccludedNpcs = new();
 
     private SmokeAndWeatherSettings _settings = new();
@@ -1090,25 +1091,59 @@ internal sealed class SmokeAndWeatherDirector
         }
     }
 
-    public int RemoveAllSmokeAndEffects(Session? serverSession)
+    /// <summary>
+    /// Immediately stops and disposes every active and deferred-dying client <see cref="ParticleEffectHandle"/>
+    /// before <c>GameClient</c> begins <see cref="Session.Dispose"/> so <c>ParticleEffectsSessionComponent._activeLoopedEffects</c>
+    /// is empty and zero explicit-lifetime Render12 particle children remain attached to unloading <c>RootEntity</c> parents.
+    /// </summary>
+    public int DisposeAllClientParticlesImmediate()
     {
         var removed = 0;
-        foreach (var cloud in _activeSmokeClouds)
+        for (var i = 0; i < _activeSmokeClouds.Count; i++)
         {
-            DisposeEffectNow(cloud.Handle);
-            removed++;
+            if (DisposeEffectNow(_activeSmokeClouds[i].Handle))
+            {
+                removed++;
+            }
         }
 
         _activeSmokeClouds.Clear();
 
-        foreach (var fx in _activeAuxiliaryEffects)
+        for (var i = 0; i < _activeAuxiliaryEffects.Count; i++)
         {
-            DisposeEffectNow(fx.Handle);
-            removed++;
+            if (DisposeEffectNow(_activeAuxiliaryEffects[i].Handle))
+            {
+                removed++;
+            }
         }
 
         _activeAuxiliaryEffects.Clear();
+
+        for (var i = 0; i < _activeMeltdownAftermathEffects.Count; i++)
+        {
+            if (DisposeEffectNow(_activeMeltdownAftermathEffects[i]))
+            {
+                removed++;
+            }
+        }
+
         _activeMeltdownAftermathEffects.Clear();
+
+        for (var i = 0; i < _dyingHandles.Count; i++)
+        {
+            if (DisposeEffectNow(_dyingHandles[i]))
+            {
+                removed++;
+            }
+        }
+
+        _dyingHandles.Clear();
+        return removed;
+    }
+
+    public int RemoveAllSmokeAndEffects(Session? serverSession)
+    {
+        var removed = DisposeAllClientParticlesImmediate();
         RestoreMeltdownLongRangeParticleVisibility();
         _smokeOccludedNpcs.Clear();
         _npcPatcher.ClearAllTemporaryPerceptionOverrides("smoke", serverSession);
@@ -1520,7 +1555,10 @@ internal sealed class SmokeAndWeatherDirector
                     if (entry.Key is PrefabDefinition p && entry.Value is float w && w > 0f)
                     {
                         var mapped = MapPrefabGuidToMode(p.Guid);
-                        if (mapped != WeatherDirectiveMode.Off && !candidates.Contains(mapped))
+                        // Exclude destructive MeteorShower from Random storm rolls so random storms in Complete Chaos
+                        // and WAR DEMO never smash player grids or descending supply drops with physics meteors.
+                        if (mapped is not WeatherDirectiveMode.Off and not WeatherDirectiveMode.MeteorShower &&
+                            !candidates.Contains(mapped))
                         {
                             candidates.Add(mapped);
                         }
@@ -1538,7 +1576,8 @@ internal sealed class SmokeAndWeatherDirector
                         if (entry.Key is PrefabDefinition p && entry.Value is float w && w > 0f)
                         {
                             var mapped = MapPrefabGuidToMode(p.Guid);
-                            if (mapped != WeatherDirectiveMode.Off && !candidates.Contains(mapped))
+                            if (mapped is not WeatherDirectiveMode.Off and not WeatherDirectiveMode.MeteorShower &&
+                                !candidates.Contains(mapped))
                             {
                                 candidates.Add(mapped);
                             }
@@ -1559,8 +1598,7 @@ internal sealed class SmokeAndWeatherDirector
             WeatherDirectiveMode.DenseRain,
             WeatherDirectiveMode.Snow,
             WeatherDirectiveMode.Snowstorm,
-            WeatherDirectiveMode.Sandstorm,
-            WeatherDirectiveMode.MeteorShower
+            WeatherDirectiveMode.Sandstorm
         ];
         return fallbackPool[rng.Next(fallbackPool.Length)];
     }
@@ -1622,7 +1660,7 @@ internal sealed class SmokeAndWeatherDirector
         float velocityMultiplier = 1.0f,
         ColorSRGB? colorOverride = null)
     {
-        if (clientSession is null) return null;
+        if (clientSession is null || clientSession.IsUnloading) return null;
         var particles = Se2WorldContextScanner.TryFindComponent<ParticleEffectsSessionComponent>(clientSession);
         var dm = Singleton<DefinitionManager>.Instance;
         var def = Se2DefinitionHelper.TryGetDef<ParticleEffectBaseDefinition>(dm, effectGuid);
@@ -1680,29 +1718,53 @@ internal sealed class SmokeAndWeatherDirector
                 _activeAuxiliaryEffects.RemoveAt(i);
             }
         }
+
+        for (var i = _dyingHandles.Count - 1; i >= 0; i--)
+        {
+            if (_dyingHandles[i].IsDisposed)
+            {
+                _dyingHandles.RemoveAt(i);
+            }
+        }
     }
 
-    private static void StopAndDisposeGracefully(ParticleEffectHandle handle)
+    private void StopAndDisposeGracefully(ParticleEffectHandle handle)
     {
         try
         {
+            if (handle.IsDisposed)
+            {
+                return;
+            }
+
             handle.StopEmitting(killParticles: false);
             handle.DisposeAfterParticlesDie();
+            if (!handle.IsDisposed && !_dyingHandles.Contains(handle))
+            {
+                _dyingHandles.Add(handle);
+            }
         }
         catch
         {
         }
     }
 
-    private static void DisposeEffectNow(ParticleEffectHandle handle)
+    private static bool DisposeEffectNow(ParticleEffectHandle handle)
     {
         try
         {
+            if (handle.IsDisposed)
+            {
+                return false;
+            }
+
             handle.StopEmitting(killParticles: true);
             handle.Dispose(removeFromPool: true);
+            return true;
         }
         catch
         {
+            return false;
         }
     }
 

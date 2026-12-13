@@ -305,7 +305,7 @@ internal sealed class BaseEscalationAndSabotageDirector
                     OnSpawned: entity =>
                     {
                         var move = Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(entity);
-                        move?.MoveTo(baseCenter.Value + (localUp * 6.0), true, true, MoveSpeed.Run, 0f, 3.0f);
+                        Se2DefinitionHelper.TryMoveNpcTo(move, baseCenter.Value + (localUp * 6.0), true, true, MoveSpeed.Run, 0f, 3.0f);
                     });
                 _npcPatcher.EnqueueDirectedSpawns([req], serverSession, evictAmbientIfFull: false);
                 _smokeAndWeather.SpawnArrivalSmokeAndFlare(clientSession, wt.Position, wt.Orientation);

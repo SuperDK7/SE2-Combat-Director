@@ -217,6 +217,14 @@ internal sealed class PlayerDefinitionPatcher
 
         if (Math.Abs(desiredMax - baseMax) < 0.01f && Math.Abs(statDef.MaxValue - baseMax) < 0.01f)
         {
+            // Even when desiredMax equals vanilla baseMax (e.g. after VanillaDefinitionSnapshotStore.RestoreAll()
+            // already restored StatDefinition.MaxValue back to 100), clamp any previously elevated live character
+            // stat value (such as 650 HP) down to desiredMax so extra HP never lingers on the player character.
+            if (playerStats is not null && playerStats.TryGetStat(statDef) is { } vanillaStatData && vanillaStatData.Value > desiredMax + 0.01f)
+            {
+                playerStats.TrySetValue(statDef, desiredMax, ignoreCreative: true);
+            }
+
             return;
         }
 
@@ -643,6 +651,46 @@ internal sealed class PlayerDefinitionPatcher
         if (gun is not null)
         {
             SyncLiveRiflesInSession(server, gun);
+        }
+
+        if (server is not null && !server.IsUnloading && dm is not null)
+        {
+            ClampLivePlayerStatsToDefinitions(server, dm);
+        }
+    }
+
+    private static void ClampLivePlayerStatsToDefinitions(Session serverSession, DefinitionManager dm)
+    {
+        try
+        {
+            var playerChar = Se2DefinitionHelper.FindServerPlayerCharacter(serverSession, clientPlayerPosition: null);
+            var playerStats = playerChar is not null
+                ? Se2DefinitionHelper.FindComponentOnEntity<StatCollectionComponent>(playerChar)
+                : null;
+            if (playerStats is null)
+            {
+                return;
+            }
+
+            Guid[] statGuids =
+            [
+                Se2DefinitionHelper.VanillaGuids.PlayerHealthStat,
+                Se2DefinitionHelper.VanillaGuids.HydrogenStat,
+                Se2DefinitionHelper.VanillaGuids.OxygenStat,
+                Se2DefinitionHelper.VanillaGuids.EnergyStat
+            ];
+            foreach (var guid in statGuids)
+            {
+                if (Se2DefinitionHelper.TryGetDef<StatDefinition>(dm, guid) is { } statDef &&
+                    playerStats.TryGetStat(statDef) is { } statData &&
+                    statData.Value > statDef.MaxValue + 0.01f)
+                {
+                    playerStats.TrySetValue(statDef, statDef.MaxValue, ignoreCreative: true);
+                }
+            }
+        }
+        catch
+        {
         }
     }
 

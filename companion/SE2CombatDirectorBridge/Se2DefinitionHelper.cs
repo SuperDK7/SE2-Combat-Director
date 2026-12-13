@@ -17,17 +17,22 @@ using Keen.Game2.Simulation.WorldObjects.Characters.BackpackMalfunction;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
 using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.Game2.Simulation.WorldObjects.Shared;
+using Keen.VRage.AI.BehaviorTree.Blackboard;
 using Keen.VRage.AI.BehaviorTree.Components;
 using Keen.VRage.AI.Perception;
 using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Components;
 using Keen.VRage.Core.Game.Definitions;
+using Keen.VRage.Core.Game.GameSystems.Queries;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS;
 using Keen.VRage.DCS.Components;
 using Keen.VRage.Library.Definitions;
 using Keen.VRage.Library.Mathematics;
+using Keen.VRage.Library.Memory;
 using Keen.VRage.Library.Utils;
+using Keen.VRage.Physics;
+using Keen.VRage.Physics.Queries;
 using Keen.VRage.Voxels.Components;
 using SE2CombatDirector.Contracts;
 using SE2CombatDirector.Contracts.Profiles;
@@ -203,6 +208,7 @@ internal static class Se2DefinitionHelper
         public static readonly Guid PatrolAndRestBt = new("eed52698-0074-4aaa-85b9-399b84a44921");
         public static readonly Guid StandardFightBt = new("a5a6036a-451e-49e0-abe5-c608091df9ad");
         public static readonly Guid StaticGuardBt = new("790f3c85-b5c6-4836-a675-d9a9bbb1d402");
+        public static readonly Guid FtueNpcBarkDialog = new("7672f901-3683-48f6-9e83-123bea8d0382");
         public static readonly Guid AlertStateSubtreeBt = new("49fb8089-7ed4-4d80-ba79-b054b789e684");
         public static readonly Guid BoatmanPatrolAndRestBt = new("60a2887f-675c-4d62-b66a-4483d90fd63e");
         public static readonly Guid BoatmanAlertStateSubtreeBt = new("d9a3198d-7a34-4eea-a203-f06a30964415");
@@ -1300,6 +1306,70 @@ internal static class Se2DefinitionHelper
         return new WorldTransform(spawnPosition, orient);
     }
 
+    public static bool TryRaycastPhysics(
+        Session? serverSession,
+        Vector3D fromPos,
+        Vector3D toPos,
+        out Vector3D hitPosition,
+        out Vector3 hitNormal)
+    {
+        hitPosition = toPos;
+        hitNormal = Vector3.Up;
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return false;
+        }
+
+        if (DistanceBetween(fromPos, toPos) < 0.05)
+        {
+            return false;
+        }
+
+        try
+        {
+            var physics = Se2WorldContextScanner.TryFindComponent<IPhysics>(serverSession);
+            if (physics is null)
+            {
+                return false;
+            }
+
+            using var hits = new Buffer<SweepQueryHit>(4, Allocator.Pool, "SE2CD_SpawnRay");
+            var args = RayCastArgs.CreateFromTo(fromPos, toPos);
+            try
+            {
+                physics.CastRay(hits.GetReference(), in args, CollisionPreset.Closest);
+                if (hits.Count > 0)
+                {
+                    var hit = hits[0];
+                    hitPosition = hit.Position;
+                    hitNormal = hit.Normal;
+                    return true;
+                }
+
+                return false;
+            }
+            finally
+            {
+                args.Dispose();
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool HasOverheadCover(
+        Session? serverSession,
+        Vector3D worldPosition,
+        Vector3D localUp,
+        double maxCeilingMeters = 24.0)
+    {
+        var start = worldPosition + localUp * 1.6;
+        var end = worldPosition + localUp * Math.Max(4.0, maxCeilingMeters);
+        return TryRaycastPhysics(serverSession, start, end, out _, out _);
+    }
+
     public static WorldTransform ComputeSurfaceAlignedTransform(
         Session? serverSession,
         Se2WorldContextScanner.PlayerContextInfo player,
@@ -1313,17 +1383,91 @@ internal static class Se2DefinitionHelper
         var anchorUp = ResolveLocalUpAtPosition(serverSession, anchorPos, player);
         var (tangentFwd, tangentRight) = BuildTangentFrame(anchorUp, preferredForward ?? player.CameraForward);
         var candidatePos = anchorPos + tangentFwd * offsetX + tangentRight * offsetZ;
+        var isSheltered = HasOverheadCover(serverSession, anchorPos, anchorUp);
+
+        // Cave / indoor wall clearance: ONLY pull spawns inward when actually under overhead cover (cave/building/overhang),
+        // so outdoor hillside slopes never falsely pull open-world spawns right next to the player.
+        if (isSheltered)
+        {
+            var rayOrigin = anchorPos + anchorUp * 1.4;
+            var rayTarget = candidatePos + anchorUp * 1.4;
+            if (TryRaycastPhysics(serverSession, rayOrigin, rayTarget, out var wallHit, out _))
+            {
+                var hitDist = DistanceBetween(rayOrigin, wallHit);
+                if (hitDist >= 6.5)
+                {
+                    var dir = wallHit - rayOrigin;
+                    if (dir.Normalize() > 1e-4)
+                    {
+                        candidatePos = rayOrigin + dir * Math.Max(4.0, hitDist - 2.5) - anchorUp * 1.4;
+                    }
+                }
+                else
+                {
+                    var fwdDist = Math.Clamp(Math.Sqrt(offsetX * offsetX + offsetZ * offsetZ), 12.0, 26.0);
+                    var lateral = Math.Clamp(offsetZ * 0.35, -8.0, 8.0);
+                    var altCandidate = anchorPos + tangentFwd * fwdDist + tangentRight * lateral;
+                    var altTarget = altCandidate + anchorUp * 1.4;
+                    if (TryRaycastPhysics(serverSession, rayOrigin, altTarget, out var altWallHit, out _))
+                    {
+                        var altDist = DistanceBetween(rayOrigin, altWallHit);
+                        var altDir = altWallHit - rayOrigin;
+                        if (altDist >= 5.0 && altDir.Normalize() > 1e-4)
+                        {
+                            candidatePos = rayOrigin + altDir * Math.Max(3.5, altDist - 2.2) - anchorUp * 1.4;
+                        }
+                        else
+                        {
+                            candidatePos = anchorPos + tangentFwd * 6.0;
+                        }
+                    }
+                    else
+                    {
+                        candidatePos = altCandidate;
+                    }
+                }
+            }
+        }
+
         var localUp = ResolveLocalUpAtPosition(serverSession, candidatePos, player);
 
-        var groundPos = TrySnapToPlanetSurface(
+        // Indoors/caves: snap to the local cave floor/deck via short downward physics ray (never up onto a mountain roof).
+        // Outdoors: snap to the planet surface at the full requested horizontal distance.
+        Vector3D groundPos;
+        if (isSheltered)
+        {
+            groundPos = TryRaycastPhysics(
+                serverSession,
+                candidatePos + localUp * 5.0,
+                candidatePos - localUp * 16.0,
+                out var floorHit,
+                out _)
+                ? floorHit
+                : candidatePos;
+        }
+        else if (TrySnapToPlanetSurface(
             serverSession,
             candidatePos,
             anchorPos,
             localUp,
-            maxVerticalDeltaMeters: 120.0,
-            out var snapped)
-            ? snapped
-            : candidatePos;
+            maxVerticalDeltaMeters: 60.0,
+            out var snapped))
+        {
+            groundPos = snapped;
+        }
+        else if (TryRaycastPhysics(
+            serverSession,
+            candidatePos + localUp * 12.0,
+            candidatePos - localUp * 24.0,
+            out var outdoorFloorHit,
+            out _))
+        {
+            groundPos = outdoorFloorHit;
+        }
+        else
+        {
+            groundPos = candidatePos;
+        }
 
         return CreateOrientedTransform(groundPos + localUp * heightAboveSurface, faceTargetPos, localUp);
     }
@@ -1675,6 +1819,95 @@ internal static class Se2DefinitionHelper
         }
 
         return null;
+    }
+
+    private static readonly FieldInfo? AiMovementControllerField =
+        typeof(AIMovementComponent).GetField("_controller", BindingFlags.NonPublic | BindingFlags.Instance);
+
+    public static bool TryMoveNpcTo(
+        AIMovementComponent? aiMove,
+        Vector3D destination,
+        bool useStopDistance,
+        bool allowPartialPath,
+        MoveSpeed speed,
+        float customSpeed,
+        float arriveDistance)
+    {
+        if (aiMove is null || !IsEntityActive(aiMove.Entity))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (AiMovementControllerField is not null && AiMovementControllerField.GetValue(aiMove) is null)
+            {
+                return false;
+            }
+
+            aiMove.MoveTo(destination, useStopDistance, allowPartialPath, speed, customSpeed, arriveDistance);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static readonly FieldInfo? PendingTreeBlackboardField =
+        typeof(BehaviorTreeComponent).GetField(
+            "PendingTreeBlackboard",
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+
+    private static readonly FieldInfo? PendingEntityBlackboardField =
+        typeof(BehaviorTreeComponent).GetField(
+            "PendingEntityBlackboard",
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+
+    /// <summary>
+    /// Marks <c>ftue_bark_played</c> on an NPC's <see cref="BehaviorTreeComponent"/> blackboards and stops any active
+    /// <c>FTUENPC_Bark.def</c> line on <see cref="NPCDialogComponent"/>. In SE2 4.1.1.32+, Keen repurposed
+    /// <c>StandardFight.def</c> for the first FTUE Renegade with a 16-second male grinder tutorial monologue
+    /// (<c>event:/Dialog/NPCBarks/FTUENPCBark</c>) gated by <c>BlackboardCheckNode("ftue_bark_played", NotExists)</c>.
+    /// </summary>
+    public static void SuppressFtueBarkOnNpc(Entity? npcCharacter)
+    {
+        if (npcCharacter is null || !IsEntityActive(npcCharacter))
+        {
+            return;
+        }
+
+        try
+        {
+            var btComp = FindComponentOnEntity<BehaviorTreeComponent>(npcCharacter);
+            if (btComp is not null)
+            {
+                var strId = StringId.Get("ftue_bark_played");
+                var key = new BlackboardKey(strId);
+                btComp.TreeBlackboard?.Set(key, string.Empty);
+                btComp.EntityBlackboard?.Set(key, string.Empty);
+
+                if (PendingTreeBlackboardField?.GetValue(btComp) is IDictionary<StringId, object> pendingTree)
+                {
+                    pendingTree[strId] = string.Empty;
+                }
+
+                if (PendingEntityBlackboardField?.GetValue(btComp) is IDictionary<StringId, object> pendingEntity)
+                {
+                    pendingEntity[strId] = string.Empty;
+                }
+            }
+
+            var dialogComp = FindComponentOnEntity<NPCDialogComponent>(npcCharacter);
+            if (dialogComp is { IsBarking: true, CurrentBark: { } activeBark } &&
+                activeBark.Guid == VanillaGuids.FtueNpcBarkDialog)
+            {
+                dialogComp.StopBark();
+            }
+        }
+        catch
+        {
+        }
     }
 
     public static double DistanceBetween(Vector3D a, Vector3D b)

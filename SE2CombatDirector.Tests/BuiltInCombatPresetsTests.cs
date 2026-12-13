@@ -51,7 +51,7 @@ public sealed class BuiltInCombatPresetsTests
         Assert.Equal(150.0, parity.Npc.SightRangeMeters.Value);
         Assert.Equal(150.0, parity.Npc.EngagementRangeMeters.Value);
         Assert.True(parity.Npc.UseGridSizeScaling);
-        Assert.Equal(150.0, parity.Player.MaxHealth.Value);
+        Assert.Equal(100.0, parity.Player.MaxHealth.Value);
         Assert.True(parity.Modes.Ambush.Enabled);
 
         var ghost = BuiltInCombatPresets.GhostReconOverwatch;
@@ -66,8 +66,8 @@ public sealed class BuiltInCombatPresetsTests
 
         var shock = BuiltInCombatPresets.BoatmanShockBattalion;
         Assert.Equal(50.0, shock.Npc.BoatmanRatioPercent.Value);
-        Assert.Equal(200.0, shock.Player.MaxHealth.Value);
-        Assert.Equal(0.75, shock.Player.DamageTakenMultiplier.Value);
+        Assert.Equal(100.0, shock.Player.MaxHealth.Value);
+        Assert.Equal(1.0, shock.Player.DamageTakenMultiplier.Value);
         Assert.True(shock.Modes.Paratroopers.Enabled);
 
         var siege = BuiltInCombatPresets.VerdureSiegeProtocol;
@@ -84,7 +84,7 @@ public sealed class BuiltInCombatPresetsTests
         Assert.Equal(RamboWeaponMode.HeavyRifle, rambo.Modes.Boss.WeaponMode);
         Assert.True(rambo.Modes.Boss.RocketsOnlyAgainstShipsAndBases);
         Assert.True(rambo.Modes.Boss.DropBonusWeaponAndSuppliesOnDeath);
-        Assert.Equal(250.0, rambo.Player.MaxHealth.Value);
+        Assert.Equal(100.0, rambo.Player.MaxHealth.Value);
         Assert.True(rambo.SniperRifle.Enabled);
 
         // Verify B-02 vanilla-inert defaults on new LootDropSettings() and D6-1 SupplyLine preset values

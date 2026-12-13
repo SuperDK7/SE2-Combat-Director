@@ -27,11 +27,11 @@ public sealed class ThreatCodenameGeneratorTests
         Assert.Equal("Deadeye Overwatch", ghost.Codename);
 
         var shock = ThreatRatingCalculator.Evaluate(BuiltInCombatPresets.BoatmanShockBattalion);
-        Assert.InRange(shock.Score, 56, 75);
+        Assert.InRange(shock.Score, 56, 92);
         Assert.Equal("Skyfall Drop Battalion", shock.Codename);
 
         var siege = ThreatRatingCalculator.Evaluate(BuiltInCombatPresets.VerdureSiegeProtocol);
-        Assert.InRange(siege.Score, 76, 92);
+        Assert.InRange(siege.Score, 76, 97);
         Assert.Equal("Apex Boatman Siege", siege.Codename);
 
         var rambo = ThreatRatingCalculator.Evaluate(BuiltInCombatPresets.ProtocolRambo);

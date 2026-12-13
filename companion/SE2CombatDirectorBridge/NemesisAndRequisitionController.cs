@@ -398,6 +398,7 @@ internal sealed class NemesisAndRequisitionController
         }
 
         _activeNemesisEntity = spawned.Character;
+        Se2DefinitionHelper.SuppressFtueBarkOnNpc(spawned.Character);
         _activeNemesisRecord = rival;
         _retreatingUntilUtc = null;
 
@@ -433,8 +434,14 @@ internal sealed class NemesisAndRequisitionController
             if (away.Normalize() > 1e-3)
             {
                 var retreatPos = wt.Position + away * 85.0;
-                Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(_activeNemesisEntity)?
-                    .MoveTo(retreatPos, false, true, MoveSpeed.Sprint, 0f, 3f);
+                Se2DefinitionHelper.TryMoveNpcTo(
+                    Se2DefinitionHelper.FindComponentOnEntity<AIMovementComponent>(_activeNemesisEntity),
+                    retreatPos,
+                    false,
+                    true,
+                    MoveSpeed.Sprint,
+                    0f,
+                    3f);
             }
         }
 

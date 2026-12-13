@@ -221,6 +221,16 @@ internal sealed class WaveDirector
         var formation = overrideFormation ?? _settings.Formation;
         var minR = Math.Clamp(overrideMinRadius ?? _settings.SpawnMinRadiusMeters, 15.0, 250.0);
         var maxR = Math.Clamp(overrideMaxRadius ?? _settings.SpawnMaxRadiusMeters, minR + 5.0, 350.0);
+
+        // If the anchor is inside a cave or under a mountainside overhang, pull wide outdoor wave radii
+        // in close so squads breach inside visible range instead of spawning over the ridge.
+        var anchorUp = Se2DefinitionHelper.ResolveLocalUpAtPosition(serverSession, anchorPos, player);
+        if (Se2DefinitionHelper.HasOverheadCover(serverSession, anchorPos, anchorUp))
+        {
+            minR = Math.Min(minR, 16.0);
+            maxR = Math.Clamp(maxR, minR + 4.0, 30.0);
+        }
+
         var approachBearing = rng.NextDouble() * (2.0 * Math.PI);
 
         var offsets = CombatDirectorMath.ComputeWaveSpawnOffsets(

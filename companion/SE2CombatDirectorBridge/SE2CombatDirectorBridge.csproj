@@ -8,25 +8,52 @@
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <Deterministic>true</Deterministic>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
+    <PathMap Condition="'$(Configuration)' == 'Release'">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..'))=/_/SE2-Combat-Director</PathMap>
 
     <!-- Local Steam SE2 installation directory (never committed/vendored) -->
+    <SE2InstallDir Condition="'$(SE2InstallDir)' == '' And '$(SE2Dir)' != ''">$(SE2Dir)</SE2InstallDir>
+    <SE2InstallDir Condition="'$(SE2InstallDir)' == '' And '$(SE2Path)' != ''">$(SE2Path)</SE2InstallDir>
+    <SE2InstallDir Condition="'$(SE2InstallDir)' == '' And '$(SpaceEngineers2Dir)' != ''">$(SpaceEngineers2Dir)</SE2InstallDir>
     <SE2InstallDir Condition="'$(SE2InstallDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers2</SE2InstallDir>
-    <SE2Game2Dir>$(SE2InstallDir)\Game2</SE2Game2Dir>
+
+    <!--
+      Resolve the SE2 Game2 managed assemblies directory cleanly for both local Steam installs
+      and remote Windows/Linux plugin builders (such as se2pl.dev, which passes Game2Dir / Game2 / SE2Bin / SE2Dir).
+    -->
+    <SE2Game2Dir Condition="'$(SE2Game2Dir)' == '' And '$(Game2Dir)' != ''">$(Game2Dir)</SE2Game2Dir>
+    <SE2Game2Dir Condition="'$(SE2Game2Dir)' == '' And '$(Game2)' != ''">$(Game2)</SE2Game2Dir>
+    <SE2Game2Dir Condition="'$(SE2Game2Dir)' == '' And '$(SE2Bin)' != ''">$(SE2Bin)</SE2Game2Dir>
+    <SE2Game2Dir Condition="'$(SE2Game2Dir)' == '' And '$(SE2BinDir)' != ''">$(SE2BinDir)</SE2Game2Dir>
+    <SE2Game2Dir Condition="'$(SE2Game2Dir)' == '' And Exists('$(SE2InstallDir)/VRage.Core.dll')">$(SE2InstallDir)</SE2Game2Dir>
+    <SE2Game2Dir Condition="'$(SE2Game2Dir)' == ''">$([System.IO.Path]::Combine('$(SE2InstallDir)', 'Game2'))</SE2Game2Dir>
+    <SE2Game2Dir>$(SE2Game2Dir.TrimEnd('\').TrimEnd('/'))</SE2Game2Dir>
 
     <!--
       SE2-ProtoBridge-Core (source-only kit, compiled INTO this assembly: no extra DLL).
-      Sibling checkout by default; override with -p:SE2ProtoBridgeCoreDir=... (or point it at a git submodule).
+      Vendored in-repo at companion\SE2ProtoBridgeCore\ so single-repo builds (such as se2pl.dev)
+      succeed without external sibling checkouts; override with -p:SE2ProtoBridgeCoreDir=... when needed.
       This project declares its own Keen references below, so the kit's base references are switched off.
       The kit's TreatWarningsAsErrors default is relaxed to keep this repo's existing warning policy unchanged.
     -->
-    <SE2ProtoBridgeCoreDir Condition="'$(SE2ProtoBridgeCoreDir)' == ''">$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..\..\..\SE2-ProtoBridge-Core'))</SE2ProtoBridgeCoreDir>
+    <SE2ProtoBridgeCoreDir Condition="'$(SE2ProtoBridgeCoreDir)' == ''">$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..\SE2ProtoBridgeCore'))</SE2ProtoBridgeCoreDir>
     <SE2ProtoBridgeIncludeBaseKeenRefs>false</SE2ProtoBridgeIncludeBaseKeenRefs>
     <SE2ProtoBridgeLenientWarnings>true</SE2ProtoBridgeLenientWarnings>
     <AnalysisLevel>latest</AnalysisLevel>
+
+    <!-- Exclude dev-only Phase0SpikeRunner.cs from Release builds unless explicitly opted in. -->
+    <IncludePhase0Spike Condition="'$(IncludePhase0Spike)' == '' And '$(Configuration)' == 'Debug'">true</IncludePhase0Spike>
+    <DefineConstants Condition="'$(IncludePhase0Spike)' == 'true'">$(DefineConstants);INCLUDE_PHASE0_SPIKE</DefineConstants>
   </PropertyGroup>
 
+  <ItemGroup Condition="'$(IncludePhase0Spike)' != 'true'">
+    <Compile Remove="Phase0SpikeRunner.cs" />
+  </ItemGroup>
+
   <Target Name="ValidateProtoBridgeCoreDir" BeforeTargets="BeforeBuild" Condition="!Exists('$(SE2ProtoBridgeCoreDir)build\SE2ProtoBridgeCore.props')">
-    <Error Text="SE2-ProtoBridge-Core was not found at '$(SE2ProtoBridgeCoreDir)'. Clone it next to this repository or pass -p:SE2ProtoBridgeCoreDir=&quot;C:\path\to\SE2-ProtoBridge-Core&quot;." />
+    <Error Text="SE2-ProtoBridge-Core was not found at '$(SE2ProtoBridgeCoreDir)'. Run Sync-ProtoBridgeCore.ps1 or pass -p:SE2ProtoBridgeCoreDir=&quot;C:\path\to\SE2-ProtoBridge-Core&quot;." />
   </Target>
 
   <Import Project="$(SE2ProtoBridgeCoreDir)build\SE2ProtoBridgeCore.props" Condition="Exists('$(SE2ProtoBridgeCoreDir)build\SE2ProtoBridgeCore.props')" />
@@ -79,6 +106,26 @@
     </Reference>
     <Reference Include="VRage.Audio">
       <HintPath>$(SE2Game2Dir)\VRage.Audio.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.Input">
+      <HintPath>$(SE2Game2Dir)\VRage.Input.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.UI">
+      <HintPath>$(SE2Game2Dir)\VRage.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="VRage.UI.Shared">
+      <HintPath>$(SE2Game2Dir)\VRage.UI.Shared.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Avalonia.Base">
+      <HintPath>$(SE2Game2Dir)\Avalonia.Base.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Avalonia.Controls">
+      <HintPath>$(SE2Game2Dir)\Avalonia.Controls.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="Game2.Simulation">

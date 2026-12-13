@@ -171,9 +171,9 @@ public sealed class ReleaseAndWarDemoTests : IDisposable
         Assert.Empty(report.Warnings);
 
         Assert.Equal(BuiltInCombatPresets.WarDemoId, demo.PresetId);
-        Assert.True(demo.Player.MaxHealth.Value >= 600.0);
-        Assert.True(demo.Player.DamageTakenMultiplier.Value <= 0.25);
-        Assert.True(demo.Player.HealthRegenPerSecond.Value >= 15.0);
+        Assert.Equal(100.0, demo.Player.MaxHealth.Value);
+        Assert.Equal(1.0, demo.Player.DamageTakenMultiplier.Value);
+        Assert.Equal(0.0, demo.Player.HealthRegenPerSecond.Value);
         Assert.True(demo.SniperRifle.Enabled);
 
         Assert.True(demo.Campaign.Wingman.Enabled);

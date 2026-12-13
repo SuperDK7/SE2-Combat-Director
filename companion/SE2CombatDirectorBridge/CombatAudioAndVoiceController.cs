@@ -161,6 +161,8 @@ internal sealed class CombatAudioAndVoiceController
 
     public event Action? AllClearReached;
 
+    public event Action<TacticalAudioCueDto>? CuePublished;
+
     public void Apply(TacticalAudioSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -228,7 +230,7 @@ internal sealed class CombatAudioAndVoiceController
         _latestCue = resolved.CueKey;
         _latestCueExpiresUtc = now.AddSeconds(10.0);
 
-        _recentCues.Add(new TacticalAudioCueDto
+        var publishedCue = new TacticalAudioCueDto
         {
             SequenceId = _nextCueSeq++,
             CueKey = resolved.CueKey,
@@ -237,12 +239,15 @@ internal sealed class CombatAudioAndVoiceController
             SpokenText = resolved.SpokenText,
             StereoPan = Math.Clamp(stereoPan, -1.0, 1.0),
             IsPilotingGrid = isPilotingGrid
-        });
+        };
+        _recentCues.Add(publishedCue);
 
         if (_recentCues.Count > MaxCueBufferSize)
         {
             _recentCues.RemoveAt(0);
         }
+
+        CuePublished?.Invoke(publishedCue);
 
         if (_settings.EnableInGameComputerSuitVocals)
         {
@@ -687,7 +692,7 @@ internal sealed class CombatAudioAndVoiceController
             {
                 if ((stat.Value / hydroDef.MaxValue) <= 0.15f)
                 {
-                    _nextSuitHydroWarnUtc = now.AddSeconds(50.0);
+                    _nextSuitHydroWarnUtc = now.AddSeconds(180.0);
                     PublishCue(TacticalVocalCatalog.CueKeys.SuitLowHydrogen, isPilotingGrid: player.PilotedGrid is not null);
                 }
             }
@@ -696,72 +701,63 @@ internal sealed class CombatAudioAndVoiceController
 
     private void PlayPairedInGameHudEvent(string cueKey)
     {
+        // Avoid repetitive, harsh SoundBlockAlert siren/beeping loops during routine combat;
+        // reserve audible HUD alerts for subtle GPS pings and authentic Keen computer vocals on critical events.
         switch (cueKey)
         {
             case TacticalVocalCatalog.CueKeys.ArtilleryInbound:
             case TacticalVocalCatalog.CueKeys.RequisitionArtillerySplash:
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlockAlert_0505_6", 0.65f);
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_WarningWarheadActivated", 0.72f);
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_WarningWarheadActivated", 0.65f);
                 break;
             case TacticalVocalCatalog.CueKeys.EvacuationFailed:
             case TacticalVocalCatalog.CueKeys.EvacuationCountdown30:
             case TacticalVocalCatalog.CueKeys.EvacuationCountdown10:
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlockAlert_0505_8", 0.75f);
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_WarningWarheadActivated", 0.78f);
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_WarningWarheadActivated", 0.72f);
                 break;
             case TacticalVocalCatalog.CueKeys.EvacuationCountdown120:
             case TacticalVocalCatalog.CueKeys.EvacuationCountdown60:
-                PlayInGameHudEvent("event:/UI/SoundBlock/Warning", 0.70f);
-                break;
             case TacticalVocalCatalog.CueKeys.RocketsInbound:
             case TacticalVocalCatalog.CueKeys.ShipCombatEvasive:
-                PlayInGameHudEvent("event:/UI/SoundBlock/Warning", 0.68f);
-                break;
             case TacticalVocalCatalog.CueKeys.GrenadeInbound:
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlockAlert_0505_3", 0.65f);
-                break;
             case TacticalVocalCatalog.CueKeys.JetpackHostileInbound:
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlockAlert_0505_5", 0.65f);
+            case TacticalVocalCatalog.CueKeys.DropPodsAndAirborne:
+                // Intentionally silent (no repetitive SoundBlock beeping/alarm sirens); spoken radio & HUD banners carry these cues.
                 break;
             case TacticalVocalCatalog.CueKeys.BackpackMalfunction:
-                PlayInGameHudEvent("event:/UI/gps_create", 0.58f);
+                PlayInGameHudEvent("event:/UI/gps_create", 0.38f);
                 break;
             case TacticalVocalCatalog.CueKeys.RedAlertBattleStations:
             case TacticalVocalCatalog.CueKeys.EvacuationStarted:
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlockAlert_0505_7", 0.65f);
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_HostileTargetDetected", 0.75f);
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_HostileTargetDetected", 0.68f);
                 break;
             case TacticalVocalCatalog.CueKeys.BogiesApproaching:
             case TacticalVocalCatalog.CueKeys.ReconScoutSpotted:
             case TacticalVocalCatalog.CueKeys.NemesisArrived:
-                PlayInGameHudEvent("event:/UI/gps_create", 0.60f);
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_HostileTargetDetected", 0.72f);
-                break;
-            case TacticalVocalCatalog.CueKeys.DropPodsAndAirborne:
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlockAlert_0505_4", 0.65f);
+                PlayInGameHudEvent("event:/UI/gps_create", 0.38f);
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_HostileTargetDetected", 0.65f);
                 break;
             case TacticalVocalCatalog.CueKeys.SabotageAndAntennaHack:
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_UnauthorizedAccessDetected", 0.75f);
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_UnauthorizedAccessDetected", 0.70f);
                 break;
             case TacticalVocalCatalog.CueKeys.TurretsEngaging:
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_TurretsOnline", 0.65f);
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_TurretsOnline", 0.60f);
                 break;
             case TacticalVocalCatalog.CueKeys.TurretsOffline:
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_TurretsOffline", 0.70f);
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_TurretsOffline", 0.65f);
                 break;
             case TacticalVocalCatalog.CueKeys.SuitLowHydrogen:
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_HydrogenLow", 0.70f);
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_HydrogenLow", 0.62f);
                 break;
             case TacticalVocalCatalog.CueKeys.WingmanDeployed:
             case TacticalVocalCatalog.CueKeys.RequisitionWingman:
             case TacticalVocalCatalog.CueKeys.VipBoarded:
-                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_FriendlyTargetDetected", 0.65f);
+                PlayInGameHudEvent("event:/UI/SoundBlock/SoundBlock_voc_FriendlyTargetDetected", 0.60f);
                 break;
             case TacticalVocalCatalog.CueKeys.VipRescued:
             case TacticalVocalCatalog.CueKeys.EvacuationSucceeded:
             case TacticalVocalCatalog.CueKeys.RequisitionSupplyDrop:
             case TacticalVocalCatalog.CueKeys.RequisitionOrbitalSmoke:
-                PlayInGameHudEvent("event:/UI/gps_create", 0.58f);
+                PlayInGameHudEvent("event:/UI/gps_create", 0.38f);
                 break;
             case TacticalVocalCatalog.CueKeys.SectorAllClear:
                 // Intentionally omit SoundBlock_voc_ConnectionEstablished here so SectorAllClear never sounds like a delayed companion link message.

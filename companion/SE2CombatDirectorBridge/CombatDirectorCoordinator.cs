@@ -4,8 +4,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using Keen.Game2.Client.GameSystems.ItemKnowledge;
+using Keen.Game2.Client.UI.HUD.Notification;
+using Keen.Game2.Client.UI.HUD.Notifications.Fanfare;
+using Keen.Game2.Client.UI.InGame;
 using Keen.Game2.Client.WorldObjects.Weather;
 using Keen.Game2.Simulation.GameSystems.AI;
 using Keen.Game2.Simulation.GameSystems.AI.NPC;
@@ -22,8 +27,10 @@ using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Components;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS;
+using Keen.VRage.DCS.Components;
 using Keen.VRage.Game.Client.Effects.Components;
 using Keen.VRage.Library.Definitions;
+using Keen.VRage.Library.Localization;
 using Keen.VRage.Library.Utils;
 using SE2CombatDirector.Contracts;
 using SE2CombatDirector.Contracts.Presets;
@@ -32,6 +39,7 @@ using SE2CombatDirector.Contracts.Protocol;
 using SE2CombatDirector.Contracts.Serialization;
 using SE2CombatDirector.Contracts.Threat;
 using SE2CombatDirector.Contracts.Validation;
+using SE2CombatDirectorBridge.UI;
 
 /// <summary>
 /// Central Phase 2/3 game-thread orchestrator coordinating standalone profile persistence
@@ -41,11 +49,13 @@ using SE2CombatDirector.Contracts.Validation;
 /// <see cref="ParatrooperController"/>, <see cref="BossController"/>, <see cref="SmokeAndWeatherDirector"/>,
 /// <see cref="GrenadeSupport"/>), definition-set reload survival, session unload cleanup, telemetry, and full vanilla reset.
 /// </summary>
-internal sealed class CombatDirectorCoordinator
+internal sealed class CombatDirectorCoordinator : IInGameMenuController
 {
     private static readonly TimeSpan RuntimeTickInterval = TimeSpan.FromMilliseconds(500);
     private static readonly UTF8Encoding Utf8NoBom = new(false);
     private static readonly string PluginVersionString = ResolvePluginVersion();
+    private static readonly string CanonicalVanillaProfileJson = SerializeCanonicalProfile(BuiltInCombatPresets.VanillaStandard);
+    private const long MaxStandaloneProfileFileBytes = 1024 * 1024;
 
     private readonly VanillaDefinitionSnapshotStore _snapshots;
     private readonly VirtualEffectiveHpController _virtualHp;
@@ -69,8 +79,14 @@ internal sealed class CombatDirectorCoordinator
     private readonly CombatAudioAndVoiceController _audioController;
     private readonly WarDemoDirector _warDemoDirector;
     private readonly PlayerLoadoutProvisioner _loadoutProvisioner;
+    private readonly StandaloneHotkeyController _hotkeyController;
+    private readonly StandaloneAnnouncerVoiceController _standaloneAnnouncer;
     private readonly Func<Action, TimeSpan, bool> _tryEnqueueDelayed;
     private readonly Random _rng = new();
+    private InGameTacticalMenuView? _inGameMenuView;
+    private InGameUiHost? _inGameUiHost;
+
+    private DateTime _lastExternalTelemetryPollUtc = DateTime.MinValue;
 
     private const double WorldReadySettleDurationSeconds = 2.5;
     private const string CreativeModeBlockedMessage =
@@ -83,8 +99,17 @@ internal sealed class CombatDirectorCoordinator
     private bool _loggedCreativeBlockForSession;
     private bool _hasPendingApply;
     private bool _runtimeTickScheduled;
+    private Keen.Game2.Simulation.RuntimeSystems.CoreScenes.GameCoreScene? _subscribedCoreScene;
+    private Entity? _subscribedGameClientEntity;
     private Session? _lastServerSession;
     private Session? _autoGrantedLoadoutServerSession;
+    private Session? _autoDeployedStartupSupportSession;
+    private Session? _cleanSlateAppliedServerSession;
+    private Session? _suppressedItemDiscoveryClientSession;
+    private CombatDirectorProfile? _preWarDemoProfile;
+    private bool _wasSessionActivatedBeforeWarDemo;
+    private bool _profileCarriedFromPreviousWorld;
+    private DateTime _worldLoadAmbushGraceUntilUtc = DateTime.MinValue;
     private DateTime? _worldReadyCandidateSinceUtc;
     private bool _isWorldFullyReady;
     private bool _isWorldLoading;
@@ -125,6 +150,18 @@ internal sealed class CombatDirectorCoordinator
             _supplyDropController,
             _bossController,
             _wingmanController);
+        // Never instantiate Avalonia or VRage.UI types during plugin startup (before UIEngineComponent
+        // initializes AvaloniaApp); _inGameMenuView and _inGameUiHost are created lazily on first F3 press.
+        _hotkeyController = new StandaloneHotkeyController(
+            tryEnqueueDelayed,
+            isWorldReady: () => _isWorldFullyReady,
+            onToggleMenu: ToggleInGameMenuFromHotkeyOnGameThread,
+            onToggleWarDemo: ToggleWarDemoFromHotkeyOnGameThread,
+            onCycleNextPreset: CycleNextPresetFromHotkeyOnGameThread,
+            onToggleWingman: ToggleWingmanFromHotkeyOnGameThread,
+            onResetToVanilla: ResetToVanillaFromHotkeyOnGameThread);
+        _standaloneAnnouncer = new StandaloneAnnouncerVoiceController();
+        _audioController.CuePublished += OnAudioCuePublished;
 
         _gridCaptureController.GridCapturedByPlayer += (name, _) =>
         {
@@ -159,6 +196,7 @@ internal sealed class CombatDirectorCoordinator
                 customSpokenText: spokenText,
                 isPilotingGrid: _lastPlayerPilotingGrid,
                 bypassCrossCueCooldown: true);
+        _warDemoDirector.DemoSequenceCompleted += RestoreProfileAfterWarDemoOnGameThread;
         _grenadeSupport.GrenadeCueRaised += cue => _audioController.PublishCue(cue, isPilotingGrid: _lastPlayerPilotingGrid);
         _grenadeSupport.SpatialGrenadeBarkRequested += (wt, isFlash) => _audioController.PlaySpatialGrenadeOrFlashBark(wt, isFlash, _rng);
         _grenadeSupport.SpatialExplosionAudioRequested += (wt, onSurface) => _audioController.PlaySpatialExplosionAudio(wt, onSurface, _rng);
@@ -205,9 +243,20 @@ internal sealed class CombatDirectorCoordinator
             BridgeProtocolConstants.ActiveProfileFileName);
     }
 
+    public static string GetPresetsDirectoryPath()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(
+            localAppData,
+            BridgeProtocolConstants.AppDataFolderName,
+            "presets");
+    }
+
     /// <summary>
-    /// Starts the coordinator in dormant Vanilla Standby mode so co-launched or fresh SE2 sessions
-    /// never spawn wingmen, loadouts, or NPCs until the user explicitly clicks Apply Live or invokes a live action.
+    /// Initializes the coordinator for both standalone SE2 Plugin Loader play and desktop companion control:
+    /// seeds built-in JSON presets under <c>%LocalAppData%\SE2 Combat Director\presets\</c>, loads
+    /// <c>active-profile.json</c> if set to a non-vanilla profile (otherwise remains in dormant Vanilla Standby
+    /// so multi-plugin co-launches stay non-intrusive), and enables native in-game hotkeys (<c>Ctrl+Alt+F8..F12</c>).
     /// </summary>
     public void Initialize()
     {
@@ -217,10 +266,25 @@ internal sealed class CombatDirectorCoordinator
         _isBlockedByCreativeMode = false;
         _loggedCreativeBlockForSession = false;
         _hasPendingApply = false;
-        BridgeDiagnosticsLogger.Info(
-            "Coordinator",
-            "Initialized in Vanilla Standby mode — waiting for explicit Apply Live or live action from Combat Director.");
+
+        EnsureStandalonePresetsSeeded();
+        TryLoadStandaloneActiveProfileOnStartup();
+
+        if (_isSessionActivated)
+        {
+            BridgeDiagnosticsLogger.Info(
+                "Coordinator",
+                $"Loaded standalone active-profile.json ('{_activeProfile.ProfileName}') — armed to apply automatically once a Survival world finishes loading.");
+        }
+        else
+        {
+            BridgeDiagnosticsLogger.Info(
+                "Coordinator",
+                "Initialized in Vanilla Standby mode — use F3 (In-Game Menu), Ctrl+Alt+F8 (WAR DEMO), Ctrl+Alt+F9 (Cycle Preset), Ctrl+Alt+F10 (Valkyrie-1), Ctrl+Alt+F12 (Reset), edit active-profile.json, or connect the Control Panel.");
+        }
+
         EnsureRuntimeLoopScheduled();
+        _hotkeyController.Start();
     }
 
     public BridgeHealthResponse BuildHealthResponse(int port, string? appDataPath, bool gameReady)
@@ -280,7 +344,9 @@ internal sealed class CombatDirectorCoordinator
         }
 
         _activeProfile = sanitized;
+        _profileCarriedFromPreviousWorld = false;
         var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+        EnsureScenePreUnloadHooksRegistered(coreScene);
         var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
         var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
         var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
@@ -335,6 +401,7 @@ internal sealed class CombatDirectorCoordinator
         }
 
         // Strict P0-12 ordering invariant: PlayerDefinitionPatcher (Sniper Rifle) MUST run before NpcDefinitionPatcher.
+        SuppressVanillaItemDiscoveryFanfare(clientSession, dm);
         _playerPatcher.Apply(sanitized, serverSession, player, _rng, warnings);
         _npcPatcher.Apply(sanitized, serverSession, player, _playerPatcher.AppliedSharedMoveSpeedScale, _rng, warnings);
         _lootPatcher.Apply(sanitized, serverSession, _rng, warnings);
@@ -386,6 +453,10 @@ internal sealed class CombatDirectorCoordinator
 
         if (clearActiveProfileToVanilla)
         {
+            _suppressedItemDiscoveryClientSession = null;
+            _preWarDemoProfile = null;
+            _wasSessionActivatedBeforeWarDemo = false;
+            _profileCarriedFromPreviousWorld = false;
             _activeProfile = BuiltInCombatPresets.VanillaStandard;
             _npcPatcher.ResetProfileToVanilla();
             try
@@ -415,6 +486,7 @@ internal sealed class CombatDirectorCoordinator
     public BridgeActionResponse? TryHandleActionOnGameThread(string actionName, JsonElement? parameters)
     {
         var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+        EnsureScenePreUnloadHooksRegistered(coreScene);
         var client = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
         var server = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
         var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, client, server);
@@ -497,6 +569,7 @@ internal sealed class CombatDirectorCoordinator
         if (string.Equals(actionName, BridgeProtocolConstants.Actions.StopWarDemo, StringComparison.OrdinalIgnoreCase))
         {
             var (ok, message) = _warDemoDirector.Stop(server);
+            RestoreProfileAfterWarDemoOnGameThread(server);
             return new BridgeActionResponse { Ok = ok, Action = actionName, Message = message, Error = ok ? null : message };
         }
 
@@ -510,6 +583,18 @@ internal sealed class CombatDirectorCoordinator
                 Ok = true,
                 Action = actionName,
                 Message = "Cleared all unclaimed plugin encounter grids and active world objectives."
+            };
+        }
+
+        if (string.Equals(actionName, BridgeProtocolConstants.Actions.ClearAllPrevious, StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, message) = ClearAllPreviousOnGameThread(server, client, player, isWorldLoadAutoSweep: false);
+            return new BridgeActionResponse
+            {
+                Ok = ok,
+                Action = actionName,
+                Message = message,
+                Error = ok ? null : message
             };
         }
 
@@ -557,19 +642,37 @@ internal sealed class CombatDirectorCoordinator
                 };
             }
 
+            // Snapshot the pre-demo profile (unless we are restarting WAR DEMO while already inside WAR DEMO)
+            // so stopping or completing WAR DEMO cleanly restores the player's previous preset & health tier.
+            if (!_warDemoDirector.IsActive &&
+                !string.Equals(_activeProfile.PresetId, BuiltInCombatPresets.WarDemoId, StringComparison.OrdinalIgnoreCase))
+            {
+                _preWarDemoProfile = _activeProfile;
+                _wasSessionActivatedBeforeWarDemo = _isSessionActivated;
+            }
+
+            var sourceForPreservedSettings = _preWarDemoProfile ?? _activeProfile;
             var baseDemoProfile = requestedDemoProfile ?? BuiltInCombatPresets.CreateWarDemoProfile();
             if (requestedDemoProfile is null)
             {
-                // Preserve the user's configured 360-degree explosion interval and Creative preference when launching War Demo.
+                // Preserve the user's chosen Health/Armor/Regen tier, 360-degree explosion interval, and Safety preferences when launching War Demo.
                 baseDemoProfile = baseDemoProfile with
                 {
+                    Player = baseDemoProfile.Player with
+                    {
+                        MaxHealth = sourceForPreservedSettings.Player.MaxHealth,
+                        DamageTakenMultiplier = sourceForPreservedSettings.Player.DamageTakenMultiplier,
+                        HealthRegenPerSecond = sourceForPreservedSettings.Player.HealthRegenPerSecond
+                    },
                     Grenades = baseDemoProfile.Grenades with
                     {
-                        SurroundExplosionTestIntervalSeconds = _activeProfile.Grenades.SurroundExplosionTestIntervalSeconds
+                        SurroundExplosionTestIntervalSeconds = sourceForPreservedSettings.Grenades.SurroundExplosionTestIntervalSeconds
                     },
                     Safety = baseDemoProfile.Safety with
                     {
-                        AllowInCreativeWorlds = allowCreativeForDemo
+                        AllowInCreativeWorlds = allowCreativeForDemo,
+                        AutoClearPreviousOnWorldLoad = sourceForPreservedSettings.Safety.AutoClearPreviousOnWorldLoad,
+                        AutoDeploySupportOnWorldStart = sourceForPreservedSettings.Safety.AutoDeploySupportOnWorldStart
                     }
                 };
             }
@@ -652,7 +755,18 @@ internal sealed class CombatDirectorCoordinator
             var rolled = BuiltInCombatPresets.RollChaosEncounter(_rng);
             rolled = rolled with
             {
-                Safety = rolled.Safety with { AllowInCreativeWorlds = allowCreative }
+                Player = rolled.Player with
+                {
+                    MaxHealth = _activeProfile.Player.MaxHealth,
+                    DamageTakenMultiplier = _activeProfile.Player.DamageTakenMultiplier,
+                    HealthRegenPerSecond = _activeProfile.Player.HealthRegenPerSecond
+                },
+                Safety = rolled.Safety with
+                {
+                    AllowInCreativeWorlds = allowCreative,
+                    AutoClearPreviousOnWorldLoad = _activeProfile.Safety.AutoClearPreviousOnWorldLoad,
+                    AutoDeploySupportOnWorldStart = _activeProfile.Safety.AutoDeploySupportOnWorldStart
+                }
             };
             var applied = ApplyProfileOnGameThread(rolled, persistToDisk: persist);
 
@@ -871,7 +985,9 @@ internal sealed class CombatDirectorCoordinator
 
     public CombatTelemetrySnapshot BuildTelemetryOnGameThread(int? additionalSpikeNpcs = null, int additionalSpikeSmoke = 0)
     {
+        _lastExternalTelemetryPollUtc = DateTime.UtcNow;
         var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+        EnsureScenePreUnloadHooksRegistered(coreScene);
         var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
         var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
         var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
@@ -1030,15 +1146,118 @@ internal sealed class CombatDirectorCoordinator
     public void Dispose()
     {
         _disposed = true;
+        UnsubscribeScenePreUnloadHooks();
+        _audioController.CuePublished -= OnAudioCuePublished;
+        if (_inGameUiHost is not null)
+        {
+            if (_inGameMenuView is not null)
+            {
+                _inGameUiHost.Opened -= _inGameMenuView.StartLiveRefresh;
+                _inGameUiHost.Closed -= _inGameMenuView.StopLiveRefresh;
+                _inGameMenuView.StopLiveRefresh();
+            }
+
+            _inGameUiHost.Dispose();
+        }
+        _hotkeyController.Dispose();
+        _standaloneAnnouncer.Dispose();
         _npcPatcher.PluginNpcsCleared -= OnPluginNpcsCleared;
+    }
+
+    private void OnAudioCuePublished(TacticalAudioCueDto cue)
+    {
+        if (string.IsNullOrWhiteSpace(cue.SpokenText))
+        {
+            return;
+        }
+
+        // Always show Male Wave Announcer & major wave briefings on SE2's native HUD (Windows + Linux),
+        // and speak them aloud via in-process Windows SAPI when running standalone without the WPF Control Panel.
+        var isWaveAnnouncerCue =
+            cue.Persona == TacticalVoicePersona.WarAnnouncerMale ||
+            string.Equals(cue.CueKey, SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.BogiesApproaching, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(cue.CueKey, SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.RedAlertBattleStations, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(cue.CueKey, SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.DropPodsAndAirborne, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(cue.CueKey, SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.NemesisArrived, StringComparison.OrdinalIgnoreCase);
+
+        var isSwatBuddyCue =
+            cue.Persona is TacticalVoicePersona.ValkyrieFemaleSwat or TacticalVoicePersona.ReaperMaleSwat ||
+            SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.IsSwatBuddyCue(cue.CueKey);
+
+        if (!isWaveAnnouncerCue && !isSwatBuddyCue)
+        {
+            return;
+        }
+
+        // Show wave briefings & wingman deploy/check-in messages on SE2's native HUD (Windows + Linux).
+        if (isWaveAnnouncerCue ||
+            string.Equals(cue.CueKey, SE2CombatDirector.Contracts.Audio.TacticalVocalCatalog.CueKeys.WingmanDeployed, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowInGameHudNotification(cue.SpokenText, NotificationType.Info);
+        }
+
+        // If SE2CombatDirector.App.exe polled telemetry within the last 10 seconds, let its full studio TTS speak instead.
+        var externalCompanionActive = (DateTime.UtcNow - _lastExternalTelemetryPollUtc).TotalSeconds < 10.0;
+        var allowStandaloneSpeech = isSwatBuddyCue
+            ? _activeProfile.Audio.EnableSwatWingmanComms
+            : _activeProfile.Audio.EnableWindowsTtsRadioAnnouncer;
+        if (!externalCompanionActive && allowStandaloneSpeech)
+        {
+            _standaloneAnnouncer.EnqueueSpeak(cue.SpokenText, cue.Persona);
+        }
+    }
+
+    private void EnableWingmanForActiveSession(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player)
+    {
+        var current = _activeProfile.Campaign.Wingman;
+        var respawn = current.Enabled
+            ? current.RespawnCooldownSeconds
+            : StatSetting.Fixed(25.0);
+        var enabledWingman = current with
+        {
+            Enabled = true,
+            RespawnCooldownSeconds = respawn
+        };
+        _activeProfile = _activeProfile with
+        {
+            Campaign = _activeProfile.Campaign with { Wingman = enabledWingman }
+        };
+        _wingmanController.Apply(enabledWingman, serverSession, clientSession, player, _rng);
+    }
+
+    private void EnsureStandaloneSwatCommsEnabled()
+    {
+        // Only auto-enable SWAT wingman comms & radio announcer when starting from untouched Vanilla Standard
+        // (where all audio flags default to false); never override a customized profile where the user muted vocals.
+        if (!string.Equals(_activeProfile.PresetId, BuiltInCombatPresets.VanillaStandardId, StringComparison.OrdinalIgnoreCase) ||
+            !HasOnlyVanillaCombatSettings(_activeProfile))
+        {
+            return;
+        }
+
+        if (!_activeProfile.Audio.EnableSwatWingmanComms || !_activeProfile.Audio.EnableWindowsTtsRadioAnnouncer)
+        {
+            var updatedAudio = _activeProfile.Audio with
+            {
+                EnableSwatWingmanComms = true,
+                EnableWindowsTtsRadioAnnouncer = true,
+                EnableCompanionRadioComms = true
+            };
+            _activeProfile = _activeProfile with { Audio = updatedAudio };
+            _audioController.Apply(updatedAudio);
+        }
     }
 
     private void OnPluginNpcsCleared()
     {
+        var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene());
         _paratrooperController.ClearTrackedState();
         _bossController.ClearTrackedState();
-        _grenadeSupport.ClearTrackedState(null);
-        _nemesisController.ClearTrackedState(null);
+        _grenadeSupport.ClearTrackedState(serverSession);
+        _nemesisController.ClearTrackedState(serverSession);
     }
 
     private SnapshotRestoreResult RestorePreviousMutationsInternal(Session? serverSession, Session? clientSession, bool fullResetDirectors)
@@ -1073,6 +1292,87 @@ internal sealed class CombatDirectorCoordinator
         return result;
     }
 
+    private void EnsureScenePreUnloadHooksRegistered(
+        Keen.Game2.Simulation.RuntimeSystems.CoreScenes.GameCoreScene? coreScene)
+    {
+        if (coreScene is null)
+        {
+            return;
+        }
+
+        var gameClient = coreScene.GameClient;
+        if (ReferenceEquals(_subscribedCoreScene, coreScene) &&
+            ReferenceEquals(_subscribedGameClientEntity, gameClient))
+        {
+            return;
+        }
+
+        UnsubscribeScenePreUnloadHooks();
+        if (gameClient is null)
+        {
+            return;
+        }
+
+        try
+        {
+            coreScene.OnBeforeEntityRemoved.Add(gameClient, OnGameClientEntityBeforeUnload);
+            _subscribedCoreScene = coreScene;
+            _subscribedGameClientEntity = gameClient;
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("Coordinator", "Could not subscribe GameClient pre-unload hook.", ex);
+        }
+    }
+
+    private void UnsubscribeScenePreUnloadHooks()
+    {
+        var scene = _subscribedCoreScene;
+        var clientEntity = _subscribedGameClientEntity;
+        _subscribedCoreScene = null;
+        _subscribedGameClientEntity = null;
+
+        if (scene is null || clientEntity is null)
+        {
+            return;
+        }
+
+        try
+        {
+            scene.OnBeforeEntityRemoved.Remove(clientEntity, OnGameClientEntityBeforeUnload);
+        }
+        catch
+        {
+        }
+    }
+
+    private void OnGameClientEntityBeforeUnload(Entity removingClientEntity)
+    {
+        _subscribedGameClientEntity = null;
+        try
+        {
+            // CRITICAL: GameCoreSerializer.DestroyEntity invokes GameCoreScene.OnBeforeEntityRemoved synchronously
+            // on the Main Thread BEFORE WorldSessionComponent.Destroy -> Session.Dispose destroys any Client root
+            // entities or ParticleEffectsSessionComponent. Disposing every active and deferred-dying ParticleEffectHandle
+            // here prevents Render12 explicit-lifetime child assertions and SceneManager.DestroyEntityInternal crashes.
+            var disposedParticles = _smokeAndWeatherDirector.DisposeAllClientParticlesImmediate();
+            _inGameUiHost?.Close();
+            _profileCarriedFromPreviousWorld = true;
+            var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(_subscribedCoreScene);
+            _audioController.Reset(clientSession);
+            if (disposedParticles > 0)
+            {
+                BridgeDiagnosticsLogger.Info(
+                    "SmokeAndWeather",
+                    $"Disposed {disposedParticles} active/fading particle handle(s) synchronously before GameClient Session.Dispose.");
+            }
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("Coordinator", "Error during GameClient pre-unload particle cleanup.", ex);
+        }
+    }
+
     private void EnsureRuntimeLoopScheduled()
     {
         if (_disposed || _runtimeTickScheduled) return;
@@ -1091,6 +1391,7 @@ internal sealed class CombatDirectorCoordinator
         try
         {
             var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+            EnsureScenePreUnloadHooksRegistered(coreScene);
             var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
             var serverSession = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
 
@@ -1120,8 +1421,16 @@ internal sealed class CombatDirectorCoordinator
                 _warDemoDirector.Reset();
                 _loadoutProvisioner.Reset(_lastServerSession);
                 _audioController.Reset(clientSession);
+                _inGameUiHost?.Close();
+                _preWarDemoProfile = null;
+                _wasSessionActivatedBeforeWarDemo = false;
+                _profileCarriedFromPreviousWorld = true;
                 _lastServerSession = null;
                 _autoGrantedLoadoutServerSession = null;
+                _autoDeployedStartupSupportSession = null;
+                _cleanSlateAppliedServerSession = null;
+                _suppressedItemDiscoveryClientSession = null;
+                _worldLoadAmbushGraceUntilUtc = DateTime.MinValue;
                 _worldReadyCandidateSinceUtc = null;
                 _isWorldFullyReady = false;
                 _isWorldLoading = false;
@@ -1129,12 +1438,14 @@ internal sealed class CombatDirectorCoordinator
                 _isBlockedByCreativeMode = false;
                 _loggedCreativeBlockForSession = false;
                 _worldReadinessStatus = "Main Menu";
+                RestorePreviousMutationsInternal(null, clientSession, fullResetDirectors: false);
                 _hasPendingApply = _isSessionActivated;
             }
 
             var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, clientSession, serverSession);
             var dm = Singleton<DefinitionManager>.Instance;
             var worldReady = UpdateAndEvaluateWorldReadiness(coreScene, clientSession, serverSession, player, dm);
+            _inGameUiHost?.EnsureCursorVisibleWhileOpen();
 
             if (worldReady && serverSession is { IsUnloading: false })
             {
@@ -1158,6 +1469,62 @@ internal sealed class CombatDirectorCoordinator
                 }
 
                 _loggedCreativeBlockForSession = false;
+
+                // Disable vanilla "New Item Discovered" fanfare popup & chime cleanly in memory (restored on Reset/exit).
+                SuppressVanillaItemDiscoveryFanfare(clientSession, dm);
+
+                // Clean Slate on new/loaded world: clear leftover plugin battles/unclaimed encounter grids/supply drops/storms
+                // AND reset any carried-over combat preset back to Vanilla Standard (preserving Safety preferences) once per world load
+                // when Safety.AutoClearPreviousOnWorldLoad is enabled (player-owned grids are never touched).
+                if (!ReferenceEquals(_cleanSlateAppliedServerSession, serverSession))
+                {
+                    _cleanSlateAppliedServerSession = serverSession;
+                    if (_activeProfile.Safety.AutoClearPreviousOnWorldLoad)
+                    {
+                        if (_profileCarriedFromPreviousWorld)
+                        {
+                            ResetCombatPresetToVanillaPreservingSafetyOnGameThread(serverSession, clientSession);
+                        }
+
+                        ClearAllPreviousOnGameThread(serverSession, clientSession, player, isWorldLoadAutoSweep: true);
+                    }
+
+                    _profileCarriedFromPreviousWorld = false;
+                }
+
+                // Auto-deploy Valkyrie-1 + Battle Loadout once per Survival world load (with a 12s anti-ambush grace window)
+                // so the player is never caught empty-handed on first spawn. Pressing Ctrl+Alt+F10 or Ctrl+Alt+F12 later stays respected.
+                if (!ReferenceEquals(_autoDeployedStartupSupportSession, serverSession) &&
+                    !_warDemoDirector.IsActive &&
+                    _activeProfile.Safety.AutoDeploySupportOnWorldStart &&
+                    !IsStartupAutoSupportDisabled())
+                {
+                    _autoDeployedStartupSupportSession = serverSession;
+                    _worldLoadAmbushGraceUntilUtc = DateTime.UtcNow.AddSeconds(12.0);
+                    ActivateForLiveAction();
+
+                    if (!ReferenceEquals(_autoGrantedLoadoutServerSession, serverSession))
+                    {
+                        var (granted, _) = _loadoutProvisioner.ProvisionLoadout(serverSession, player, _activeProfile.Player.Loadout, "WorldStart");
+                        if (granted)
+                        {
+                            _autoGrantedLoadoutServerSession = serverSession;
+                        }
+                    }
+
+                    if (_wingmanController.ActiveWingmenCount == 0)
+                    {
+                        EnsureStandaloneSwatCommsEnabled();
+                        EnableWingmanForActiveSession(serverSession, clientSession, player);
+                        BridgeDiagnosticsLogger.Info(
+                            "Coordinator",
+                            $"World-load auto-support: Loadout provisioned & Valkyrie-1 enabled/deployed (auto-respawn active, count={_wingmanController.ActiveWingmenCount}); 12s ambush grace active.");
+                    }
+
+                    ShowInGameHudNotification(
+                        "Combat Director: Valkyrie-1 Deployed & Battle Loadout Ready!",
+                        NotificationType.Success);
+                }
 
                 if (!_isSessionActivated)
                 {
@@ -1186,23 +1553,29 @@ internal sealed class CombatDirectorCoordinator
                     }
                 }
 
+                var inWorldLoadGrace = DateTime.UtcNow < _worldLoadAmbushGraceUntilUtc && !_warDemoDirector.IsActive;
+
                 _lastPlayerPilotingGrid = player.PilotedGrid is not null;
                 _playerPatcher.TickHealthRegen(serverSession, player, _activeProfile.Player);
                 _npcPatcher.ProcessRuntimeTick(serverSession, player, _rng);
                 _lootPatcher.ProcessRuntimeTick(serverSession, _rng);
                 _smokeAndWeatherDirector.ProcessRuntimeTick(serverSession, clientSession, player, _rng);
-                _grenadeSupport.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng, suppressNewThrows: _warDemoDirector.IsInCooldownPhase);
-                _baseEscalationDirector.ProcessRuntimeTick(serverSession, clientSession, player, _waveDirector, _activeProfile, _rng);
-                _waveDirector.ExternalBaseEscalationMultiplier = _baseEscalationDirector.BaseThreatTierMultiplier;
-                _waveDirector.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
-                _ambushDirector.ProcessRuntimeTick(serverSession, player, _activeProfile, _rng);
-                _paratrooperController.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
-                _bossController.ProcessRuntimeTick(serverSession, player, _activeProfile, _rng);
-                _supplyDropController.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
-                _nightStealthController.ProcessRuntimeTick(serverSession, clientSession, player, _rng);
-                _gridCaptureController.ProcessRuntimeTick(serverSession, clientSession, player, _smokeAndWeatherDirector, _paratrooperController, _activeProfile, _rng);
-                _worldOperationsDirector.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _nightStealthController.IsNighttime, _baseEscalationDirector.ActiveBroadcastingAntennasCount, _rng);
-                _nemesisController.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
+                _grenadeSupport.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng, suppressNewThrows: _warDemoDirector.IsInCooldownPhase || inWorldLoadGrace);
+                if (!inWorldLoadGrace)
+                {
+                    _baseEscalationDirector.ProcessRuntimeTick(serverSession, clientSession, player, _waveDirector, _activeProfile, _rng);
+                    _waveDirector.ExternalBaseEscalationMultiplier = _baseEscalationDirector.BaseThreatTierMultiplier;
+                    _waveDirector.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
+                    _ambushDirector.ProcessRuntimeTick(serverSession, player, _activeProfile, _rng);
+                    _paratrooperController.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
+                    _bossController.ProcessRuntimeTick(serverSession, player, _activeProfile, _rng);
+                    _supplyDropController.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
+                    _nightStealthController.ProcessRuntimeTick(serverSession, clientSession, player, _rng);
+                    _gridCaptureController.ProcessRuntimeTick(serverSession, clientSession, player, _smokeAndWeatherDirector, _paratrooperController, _activeProfile, _rng);
+                    _worldOperationsDirector.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _nightStealthController.IsNighttime, _baseEscalationDirector.ActiveBroadcastingAntennasCount, _rng);
+                    _nemesisController.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
+                }
+
                 _wingmanController.ProcessRuntimeTick(serverSession, clientSession, player, _rng);
                 _warDemoDirector.ProcessRuntimeTick(serverSession, clientSession, player, _activeProfile, _rng);
                 _npcPatcher.ProcessDeadNpcCleanup(serverSession, player);
@@ -1329,6 +1702,797 @@ internal sealed class CombatDirectorCoordinator
         File.Move(tempPath, path, overwrite: true);
     }
 
+    private void ToggleWarDemoFromHotkeyOnGameThread()
+    {
+        var wasActive = _warDemoDirector.IsActive;
+        var action = wasActive
+            ? BridgeProtocolConstants.Actions.StopWarDemo
+            : BridgeProtocolConstants.Actions.StartWarDemo;
+        var result = TryHandleActionOnGameThread(action, null);
+        var ok = result?.Ok ?? false;
+        BridgeDiagnosticsLogger.Info(
+            "Hotkeys",
+            $"Ctrl+Alt+F8 ({action}): ok={ok} — {result?.Message ?? result?.Error ?? "no response"}");
+
+        var hudText = ok
+            ? (wasActive
+                ? "Combat Director: WAR DEMO Stopped"
+                : "Combat Director: WAR DEMO ARMED (15s prep — equip your Rifle!)")
+            : $"Combat Director: {result?.Error ?? result?.Message ?? "WAR DEMO unavailable"}";
+        ShowInGameHudNotification(hudText, ok ? NotificationType.Success : NotificationType.Error);
+    }
+
+    private void CycleNextPresetFromHotkeyOnGameThread()
+    {
+        var presets = BuiltInCombatPresets.All;
+        if (presets.Count == 0)
+        {
+            return;
+        }
+
+        var currentIndex = -1;
+        for (var i = 0; i < presets.Count; i++)
+        {
+            if (string.Equals(presets[i].PresetId, _activeProfile.PresetId, StringComparison.OrdinalIgnoreCase))
+            {
+                currentIndex = i;
+                break;
+            }
+        }
+
+        var nextPreset = presets[(currentIndex + 1) % presets.Count];
+        if (string.Equals(nextPreset.PresetId, BuiltInCombatPresets.VanillaStandardId, StringComparison.OrdinalIgnoreCase))
+        {
+            var reset = ResetAllOnGameThread(clearActiveProfileToVanilla: true);
+            BridgeDiagnosticsLogger.Info(
+                "Hotkeys",
+                $"Ctrl+Alt+F9 (Cycle Preset -> Vanilla Standard): ok={reset.Ok} — {reset.Message}");
+            ShowInGameHudNotification("Combat Director: Preset -> Vanilla Standard", NotificationType.Info);
+            return;
+        }
+
+        var keepWingmanActive = _activeProfile.Campaign.Wingman.Enabled || _wingmanController.ActiveWingmenCount > 0;
+        var profileToApply = nextPreset with
+        {
+            Player = nextPreset.Player with
+            {
+                MaxHealth = _activeProfile.Player.MaxHealth,
+                DamageTakenMultiplier = _activeProfile.Player.DamageTakenMultiplier,
+                HealthRegenPerSecond = _activeProfile.Player.HealthRegenPerSecond
+            },
+            Safety = nextPreset.Safety with
+            {
+                AllowInCreativeWorlds = _activeProfile.Safety.AllowInCreativeWorlds,
+                AutoClearPreviousOnWorldLoad = _activeProfile.Safety.AutoClearPreviousOnWorldLoad,
+                AutoDeploySupportOnWorldStart = _activeProfile.Safety.AutoDeploySupportOnWorldStart
+            }
+        };
+        if (keepWingmanActive && !profileToApply.Campaign.Wingman.Enabled)
+        {
+            profileToApply = profileToApply with
+            {
+                Campaign = profileToApply.Campaign with
+                {
+                    Wingman = profileToApply.Campaign.Wingman with
+                    {
+                        Enabled = true,
+                        RespawnCooldownSeconds = _activeProfile.Campaign.Wingman.RespawnCooldownSeconds
+                    }
+                }
+            };
+        }
+
+        var applied = ApplyProfileOnGameThread(profileToApply, persistToDisk: true);
+        BridgeDiagnosticsLogger.Info(
+            "Hotkeys",
+            $"Ctrl+Alt+F9 (Cycle Preset -> {nextPreset.ProfileName}): ok={applied.Ok} — {applied.Message ?? applied.Error}");
+
+        var threat = ThreatRatingCalculator.Evaluate(nextPreset);
+        var hudText = applied.Ok
+            ? $"Combat Director: Preset -> {nextPreset.ProfileName} (Threat {threat.Score}/100)"
+            : $"Combat Director: {applied.Error ?? applied.Message ?? "Could not apply preset"}";
+        ShowInGameHudNotification(hudText, applied.Ok ? NotificationType.Info : NotificationType.Error);
+    }
+
+    private void ToggleWingmanFromHotkeyOnGameThread()
+    {
+        var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+        var client = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
+        var server = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
+        var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, client, server);
+        var dm = Singleton<DefinitionManager>.Instance;
+        if (!UpdateAndEvaluateWorldReadiness(coreScene, client, server, player, dm) || server is null || server.IsUnloading)
+        {
+            return;
+        }
+
+        var dismissing = _wingmanController.ActiveWingmenCount > 0 || _activeProfile.Campaign.Wingman.Enabled;
+        if (dismissing)
+        {
+            var disabledWingman = _activeProfile.Campaign.Wingman with { Enabled = false };
+            _activeProfile = _activeProfile with
+            {
+                Campaign = _activeProfile.Campaign with { Wingman = disabledWingman }
+            };
+            _wingmanController.Apply(disabledWingman, server, client, player, _rng);
+            BridgeDiagnosticsLogger.Info("Hotkeys", "Ctrl+Alt+F10 (despawn-wingman): Dismissed Valkyrie-1 and disabled auto-respawn.");
+            ShowInGameHudNotification("Combat Director: Valkyrie-1 Dismissed", NotificationType.Info);
+            return;
+        }
+
+        var isCreative = Se2WorldContextScanner.IsCreativeModeActive(server, player);
+        if (isCreative && !_activeProfile.Safety.AllowInCreativeWorlds)
+        {
+            _isBlockedByCreativeMode = true;
+            ShowInGameHudNotification("Combat Director: Blocked in Creative Mode", NotificationType.Error);
+            return;
+        }
+
+        ActivateForLiveAction();
+        EnsureStandaloneSwatCommsEnabled();
+        EnableWingmanForActiveSession(server, client, player);
+        var deployed = _wingmanController.ActiveWingmenCount > 0;
+        BridgeDiagnosticsLogger.Info("Hotkeys", $"Ctrl+Alt+F10 (spawn-wingman): deployed={deployed}, autoRespawn=True.");
+        ShowInGameHudNotification(
+            deployed ? "Combat Director: Valkyrie-1 Deployed (Auto-Respawn ON)" : "Combat Director: Could not deploy Valkyrie-1",
+            deployed ? NotificationType.Info : NotificationType.Error);
+    }
+
+    private void ResetToVanillaFromHotkeyOnGameThread()
+    {
+        var reset = ResetAllOnGameThread(clearActiveProfileToVanilla: true);
+        BridgeDiagnosticsLogger.Info(
+            "Hotkeys",
+            $"Ctrl+Alt+F12 (Reset to Vanilla): ok={reset.Ok} — {reset.Message}");
+        ShowInGameHudNotification("Combat Director: Reset to Vanilla Standard", NotificationType.Info);
+    }
+
+    private static void ShowInGameHudNotification(string message, NotificationType notificationType)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return;
+        }
+
+        try
+        {
+            var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+            var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
+            var uiComponent = Se2WorldContextScanner.TryFindComponent<SessionInGameUISessionComponent>(clientSession);
+            if (uiComponent is null)
+            {
+                return;
+            }
+
+            var notification = HudNotification.CreateTextNotification(
+                default,
+                LocKey.FromString(message),
+                NotificationPriority.High,
+                notificationType,
+                useTimer: true);
+            uiComponent.ShowNotification(notification);
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("Hotkeys", "Could not display in-game HUD notification.", ex);
+        }
+    }
+
+    private void TryLoadStandaloneActiveProfileOnStartup()
+    {
+        var path = GetActiveProfilePath();
+        if (!File.Exists(path))
+        {
+            return;
+        }
+
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > MaxStandaloneProfileFileBytes)
+            {
+                BridgeDiagnosticsLogger.Warn(
+                    "Coordinator",
+                    $"Ignoring standalone active-profile.json ({info.Length} bytes) outside valid bounds (1..{MaxStandaloneProfileFileBytes}).");
+                return;
+            }
+
+            var json = File.ReadAllText(path, Utf8NoBom);
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return;
+            }
+
+            var parsed = JsonSerializer.Deserialize<CombatDirectorProfile>(json, CombatJsonOptions.Default);
+            if (parsed is null)
+            {
+                return;
+            }
+
+            var sanitized = CombatProfileSanitizer.Sanitize(parsed);
+            if (sanitized.Safety.AutoClearPreviousOnWorldLoad)
+            {
+                var cleanVanilla = CreateCleanSlateVanillaProfile(sanitized.Safety);
+                if (!HasOnlyVanillaCombatSettings(sanitized))
+                {
+                    BridgeDiagnosticsLogger.Info(
+                        "Coordinator",
+                        $"Clean Slate (AutoClearPreviousOnWorldLoad=true): resetting leftover active-profile.json ('{sanitized.ProfileName}') back to Vanilla Standard on startup.");
+                    try
+                    {
+                        SaveActiveProfileToDisk(cleanVanilla);
+                    }
+                    catch (Exception saveEx)
+                    {
+                        BridgeDiagnosticsLogger.Warn(
+                            "Coordinator",
+                            "Could not write Clean-Slate Vanilla Standard profile to active-profile.json on startup.",
+                            saveEx);
+                    }
+                }
+
+                _activeProfile = cleanVanilla;
+                _isSessionActivated = false;
+                _hasPendingApply = false;
+                _profileCarriedFromPreviousWorld = false;
+                return;
+            }
+
+            if (HasOnlyVanillaCombatSettings(sanitized))
+            {
+                _activeProfile = CreateCleanSlateVanillaProfile(sanitized.Safety);
+                _isSessionActivated = false;
+                _hasPendingApply = false;
+                return;
+            }
+
+            _activeProfile = sanitized;
+            _isSessionActivated = true;
+            _hasPendingApply = true;
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn(
+                "Coordinator",
+                "Could not read standalone active-profile.json; falling back to Vanilla Standby.",
+                ex);
+        }
+    }
+
+    private static void EnsureStandalonePresetsSeeded()
+    {
+        try
+        {
+            var presetsDir = GetPresetsDirectoryPath();
+            Directory.CreateDirectory(presetsDir);
+
+            var allPresets = BuiltInCombatPresets.All;
+            for (var i = 0; i < allPresets.Count; i++)
+            {
+                var preset = allPresets[i];
+                var fileName = $"{i + 1:D2}-{preset.PresetId}.json";
+                var presetPath = Path.Combine(presetsDir, fileName);
+                var json = JsonSerializer.Serialize(preset, CombatJsonOptions.Default);
+                if (!File.Exists(presetPath) || !string.Equals(File.ReadAllText(presetPath, Utf8NoBom), json, StringComparison.Ordinal))
+                {
+                    File.WriteAllText(presetPath, json, Utf8NoBom);
+                }
+            }
+
+            var warDemoPath = Path.Combine(presetsDir, "war-demo.json");
+            var warDemoJson = JsonSerializer.Serialize(BuiltInCombatPresets.CreateWarDemoProfile(), CombatJsonOptions.Default);
+            if (!File.Exists(warDemoPath) || !string.Equals(File.ReadAllText(warDemoPath, Utf8NoBom), warDemoJson, StringComparison.Ordinal))
+            {
+                File.WriteAllText(warDemoPath, warDemoJson, Utf8NoBom);
+            }
+
+            var appDataDir = Path.GetDirectoryName(GetActiveProfilePath());
+            if (!string.IsNullOrWhiteSpace(appDataDir))
+            {
+                var guidePath = Path.Combine(appDataDir, "HOW_TO_CONFIGURE_STANDALONE.txt");
+                var needsGuideWrite = !File.Exists(guidePath);
+                if (!needsGuideWrite)
+                {
+                    try
+                    {
+                        var existingGuide = File.ReadAllText(guidePath, Utf8NoBom);
+                        needsGuideWrite = existingGuide.Contains("Ctrl + Alt + C", StringComparison.Ordinal) ||
+                                          existingGuide.Contains("Ctrl + Alt + M", StringComparison.Ordinal);
+                    }
+                    catch
+                    {
+                        needsGuideWrite = false;
+                    }
+                }
+
+                if (needsGuideWrite)
+                {
+                    const string guideText =
+                        "SE2 Combat Director — Standalone Mode Quick Guide\r\n" +
+                        "=================================================\r\n\r\n" +
+                        "In-Game Hotkeys (active in Survival worlds, or Creative if AllowInCreativeWorlds is enabled):\r\n" +
+                        "  F3                : Open / Close In-Game Tactical Menu (Player Buffs, Loadout, Live Actions, NPC Counts, Clean Slate)\r\n" +
+                        "  Ctrl + Alt + F8   : Start / Stop WAR DEMO (5 guided showcase waves + Valkyrie-1 wingman)\r\n" +
+                        "  Ctrl + Alt + F9   : Cycle through all 12 Built-In Combat Presets (saved to active-profile.json)\r\n" +
+                        "  Ctrl + Alt + F10  : Deploy / Dismiss Friendly SPERA Wingman (Valkyrie-1)\r\n" +
+                        "  Ctrl + Alt + F12  : Reset all mutations & despawn plugin NPCs back to Vanilla Standard\r\n\r\n" +
+                        "JSON Preset Configuration:\r\n" +
+                        "  1. Copy any file from .\\presets\\*.json over .\\active-profile.json (and edit any values you like).\r\n" +
+                        "  2. Note: When Clean Slate ('AutoClearPreviousOnWorldLoad') is true (default), loading a new world\r\n" +
+                        "     resets leftover combat presets to Vanilla Standard. Set AutoClearPreviousOnWorldLoad=false in\r\n" +
+                        "     active-profile.json (or uncheck it in the F3 menu) to keep a non-vanilla preset across restarts.\r\n" +
+                        "  3. Delete active-profile.json (or press Ctrl+Alt+F12) to return to Vanilla Standby.\r\n\r\n" +
+                        "Disable Hotkeys (optional):\r\n" +
+                        "  Set environment variable SE2_COMBAT_DIRECTOR_DISABLE_HOTKEYS=1.\r\n";
+                    File.WriteAllText(guidePath, guideText, Utf8NoBom);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("Coordinator", "Could not seed standalone preset files.", ex);
+        }
+    }
+
+    private void SuppressVanillaItemDiscoveryFanfare(Session? clientSession, DefinitionManager? dm)
+    {
+        try
+        {
+            if (dm is not null)
+            {
+                foreach (var cfg in dm.GetDefinitionsOfTypeAndDescendants<ItemDiscoveryFanfareConfiguration>())
+                {
+                    SilenceFanfareDefinition(cfg?.NewItemFanfare);
+                }
+            }
+
+            if (clientSession is null || clientSession.IsUnloading ||
+                ReferenceEquals(_suppressedItemDiscoveryClientSession, clientSession))
+            {
+                return;
+            }
+
+            var fanfareComp = Se2WorldContextScanner.TryFindComponent<ItemDiscoveryFanfareSessionComponent>(clientSession);
+            if (fanfareComp is null)
+            {
+                return;
+            }
+
+            if (BridgeReflectionHelpers.GetMemberValue(fanfareComp, "_configuration") is ItemDiscoveryFanfareConfiguration liveCfg)
+            {
+                SilenceFanfareDefinition(liveCfg.NewItemFanfare);
+            }
+
+            if (fanfareComp.Entity is { } entity)
+            {
+                var unsubscribed = false;
+                var onDiscMethod = typeof(ItemDiscoveryFanfareSessionComponent).GetMethod(
+                    "OnItemDiscovered",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (onDiscMethod is not null &&
+                    Delegate.CreateDelegate(
+                        typeof(ItemDiscoveryClientSessionComponent.OnItemDiscoveredSignal.ExternalApi),
+                        fanfareComp,
+                        onDiscMethod,
+                        throwOnBindFailure: false) is ItemDiscoveryClientSessionComponent.OnItemDiscoveredSignal.ExternalApi handler)
+                {
+                    unsubscribed = ItemDiscoveryClientSessionComponent.OnItemDiscoveredSignal.Unsubscribe(entity, handler);
+                    if (unsubscribed)
+                    {
+                        _snapshots.RegisterPostRestoreAction("ItemDiscoveryFanfareSignal", () =>
+                        {
+                            try
+                            {
+                                if (!clientSession.IsUnloading && fanfareComp.Entity is { } restoreEntity)
+                                {
+                                    ItemDiscoveryClientSessionComponent.OnItemDiscoveredSignal.Subscribe(restoreEntity, handler);
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        });
+                    }
+                }
+
+                _suppressedItemDiscoveryClientSession = clientSession;
+                BridgeDiagnosticsLogger.Info(
+                    "Coordinator",
+                    $"Suppressed vanilla 'New Item Discovered' fanfare popup & sound (signalUnsubscribed={unsubscribed}).");
+            }
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("Coordinator", "Could not suppress vanilla item discovery fanfare.", ex);
+        }
+    }
+
+    private void SilenceFanfareDefinition(FanfareDefinition? fanfare)
+    {
+        if (fanfare is null)
+        {
+            return;
+        }
+
+        _snapshots.SnapshotAndSet(fanfare, nameof(FanfareDefinition.OnOpenAudio), null);
+        _snapshots.SnapshotAndSet(fanfare, nameof(FanfareDefinition.OnOpenAudioEvent), null);
+        _snapshots.SnapshotAndSet(fanfare, nameof(FanfareDefinition.Timeout), TimeSpan.Zero);
+    }
+
+    private static bool IsStartupAutoSupportDisabled()
+    {
+        var flag = Environment.GetEnvironmentVariable("SE2_COMBAT_DIRECTOR_NO_AUTO_START_SUPPORT");
+        return string.Equals(flag, "1", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsVanillaStandardProfile(CombatDirectorProfile profile) =>
+        string.Equals(SerializeCanonicalProfile(profile), CanonicalVanillaProfileJson, StringComparison.Ordinal);
+
+    private static bool HasOnlyVanillaCombatSettings(CombatDirectorProfile profile) =>
+        IsVanillaStandardProfile(profile with { Safety = BuiltInCombatPresets.VanillaStandard.Safety });
+
+    private static CombatDirectorProfile CreateCleanSlateVanillaProfile(SafetyGuardSettings preservedSafety) =>
+        BuiltInCombatPresets.VanillaStandard with
+        {
+            Safety = BuiltInCombatPresets.VanillaStandard.Safety with
+            {
+                AllowInCreativeWorlds = preservedSafety.AllowInCreativeWorlds,
+                AutoClearPreviousOnWorldLoad = preservedSafety.AutoClearPreviousOnWorldLoad,
+                AutoDeploySupportOnWorldStart = preservedSafety.AutoDeploySupportOnWorldStart
+            }
+        };
+
+    private void RestoreProfileAfterWarDemoOnGameThread(Session? serverSession)
+    {
+        var saved = _preWarDemoProfile;
+        var wasActivated = _wasSessionActivatedBeforeWarDemo;
+        _preWarDemoProfile = null;
+        _wasSessionActivatedBeforeWarDemo = false;
+
+        if (saved is null)
+        {
+            return;
+        }
+
+        var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+        var clientSession = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
+        var activeServer = serverSession ?? Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
+
+        if (!wasActivated && HasOnlyVanillaCombatSettings(saved))
+        {
+            RestorePreviousMutationsInternal(activeServer, clientSession, fullResetDirectors: false);
+            _npcPatcher.ResetProfileToVanilla();
+            _activeProfile = saved;
+            _isSessionActivated = _wingmanController.ActiveWingmenCount > 0;
+            _hasPendingApply = false;
+            return;
+        }
+
+        ApplyProfileOnGameThread(saved, persistToDisk: false);
+    }
+
+    private void ResetCombatPresetToVanillaPreservingSafetyOnGameThread(Session? serverSession, Session? clientSession)
+    {
+        var previousName = _activeProfile.ProfileName;
+        var cleanVanilla = CreateCleanSlateVanillaProfile(_activeProfile.Safety);
+        var hadNonVanillaCombat = !HasOnlyVanillaCombatSettings(_activeProfile) || _snapshots.Count > 0 || _isSessionActivated;
+
+        RestorePreviousMutationsInternal(serverSession, clientSession, fullResetDirectors: true);
+        _npcPatcher.ResetProfileToVanilla();
+        _activeProfile = cleanVanilla;
+        _isSessionActivated = false;
+        _isBlockedByCreativeMode = false;
+        _loggedCreativeBlockForSession = false;
+        _hasPendingApply = false;
+        _profileCarriedFromPreviousWorld = false;
+
+        if (hadNonVanillaCombat)
+        {
+            BridgeDiagnosticsLogger.Info(
+                "Coordinator",
+                $"[WorldLoad Clean Slate] Reset carried-over combat profile ('{previousName}') back to Vanilla Standard (Safety preferences preserved).");
+            try
+            {
+                SaveActiveProfileToDisk(cleanVanilla);
+            }
+            catch (Exception ex)
+            {
+                BridgeDiagnosticsLogger.Warn(
+                    "Coordinator",
+                    "Could not write Clean-Slate Vanilla Standard profile to active-profile.json on world load.",
+                    ex);
+            }
+        }
+    }
+
+    private static string SerializeCanonicalProfile(CombatDirectorProfile profile)
+    {
+        var normalized = CombatProfileSanitizer.Sanitize(profile) with
+        {
+            PresetId = BuiltInCombatPresets.VanillaStandard.PresetId,
+            ProfileName = BuiltInCombatPresets.VanillaStandard.ProfileName,
+            Description = BuiltInCombatPresets.VanillaStandard.Description
+        };
+        return JsonSerializer.Serialize(normalized, CombatJsonOptions.Default);
+    }
+
+    // ── In-Game Tactical Menu (IInGameMenuController) & Clean-Slate Cleanup ─────────────────────
+
+    string IInGameMenuController.PluginVersion => PluginVersionString;
+
+    CombatDirectorProfile IInGameMenuController.GetCurrentProfile() => _activeProfile;
+
+    IReadOnlyList<CombatDirectorProfile> IInGameMenuController.GetAvailablePresets()
+    {
+        var results = new List<CombatDirectorProfile>(BuiltInCombatPresets.All.Count + 4);
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var preset in BuiltInCombatPresets.All)
+        {
+            results.Add(preset);
+            seenIds.Add(preset.PresetId);
+        }
+
+        // Also surface any user-created custom presets saved under %LocalAppData%\SE2 Combat Director\presets\.
+        try
+        {
+            var presetsDir = GetPresetsDirectoryPath();
+            if (Directory.Exists(presetsDir))
+            {
+                foreach (var file in Directory.GetFiles(presetsDir, "*.json"))
+                {
+                    var info = new FileInfo(file);
+                    if (info.Length <= 0 || info.Length > MaxStandaloneProfileFileBytes)
+                    {
+                        continue;
+                    }
+
+                    var parsed = JsonSerializer.Deserialize<CombatDirectorProfile>(File.ReadAllText(file, Utf8NoBom), CombatJsonOptions.Default);
+                    if (parsed is not null && !string.IsNullOrWhiteSpace(parsed.PresetId) && seenIds.Add(parsed.PresetId))
+                    {
+                        results.Add(CombatProfileSanitizer.Sanitize(parsed));
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("InGameUI", "Could not enumerate custom JSON presets.", ex);
+        }
+
+        return results;
+    }
+
+    InGameMenuLiveStatus IInGameMenuController.CaptureLiveStatus()
+    {
+        var threat = ThreatRatingCalculator.Evaluate(_activeProfile);
+        return new InGameMenuLiveStatus(
+            InWorld: _isWorldFullyReady,
+            IsCreativeMode: _isCreativeModeActive,
+            IsBlockedByCreativeMode: _isBlockedByCreativeMode,
+            ActivePresetId: _activeProfile.PresetId,
+            ActiveProfileName: _activeProfile.ProfileName,
+            ThreatScore: threat.Score,
+            ThreatCodename: threat.Codename,
+            HostilesAlive: _npcPatcher.HostilesAliveCount,
+            TrackedPluginNpcs: _npcPatcher.TrackedPluginNpcCount,
+            CurrentWaveNumber: _waveDirector.CurrentWaveNumber,
+            NextWaveCountdownSeconds: _waveDirector.NextWaveCountdownSeconds,
+            IsWarDemoActive: _warDemoDirector.IsActive,
+            WarDemoCountdownSeconds: _warDemoDirector.CountdownSecondsRemaining,
+            WarDemoStage: _warDemoDirector.CurrentStage,
+            WarDemoTotalStages: WarDemoDirector.TotalStages,
+            WarDemoStatusText: _warDemoDirector.StatusText,
+            IsSurroundExplosionsActive: _grenadeSupport.IsSurroundExplosionTestActive,
+            SurroundExplosionsRemainingSeconds: _grenadeSupport.SurroundExplosionTestRemainingSeconds,
+            IsEvacuationActive: _worldOperationsDirector.EvacuationCountdownSeconds.HasValue,
+            EvacuationCountdownSeconds: _worldOperationsDirector.EvacuationCountdownSeconds,
+            IsNightVisionActive: _nightStealthController.IsNightVisionActive,
+            ActiveWingmenCount: _wingmanController.ActiveWingmenCount,
+            WingmanStatusText: _wingmanController.WingmanStatusText,
+            RequisitionPoints: _nemesisController.RequisitionPoints);
+    }
+
+    (bool Ok, string Message) IInGameMenuController.ApplyProfile(CombatDirectorProfile profile, bool persistToDisk)
+    {
+        var result = ApplyProfileOnGameThread(profile, persistToDisk);
+        return (result.Ok, result.Message ?? result.Error ?? (result.Ok ? "Applied profile." : "Could not apply profile."));
+    }
+
+    (bool Ok, string Message) IInGameMenuController.ExecuteAction(string actionName, JsonElement? parameters)
+    {
+        var result = TryHandleActionOnGameThread(actionName, parameters);
+        if (result is null)
+        {
+            return (false, $"Unknown action '{actionName}'.");
+        }
+
+        return (result.Ok, result.Message ?? result.Error ?? (result.Ok ? "Action completed." : "Action failed."));
+    }
+
+    (bool Ok, string Message) IInGameMenuController.ToggleWingman()
+    {
+        var before = _wingmanController.ActiveWingmenCount;
+        ToggleWingmanFromHotkeyOnGameThread();
+        var after = _wingmanController.ActiveWingmenCount;
+        if (before > 0 && after == 0)
+        {
+            return (true, "Dismissed Valkyrie-1 and disabled auto-respawn.");
+        }
+
+        return after > 0
+            ? (true, $"Valkyrie-1 deployed and on your six (count={after}).")
+            : (false, _isBlockedByCreativeMode ? CreativeModeBlockedMessage : "Could not deploy Valkyrie-1 right now.");
+    }
+
+    (bool Ok, string Message) IInGameMenuController.ClearAllPrevious()
+    {
+        var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+        var client = Se2WorldContextScanner.TryGetActiveClientSession(coreScene);
+        var server = Se2WorldContextScanner.TryGetActiveServerSession(coreScene);
+        var player = Se2WorldContextScanner.ResolvePlayerContext(coreScene, client, server);
+        return ClearAllPreviousOnGameThread(server, client, player, isWorldLoadAutoSweep: false);
+    }
+
+    (bool Ok, string Message) IInGameMenuController.ResetToVanilla()
+    {
+        var result = ResetAllOnGameThread(clearActiveProfileToVanilla: true);
+        return (result.Ok, result.Message ?? "Reset all settings to Vanilla Standard.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private InGameUiHost EnsureInGameUiHost()
+    {
+        if (_inGameUiHost is not null)
+        {
+            return _inGameUiHost;
+        }
+
+        var view = new InGameTacticalMenuView(this, () => _inGameUiHost?.Close());
+        var host = new InGameUiHost(() => view.BuildRoot());
+        host.Opened += view.StartLiveRefresh;
+        host.Closed += view.StopLiveRefresh;
+        _inGameMenuView = view;
+        _inGameUiHost = host;
+        return host;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ToggleInGameMenuFromHotkeyOnGameThread()
+    {
+        var isNowOpen = EnsureInGameUiHost().Toggle();
+        BridgeDiagnosticsLogger.Info("Hotkeys", $"F3 (In-Game Menu): isOpen={isNowOpen}.");
+    }
+
+    private (bool Ok, string Message) ClearAllPreviousOnGameThread(
+        Session? serverSession,
+        Session? clientSession,
+        Se2WorldContextScanner.PlayerContextInfo player,
+        bool isWorldLoadAutoSweep)
+    {
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return (false, "Load into a Space Engineers 2 world before clearing previous battles.");
+        }
+
+        if (_warDemoDirector.IsActive)
+        {
+            _warDemoDirector.Stop(serverSession);
+        }
+
+        _grenadeSupport.StopSurroundExplosionTest();
+        _worldOperationsDirector.CancelEvacuationNow();
+        _nemesisController.ClearTrackedState(serverSession);
+
+        var despawnedNpcs = _npcPatcher.DespawnPluginNpcs(serverSession) +
+                            _npcPatcher.SweepOrphanedSavedPluginNpcs(serverSession);
+        _wingmanController.ReconcileOrphanedWingmen(serverSession);
+        _supplyDropController.Reset(serverSession);
+        _gridCaptureController.Reset(serverSession);
+        _worldOperationsDirector.Reset(serverSession);
+        _baseEscalationDirector.Reset(serverSession);
+        _waveDirector.Reset();
+        _ambushDirector.Reset();
+        _paratrooperController.Reset();
+        _bossController.Reset();
+
+        var clearedPlanets = _smokeAndWeatherDirector.ClearWeather(serverSession);
+        var removedSmoke = _smokeAndWeatherDirector.RemoveAllSmokeAndEffects(serverSession);
+        var sweptSavedGrids = SweepOrphanedPluginEncounterGrids(serverSession, player);
+        var sweptGps = Se2GpsHelper.RemoveOrphanedEncounterMarkers(serverSession);
+
+        // Re-arm active profile mode directors after resetting battlefield entities/timers so clicking
+        // "Clear All Previous" mid-session clears active combat without silently disabling enabled profile modes.
+        if (_isSessionActivated && !_isBlockedByCreativeMode && !_hasPendingApply)
+        {
+            _waveDirector.Apply(_activeProfile.Modes.Waves, _rng);
+            _ambushDirector.Apply(_activeProfile.Modes.Ambush, _rng);
+            _paratrooperController.Apply(_activeProfile.Modes.Paratroopers);
+            _bossController.Apply(_activeProfile.Modes.Boss, _rng);
+            _supplyDropController.Apply(_activeProfile.Modes.SupplyDrops, _rng);
+            _gridCaptureController.Apply(_activeProfile.Operations.GridCapture);
+            _worldOperationsDirector.Apply(_activeProfile.Operations, _rng, _activeProfile.Loot);
+            _baseEscalationDirector.Apply(_activeProfile.Operations.BaseEscalation);
+        }
+
+        var gpsSuffix = sweptGps > 0 ? $" ({sweptGps} stale GPS marker(s) removed)" : string.Empty;
+        var summary = $"Clean Slate: cleared {despawnedNpcs} NPC(s), {sweptSavedGrids} leftover encounter grid(s), {removedSmoke} smoke/effect(s), and weather across {clearedPlanets} planet(s){gpsSuffix}.";
+        BridgeDiagnosticsLogger.Info(
+            "Coordinator",
+            isWorldLoadAutoSweep ? $"[WorldLoad Clean Slate] {summary}" : summary);
+
+        if (!isWorldLoadAutoSweep || despawnedNpcs > 0 || sweptSavedGrids > 0 || removedSmoke > 0)
+        {
+            ShowInGameHudNotification(
+                sweptSavedGrids > 0 || despawnedNpcs > 0
+                    ? $"Combat Director Clean Slate: cleared {despawnedNpcs} NPC(s) & {sweptSavedGrids} leftover grid(s)."
+                    : "Combat Director: Clean Slate complete.",
+                NotificationType.Info);
+        }
+
+        return (true, summary);
+    }
+
+    private static int SweepOrphanedPluginEncounterGrids(
+        Session serverSession,
+        Se2WorldContextScanner.PlayerContextInfo player)
+    {
+        var swept = 0;
+        try
+        {
+            var coreScene = Se2WorldContextScanner.TryResolveGameCoreScene();
+            var ownership = Se2WorldContextScanner.TryFindComponent<OwnershipSessionComponent>(serverSession);
+            var grids = Se2WorldContextScanner.CollectWorldGridCandidates(
+                coreScene,
+                serverSession,
+                player.PlayerPosition,
+                ownership,
+                player.LocalOwnerId);
+            foreach (var grid in grids)
+            {
+                // Safety invariant: NEVER delete any grid owned or captured by the local player.
+                var hasPluginDebugTag = grid.Entity?.DebugName?.StartsWith("CD_", StringComparison.OrdinalIgnoreCase) == true;
+                var isKinematicSplitDebris = ProceduralEncounterGridFactory.IsOrphanedKinematicSplitDebris(grid.Entity);
+                if (grid.IsOwnedByLocalPlayer || (!hasPluginDebugTag && !isKinematicSplitDebris && !IsKnownPluginEncounterGridName(grid.DisplayName)))
+                {
+                    continue;
+                }
+
+                if (Se2DefinitionHelper.SafeCloseServerEntity(serverSession, grid.Entity))
+                {
+                    swept++;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("Coordinator", "Error while sweeping orphaned plugin encounter grids.", ex);
+        }
+
+        return swept;
+    }
+
+    private static bool IsKnownPluginEncounterGridName(string? displayName)
+    {
+        if (string.IsNullOrWhiteSpace(displayName))
+        {
+            return false;
+        }
+
+        var name = displayName.Trim();
+        return name.StartsWith("CD_", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("Supply Air-Drop", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("Crashed Supply Pod", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("Derelict Recon Satellite", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("Renegade Command Bunker", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("Downed SPERA Shuttle", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("Raider Drop Pod", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("Renegade Convoy", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("SPERA Convoy", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("Contested Supply", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static string ResolvePluginVersion()
     {
         var asm = typeof(CombatDirectorCoordinator).Assembly;
@@ -1339,6 +2503,6 @@ internal sealed class CombatDirectorCoordinator
             return plusIdx > 0 ? info[..plusIdx] : info;
         }
 
-        return asm.GetName().Version?.ToString(3) ?? "1.2.1";
+        return asm.GetName().Version?.ToString(3) ?? "1.3.0";
     }
 }

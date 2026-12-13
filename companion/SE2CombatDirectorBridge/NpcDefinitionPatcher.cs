@@ -834,6 +834,92 @@ internal sealed class NpcDefinitionPatcher
         return despawned;
     }
 
+    /// <summary>
+    /// Sweeps untracked <c>CD_*</c> NPC / Character entities that survived a world save &amp; reload
+    /// (excluding allied <c>CD_Wingman_*</c> companions, which are managed by <see cref="WingmanCompanionController"/>).
+    /// Safely unboards seated NPCs on the server thread before closing entities and refreshes live hostile counts.
+    /// </summary>
+    public int SweepOrphanedSavedPluginNpcs(Session? serverSession)
+    {
+        if (serverSession is null || serverSession.IsUnloading)
+        {
+            return 0;
+        }
+
+        var tracked = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < _pluginSpawnedNpcs.Count; i++)
+        {
+            if (_pluginSpawnedNpcs[i].Spawned.Character is { } ch)
+            {
+                tracked.Add(ch);
+            }
+        }
+
+        var orphans = new List<Entity>();
+        foreach (var entity in Se2WorldContextScanner.SafeEnumerateEntities(serverSession.Entities))
+        {
+            if (tracked.Contains(entity) || !Se2DefinitionHelper.IsEntityActive(entity))
+            {
+                continue;
+            }
+
+            var debugName = entity.DebugName;
+            if (string.IsNullOrWhiteSpace(debugName) ||
+                !debugName.StartsWith("CD_", StringComparison.OrdinalIgnoreCase) ||
+                debugName.StartsWith("CD_Wingman_", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (Se2DefinitionHelper.FindComponentOnEntity<NPCComponent>(entity) is null &&
+                Se2DefinitionHelper.FindComponentOnEntity<CharacterComponent>(entity) is null)
+            {
+                continue;
+            }
+
+            orphans.Add(entity);
+        }
+
+        if (orphans.Count == 0)
+        {
+            return 0;
+        }
+
+        var sweptEntities = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
+        var swept = 0;
+        for (var i = 0; i < orphans.Count; i++)
+        {
+            var orphan = orphans[i];
+            _virtualHp.UnregisterNpc(orphan);
+            _configuredNpcs.Remove(orphan);
+
+            if (Se2DefinitionHelper.FindComponentOnEntity<SeatableComponent>(orphan) is { CurrentSeat: SeatComponent seat } &&
+                Se2DefinitionHelper.IsServerSimulationSeat(serverSession, seat))
+            {
+                var captured = orphan;
+                if (Se2DefinitionHelper.TryUnboardSeatOnServerThread(
+                        serverSession,
+                        seat,
+                        captured,
+                        () => Se2DefinitionHelper.SafeCloseServerEntity(serverSession, captured)))
+                {
+                    sweptEntities.Add(orphan);
+                    swept++;
+                    continue;
+                }
+            }
+
+            if (Se2DefinitionHelper.SafeCloseServerEntity(serverSession, orphan))
+            {
+                sweptEntities.Add(orphan);
+                swept++;
+            }
+        }
+
+        RefreshLivingHostileCounts(serverSession, sweptEntities);
+        return swept;
+    }
+
     private void RefreshLivingHostileCounts(Session? serverSession, HashSet<Entity>? excludedEntities)
     {
         if (serverSession is null || serverSession.IsUnloading)
@@ -2452,6 +2538,7 @@ internal sealed class NpcDefinitionPatcher
             var spawned = spawner.SpawnNPC(npcPrefab, in transform, hostile: true, tree, item.DebugName, weaponPrefab);
             if (spawned.Character is { } ch)
             {
+                Se2DefinitionHelper.SuppressFtueBarkOnNpc(ch);
                 _pluginSpawnedNpcs.Add(new TrackedPluginSpawn(spawned, ch, item.Category));
                 if (item.IsCustomBossManaged)
                 {
@@ -2893,7 +2980,7 @@ internal sealed class NpcDefinitionPatcher
                     retreatPos = snapped;
                 }
 
-                aiMove.MoveTo(retreatPos, true, true, MoveSpeed.Sprint, 0f, 3.5f);
+                Se2DefinitionHelper.TryMoveNpcTo(aiMove, retreatPos, true, true, MoveSpeed.Sprint, 0f, 3.5f);
             }
             else if (dist > desiredMaxRange)
             {
@@ -2904,7 +2991,7 @@ internal sealed class NpcDefinitionPatcher
                     advancePos = snapped;
                 }
 
-                aiMove.MoveTo(advancePos, true, true, MoveSpeed.Sprint, 0f, 4.0f);
+                Se2DefinitionHelper.TryMoveNpcTo(aiMove, advancePos, true, true, MoveSpeed.Sprint, 0f, 4.0f);
             }
         }
     }

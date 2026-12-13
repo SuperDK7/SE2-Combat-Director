@@ -3,12 +3,14 @@ namespace SE2CombatDirectorBridge;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using Keen.Game2.Simulation.GameSystems.Identities;
 using Keen.Game2.Simulation.GameSystems.Ownership;
 using Keen.Game2.Simulation.Utils;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
+using Keen.Game2.Simulation.WorldObjects.CubeGrids.Physicss;
 using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Components;
@@ -19,6 +21,7 @@ using Keen.VRage.DCS.Components;
 using Keen.VRage.Library.Definitions;
 using Keen.VRage.Library.Mathematics;
 using Keen.VRage.Library.Utils;
+using Keen.VRage.Physics.Components;
 using Keen.VRage.Physics.Data;
 
 /// <summary>
@@ -29,7 +32,26 @@ using Keen.VRage.Physics.Data;
 /// </summary>
 internal sealed class ProceduralEncounterGridFactory
 {
+    private static readonly MethodInfo? SetGridMotionTypeMethod =
+        typeof(GridPhysicsComponent).GetMethod(
+            "set_GridMotionType",
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+
+    private static readonly MethodInfo? SetRigidBodyMotionTypeMethod =
+        typeof(RigidBodyComponent).GetMethod(
+            "SetMotionType",
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+
     private readonly HashSet<Entity> _unclaimedGrids = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Entity, List<Entity>> _splitChildrenByRoot = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Entity, Entity> _rootBySplitChild = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Entity> _airborneProtectedGrids = new(ReferenceEqualityComparer.Instance);
+    private readonly CubeGridComponent.SplitGridSpawnedSignal.ExternalApi _onGridSplitDelegate;
+
+    public ProceduralEncounterGridFactory()
+    {
+        _onGridSplitDelegate = OnPluginGridSplit;
+    }
 
     public int UnclaimedGridCount
     {
@@ -198,11 +220,14 @@ internal sealed class ProceduralEncounterGridFactory
     {
         var blocks = new List<BlockSpec>
         {
-            new(new Vector3I(0, -1, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockMagneticPlate50, 1f),
-            new(new Vector3I(0, 0, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockArmorHeavyCube250, 1f),
-            new(new Vector3I(0, 1, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockBattery150, 1f),
-            new(new Vector3I(0, 1, 1), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockNeonTubeFlat250, 1f),
-            new(new Vector3I(0, 2, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockAntenna150, 1f)
+            // Unified 25 cm grid cells: MagneticPlate250 (0,0,0), ArmorHeavyCube250 (10x10x10) at (0,2,0),
+            // Battery150 (6x6x6) at (2,12,2), Antenna150 at (2,18,2), and flush LightPanel150 strips at (2,4,-1) & (2,4,10).
+            new(new Vector3I(0, 0, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockMagneticPlate250, 1f),
+            new(new Vector3I(0, 2, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockArmorHeavyCube250, 1f),
+            new(new Vector3I(2, 12, 2), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockBattery150, 1f),
+            new(new Vector3I(2, 18, 2), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockAntenna150, 1f),
+            new(new Vector3I(2, 4, -1), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockLightPanel150, 1f),
+            new(new Vector3I(2, 4, 10), Base6Directions.Direction.Backward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockLightPanel150, 1f)
         };
 
         return BuildGrid(serverSession, name, airTransform, BodyArgs.Motion.Kinematic, hostileOwner, blocks, new ColorHSV(0.03f, 0.80f, 0.42f, 1f));
@@ -217,14 +242,14 @@ internal sealed class ProceduralEncounterGridFactory
     {
         var blocks = new List<BlockSpec>
         {
-            // Grid cell unit is 25 cm: MagneticPlate250 at (0,0,0), CargoContainer250 (10x10x10 cells) at (0,2,0),
-            // Battery150 (6x6x6) at (2,12,2), Antenna150 at (2,18,2), and LightPanel150 strips at (2,4,-2) & (2,4,10).
+            // Grid cell unit is 25 cm: MagneticPlate250 at (0,0,0), CargoContainer250 (10x10x10 cells, Z=0..9) at (0,2,0),
+            // Battery150 (6x6x6) at (2,12,2), Antenna150 at (2,18,2), and flush 1-cell LightPanel150 strips at Z=-1 & Z=10.
             new(new Vector3I(0, 0, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockMagneticPlate250, 1f),
             new(new Vector3I(0, 2, 0), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockCargoContainer250, 1f),
             new(new Vector3I(2, 12, 2), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockBattery150, 1f),
             new(new Vector3I(2, 18, 2), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockAntenna150, 1f),
-            new(new Vector3I(2, 4, -2), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockLightPanel150, 1f),
-            new(new Vector3I(2, 4, 10), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockLightPanel150, 1f)
+            new(new Vector3I(2, 4, -1), Base6Directions.Direction.Forward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockLightPanel150, 1f),
+            new(new Vector3I(2, 4, 10), Base6Directions.Direction.Backward, Base6Directions.Direction.Up, Se2DefinitionHelper.VanillaGuids.BlockLightPanel150, 1f)
         };
 
         var pod = BuildGrid(serverSession, name, airTransform, BodyArgs.Motion.Kinematic, owner, blocks, new ColorHSV(0.08f, 0.90f, 0.95f, 1f));
@@ -239,17 +264,73 @@ internal sealed class ProceduralEncounterGridFactory
     public void MarkGridCapturedByPlayer(Entity grid)
     {
         _unclaimedGrids.Remove(grid);
+        _airborneProtectedGrids.Remove(grid);
+        if (_splitChildrenByRoot.Remove(grid, out var children))
+        {
+            foreach (var child in children)
+            {
+                _unclaimedGrids.Remove(child);
+                _rootBySplitChild.Remove(child);
+                TryUnsubscribeSplitSignal(child);
+            }
+        }
+
+        TryUnsubscribeSplitSignal(grid);
     }
 
     public void UntrackGrid(Entity grid)
     {
-        _unclaimedGrids.Remove(grid);
+        MarkGridCapturedByPlayer(grid);
+    }
+
+    public void SetAirborneSplitProtection(Entity? grid, bool isProtected)
+    {
+        if (grid is null)
+        {
+            return;
+        }
+
+        if (isProtected)
+        {
+            _airborneProtectedGrids.Add(grid);
+        }
+        else
+        {
+            _airborneProtectedGrids.Remove(grid);
+        }
+    }
+
+    public void DespawnSplitChildren(Session? serverSession, Entity? rootGrid)
+    {
+        if (rootGrid is null || !_splitChildrenByRoot.TryGetValue(rootGrid, out var children) || children.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var child in children.ToArray())
+        {
+            _unclaimedGrids.Remove(child);
+            _rootBySplitChild.Remove(child);
+            TryUnsubscribeSplitSignal(child);
+            if (serverSession is not null && Se2DefinitionHelper.IsEntityActive(child))
+            {
+                Se2DefinitionHelper.SafeCloseServerEntity(serverSession, child);
+            }
+        }
+
+        children.Clear();
     }
 
     public void DespawnGrid(Session? serverSession, Entity? grid)
     {
         if (grid is null) return;
         _unclaimedGrids.Remove(grid);
+        _airborneProtectedGrids.Remove(grid);
+        TryUnsubscribeSplitSignal(grid);
+
+        DespawnSplitChildren(serverSession, grid);
+        _splitChildrenByRoot.Remove(grid);
+        _rootBySplitChild.Remove(grid);
 
         if (serverSession is null || !Se2DefinitionHelper.IsEntityActive(grid))
         {
@@ -269,10 +350,112 @@ internal sealed class ProceduralEncounterGridFactory
                 DespawnGrid(serverSession, grid);
                 count++;
             }
+            else
+            {
+                TryUnsubscribeSplitSignal(grid);
+            }
         }
 
         _unclaimedGrids.Clear();
+        _airborneProtectedGrids.Clear();
+        _splitChildrenByRoot.Clear();
+        _rootBySplitChild.Clear();
         return count;
+    }
+
+    public static bool IsOrphanedKinematicSplitDebris(Entity? gridEntity)
+    {
+        if (!Se2DefinitionHelper.IsEntityActive(gridEntity))
+        {
+            return false;
+        }
+
+        try
+        {
+            var cubeGrid = Se2DefinitionHelper.FindComponentOnEntity<CubeGridComponent>(gridEntity!);
+            if (cubeGrid is not { SpawnedFromSplit: true })
+            {
+                return false;
+            }
+
+            if (Se2DefinitionHelper.FindComponentOnEntity<GridPhysicsComponent>(gridEntity!) is { } gridPhys &&
+                gridPhys.GridMotionType == BodyArgs.Motion.Kinematic)
+            {
+                return true;
+            }
+
+            if (Se2DefinitionHelper.FindComponentOnEntity<RigidBodyComponent>(gridEntity!) is { } rb &&
+                rb.CurrentMotionType == BodyArgs.Motion.Kinematic)
+            {
+                return true;
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    public static void SetGridMotionType(Entity? gridEntity, BodyArgs.Motion motionType)
+    {
+        if (!Se2DefinitionHelper.IsEntityActive(gridEntity))
+        {
+            return;
+        }
+
+        try
+        {
+            if (Se2DefinitionHelper.FindComponentOnEntity<GridPhysicsComponent>(gridEntity!) is { } gridPhys)
+            {
+                if (motionType == BodyArgs.Motion.Dynamic)
+                {
+                    gridPhys.SetGridMotion(true);
+                }
+                else if (motionType == BodyArgs.Motion.Static)
+                {
+                    gridPhys.SetGridMotion(false);
+                }
+
+                SetGridMotionTypeMethod?.Invoke(gridPhys, [motionType]);
+            }
+
+            if (Se2DefinitionHelper.FindComponentOnEntity<RigidBodyComponent>(gridEntity!) is { } rb)
+            {
+                SetRigidBodyMotionTypeMethod?.Invoke(rb, [motionType]);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    public static void RepairAllBlockFractures(Session? serverSession, Entity? gridEntity)
+    {
+        if (serverSession is null || serverSession.IsUnloading || !Se2DefinitionHelper.IsEntityActive(gridEntity))
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (var breakable in FindComponentsOnGrid<BreakableBlockComponent>(serverSession, gridEntity!))
+            {
+                try
+                {
+                    if (breakable.IsBroken())
+                    {
+                        breakable.FixFractures();
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+        catch
+        {
+        }
     }
 
     public static List<T> FindComponentsOnGrid<T>(Session serverSession, Entity gridEntity) where T : class
@@ -427,6 +610,7 @@ internal sealed class ProceduralEncounterGridFactory
                 }
 
                 _unclaimedGrids.Add(gridEntity);
+                TrySubscribeSplitSignal(gridEntity);
                 return gridEntity;
             }
 
@@ -466,9 +650,87 @@ internal sealed class ProceduralEncounterGridFactory
         }
     }
 
+    private void TrySubscribeSplitSignal(Entity gridEntity)
+    {
+        try
+        {
+            CubeGridComponent.SplitGridSpawnedSignal.Subscribe(gridEntity, _onGridSplitDelegate);
+        }
+        catch
+        {
+        }
+    }
+
+    private void TryUnsubscribeSplitSignal(Entity gridEntity)
+    {
+        try
+        {
+            CubeGridComponent.SplitGridSpawnedSignal.Unsubscribe(gridEntity, _onGridSplitDelegate);
+        }
+        catch
+        {
+        }
+    }
+
+    private void OnPluginGridSplit(Entity parentGrid, Entity splitGrid)
+    {
+        if (splitGrid is null || !Se2DefinitionHelper.IsEntityActive(splitGrid))
+        {
+            return;
+        }
+
+        try
+        {
+            var root = _rootBySplitChild.TryGetValue(parentGrid, out var mappedRoot) ? mappedRoot : parentGrid;
+            if (string.IsNullOrWhiteSpace(splitGrid.DebugName) ||
+                !splitGrid.DebugName.StartsWith("CD_", StringComparison.OrdinalIgnoreCase))
+            {
+                var splitTag = !string.IsNullOrWhiteSpace(root.DebugName) &&
+                               root.DebugName.StartsWith("CD_", StringComparison.OrdinalIgnoreCase)
+                    ? $"{root.DebugName}_Split"
+                    : "CD_SplitDebris";
+                BridgeReflectionHelpers.SetMemberValue(splitGrid, nameof(Entity.DebugName), splitTag);
+            }
+
+            // If a descending kinematic air-drop pod splits while still in the atmosphere, despawn the detached
+            // fragment immediately so batteries or broken containers never hang frozen 100 m in the sky.
+            if (_airborneProtectedGrids.Contains(root))
+            {
+                var activeServer = Se2WorldContextScanner.TryGetActiveServerSession(Se2WorldContextScanner.TryResolveGameCoreScene());
+                if (activeServer is not null && !activeServer.IsUnloading)
+                {
+                    Se2DefinitionHelper.SafeCloseServerEntity(activeServer, splitGrid);
+                    return;
+                }
+            }
+
+            // Never leave split fragments with Kinematic motion (which freezes debris motionless in mid-air).
+            SetGridMotionType(splitGrid, BodyArgs.Motion.Dynamic);
+
+            if (_unclaimedGrids.Contains(root) || _unclaimedGrids.Contains(parentGrid))
+            {
+                _unclaimedGrids.Add(splitGrid);
+                _rootBySplitChild[splitGrid] = root;
+                if (!_splitChildrenByRoot.TryGetValue(root, out var list))
+                {
+                    list = new List<Entity>(4);
+                    _splitChildrenByRoot[root] = list;
+                }
+
+                list.Add(splitGrid);
+                TrySubscribeSplitSignal(splitGrid);
+            }
+        }
+        catch (Exception ex)
+        {
+            BridgeDiagnosticsLogger.Warn("GridFactory", "Error handling split fragment on plugin encounter grid.", ex);
+        }
+    }
+
     private void PruneInactiveGrids()
     {
         _unclaimedGrids.RemoveWhere(g => !Se2DefinitionHelper.IsEntityActive(g));
+        _airborneProtectedGrids.RemoveWhere(g => !Se2DefinitionHelper.IsEntityActive(g));
     }
 
     private readonly record struct BlockSpec(

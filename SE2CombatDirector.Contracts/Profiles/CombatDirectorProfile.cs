@@ -614,6 +614,18 @@ public sealed record SafetyGuardSettings
     /// so ship-building sessions (e.g. launched via Grid Designer) never spawn wingmen, loadouts, or hostiles.
     /// </summary>
     public bool AllowInCreativeWorlds { get; init; }
+
+    /// <summary>
+    /// When <see langword="true"/> (default), automatically clears leftover plugin NPCs, unclaimed plugin encounter grids,
+    /// supply drops, and plugin weather/smoke whenever starting a new game or loading a saved world (player-owned grids are never touched).
+    /// </summary>
+    public bool AutoClearPreviousOnWorldLoad { get; init; } = true;
+
+    /// <summary>
+    /// When <see langword="true"/> (default), automatically equips the configured Battle Loadout and deploys <c>Valkyrie-1</c>
+    /// once per Survival world load with a 12-second anti-ambush grace window.
+    /// </summary>
+    public bool AutoDeploySupportOnWorldStart { get; init; } = true;
 }
 
 /// <summary>
